@@ -95,6 +95,22 @@ expect_err "refuses self-hosted catch-up on public repo" \
   bash "$installer" --ref v0 --runner self-hosted --visibility public --catch-up --target "$(new_repo)"
 
 repo=$(new_repo)
+expect_ok "--notify writes cd-notify.yml" bash "$installer" --ref v0 --target "$repo" --notify
+nf="$repo/.github/workflows/cd-notify.yml"
+check "notify calls notify-failure pinned to the ref" \
+  grep -q 'hashorva/cd-kit/.github/workflows/notify-failure.yml@v0' "$nf"
+check "notify triggers on workflow_run completed" grep -qF 'types: [completed]' "$nf"
+check "notify passes failure and success through (no conclusion filter)" not grep -q "conclusion ==" "$nf"
+check "notify grants only issues: write" grep -qE '^      issues: write$' "$nf"
+check "notify has no placeholders left" not grep -q '__[A-Z_]*__' "$nf"
+check "notify renders branch and runs-on" grep -q "only-branch: main" "$nf"
+check "notify never uses pull_request_target" not grep -q pull_request_target "$nf"
+check "notify also writes cd.yml" test -f "$repo/.github/workflows/cd.yml"
+check "notify is off by default" test ! -e "$(new_repo)/.github/workflows/cd-notify.yml"
+expect_err "refuses self-hosted notify on public repo" \
+  bash "$installer" --ref v0 --runner self-hosted --visibility public --notify --target "$(new_repo)"
+
+repo=$(new_repo)
 expect_ok "self-hosted gate renders a YAML array" \
   bash "$installer" --ref v0 --runner self-hosted --visibility private --target "$repo"
 check "gate runs-on is the self-hosted array" \
