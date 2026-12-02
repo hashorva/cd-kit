@@ -25,6 +25,7 @@ working_directory="."
 force=0
 dry_run=0
 catch_up=0
+notify=0
 
 usage() {
   cat <<EOF
@@ -52,6 +53,9 @@ Options:
   --catch-up               Also write cd-catch-up.yml, an hourly job that starts cd
                            for a branch tip no run picked up (e.g. a merge made
                            with GITHUB_TOKEN). Off by default.
+  --notify                 Also write cd-notify.yml: opens one ci-red issue per failure
+                           streak of the listed workflows and closes it on recovery.
+                           Off by default.
   --force                  Overwrite existing workflow files
   --dry-run                Print the files instead of writing them
   -h, --help               Show this help
@@ -73,6 +77,7 @@ while [ $# -gt 0 ]; do
     --branch) need_arg "$@"; branch="$2"; shift 2 ;;
     --working-directory) need_arg "$@"; working_directory="$2"; shift 2 ;;
     --catch-up) catch_up=1; shift ;;
+    --notify) notify=1; shift ;;
     --force) force=1; shift ;;
     --dry-run) dry_run=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -224,6 +229,7 @@ render() {
 
 templates="$TEMPLATES"
 [ "$catch_up" -eq 1 ] && templates="$templates cd-catch-up.yml"
+[ "$notify" -eq 1 ] && templates="$templates cd-notify.yml"
 
 dest_dir="$target/.github/workflows"
 for name in $templates; do
