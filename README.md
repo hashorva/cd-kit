@@ -93,6 +93,35 @@ flowchart LR
   class idle,cdrun,hosted1,hosted2,selfh1,selfh2 event
 ```
 
+The opt-in failure notifier (`install.sh --notify`) keeps one issue per failing workflow instead of one email per run:
+
+```mermaid
+%%{init: {"theme": "base", "themeVariables": {"fontFamily": "ui-sans-serif, system-ui, sans-serif", "lineColor": "#62748e", "primaryTextColor": "#0f172b", "edgeLabelBackground": "#f1f5f9", "clusterBkg": "#f8fafc", "clusterBorder": "#cad5e2", "titleColor": "#314158"}}}%%
+flowchart LR
+  done(["a listed workflow completes<br/>(workflow_run, completed)"]) --> notify
+
+  subgraph notify ["cd-notify.yml, then notify-failure.yml (issues: write only)"]
+    direction TB
+    branch{"on the tracked branch?"} -- no --> skip(["ignored"])
+    branch -- yes --> concl{"conclusion?"}
+    concl -- "cancelled, skipped, neutral" --> skip
+    concl -- "failure, timed_out, startup_failure" --> open{"open ci-red issue<br/>for this workflow?"}
+    open -- no --> create("create the ci-red label if missing,<br/>open one issue")
+    open -- yes --> again("comment: failed again")
+    concl -- success --> open2{"open ci-red issue<br/>for this workflow?"}
+    open2 -- yes --> close("comment and close the issue")
+    open2 -- no --> idle(["nothing to do"])
+  end
+
+  classDef deploy fill:#d0fae5,stroke:#009966,color:#004f3b
+  classDef decision fill:#fef3c6,stroke:#e17100,color:#7b3306
+  classDef event fill:#f1f5f9,stroke:#62748e,color:#1d293d
+  classDef refused fill:#ffe4e6,stroke:#ec003f,color:#8b0836
+  class branch,concl,open,open2 decision
+  class create,again,close deploy
+  class done,skip,idle event
+```
+
 Installing, choosing a runner and releasing tie the two repositories together. Callers pin `@vX`, which the `release` workflow moves to each new `vX.Y.Z`:
 
 ```mermaid
@@ -115,6 +144,7 @@ flowchart LR
     hosted --> cd(".github/workflows/cd.yml<br/>uses: hashorva/cd-kit/…@vX")
     selfhosted --> cd
     cd -. "--catch-up" .-> cu("cd-catch-up.yml")
+    cd -. "--notify" .-> nt("cd-notify.yml")
   end
 
   major -. "install.sh and templates fetched at vX" .-> run
@@ -125,7 +155,7 @@ flowchart LR
   classDef decision fill:#fef3c6,stroke:#e17100,color:#7b3306
   classDef refused fill:#ffe4e6,stroke:#ec003f,color:#8b0836
   class cut,release,ghrelease,major release
-  class run,hosted,selfhosted,cd,cu install
+  class run,hosted,selfhosted,cd,cu,nt install
   class runner,visibility decision
   class refused refused
 ```
@@ -155,6 +185,7 @@ This writes `.github/workflows/cd.yml`, which runs CI on every pull request and 
 | `--branch <name>` | `main` | branch that deploys to production |
 | `--working-directory <dir>` | `.` | directory holding `package.json` |
 | `--catch-up` | off | also write `cd-catch-up.yml` (see below) |
+| `--notify` | off | also write `cd-notify.yml` (see below) |
 | `--force` | | overwrite an existing `cd.yml` (use to upgrade) |
 | `--dry-run` | | print instead of writing |
 
@@ -207,6 +238,10 @@ Optional hook: runs one generic shell command after a successful deploy, from CI
 ### `catch-up.yml`
 
 Merges made with `GITHUB_TOKEN` (such as Dependabot auto-merge) start no `main` CI and no deploy. This job finds a branch tip with no run of the caller workflow and starts one with `workflow_dispatch`, which `GITHUB_TOKEN` may trigger. It needs no token of its own. Opt in with `install.sh --catch-up`, which writes an hourly `cd-catch-up.yml` (about 24 short runs a day; mind that on hosted minutes). Inputs: `branch` (`main`), `workflow` (`cd.yml`), `runs-on`.
+
+### `notify-failure.yml`
+
+`notify-failure.yml` keeps one GitHub issue per (repository, workflow) failure streak. The first failure opens an issue labelled `ci-red` (the label is created if missing), repeat failures of the same workflow add a comment, and the next successful run comments and closes it. Cancelled and skipped runs change nothing. Opt in with `install.sh --notify`, which writes `cd-notify.yml`, a `workflow_run` caller for the `cd` workflow; edit its `workflows` list to track others. It uses `GITHUB_TOKEN` with `issues: write` only. Inputs: `workflow-name`, `conclusion` (both required), `run-url`, `branch`, `only-branch` (the template passes the production branch; empty tracks all), `label` (`ci-red`), `runs-on`.
 
 ### `pick-runner.yml`
 

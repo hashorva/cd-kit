@@ -1,0 +1,137 @@
+# Reusable failure notifier: one GitHub issue per (repository, workflow)
+# failure streak.
+#
+#   failure  -> open an issue labelled `ci-red`, or comment on the open one
+#   success  -> comment and close the open issue (the streak is over)
+#   other    -> cancelled, skipped and neutral runs change nothing
+#
+# Call it from a `workflow_run` workflow (see templates/cd-notify.yml). It
+# uses GITHUB_TOKEN only and needs `issues: write` and nothing else. The
+# calling job must grant `issues: write`.
+#
+#   uses: hashorva/cd-kit/.github/workflows/notify-failure.yml@v0
+name: notify-failure
+
+on:
+  workflow_call:
+    inputs:
+      workflow-name:
+        description: Name of the workflow that ran (github.event.workflow_run.name).
+        type: string
+        required: true
+      conclusion:
+        description: Conclusion of that run (github.event.workflow_run.conclusion).
+        type: string
+        required: true
+      run-url:
+        description: URL of that run (github.event.workflow_run.html_url).
+        type: string
+        default: ""
+      branch:
+        description: Branch the run was on (github.event.workflow_run.head_branch).
+        type: string
+        default: ""
+      only-branch:
+        description: >-
+          Only track runs on this branch; runs on other branches are ignored.
+          Empty tracks every branch.
+        type: string
+        default: ""
+      label:
+        description: Label for the streak issue. Created when missing.
+        type: string
+        default: ci-red
+      runs-on:
+        description: >-
+          JSON runner label(s). Public repos must keep the GitHub-hosted
+          default. Private repos may pass e.g. '["self-hosted","linux"]'.
+        type: string
+        default: '"ubuntu-latest"'
+
+permissions:
+  issues: write
+
+# One streak per (repository, workflow): serialise so two quick failures do
+# not both open an issue.
+concurrency:
+  group: notify-failure-${{ github.repository }}-${{ inputs.workflow-name }}
+  cancel-in-progress: false
+
+jobs:
+  notify:
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open, update or close the streak issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          WORKFLOW: ${{ inputs.workflow-name }}
+          CONCLUSION: ${{ inputs.conclusion }}
+          RUN_URL: ${{ inputs.run-url }}
+          BRANCH: ${{ inputs.branch }}
+          ONLY_BRANCH: ${{ inputs.only-branch }}
+          LABEL: ${{ inputs.label }}
+        run: |
+          set -euo pipefail
+
+          if [[ -n "$ONLY_BRANCH" && "$BRANCH" != "$ONLY_BRANCH" ]]; then
+            echo "Run was on '$BRANCH', tracking only '$ONLY_BRANCH'; nothing to do."
+            exit 0
+          fi
+          case "$CONCLUSION" in
+            failure|timed_out|startup_failure) state=red ;;
+            success) state=green ;;
+            *) echo "Conclusion '$CONCLUSION' does not change the streak; nothing to do."; exit 0 ;;
+          esac
+
+          # The marker identifies the streak issue. Titles can be edited; this
+          # cannot be missed by a human reading the issue.
+          marker="<!-- cd-kit:notify-failure workflow=$(printf '%s' "$WORKFLOW" | base64 | tr -d '\n=') -->"
+          title="CI red: $WORKFLOW"
+
+          # Find the open streak issue (pull requests also appear in this
+          # listing; they have a pull_request key).
+          number=""
+          for page in 1 2 3 4 5; do
+            issues=$(gh api -X GET "repos/$REPO/issues" \
+              -f state=open -f labels="$LABEL" -f per_page=100 -f page="$page")
+            number=$(jq -r --arg m "$marker" \
+              '[.[] | select(.pull_request == null) | select((.body // "") | contains($m))] | first | .number // empty' \
+              <<<"$issues")
+            if [[ -n "$number" ]]; then break; fi
+            [[ "$(jq length <<<"$issues")" -ge 100 ]] || break
+          done
+
+          if [[ "$state" == green ]]; then
+            if [[ -z "$number" ]]; then
+              echo "No open streak issue for '$WORKFLOW'; nothing to close."
+              exit 0
+            fi
+            gh api -X POST "repos/$REPO/issues/$number/comments" \
+              -f body="Recovered: [$WORKFLOW]($RUN_URL) succeeded on \`$BRANCH\`. Closing." >/dev/null
+            gh api -X PATCH "repos/$REPO/issues/$number" -f state=closed -f state_reason=completed >/dev/null
+            echo "Closed issue #$number."
+            exit 0
+          fi
+
+          if [[ -n "$number" ]]; then
+            gh api -X POST "repos/$REPO/issues/$number/comments" \
+              -f body="Failed again: [$WORKFLOW]($RUN_URL) on \`$BRANCH\` ($CONCLUSION)." >/dev/null
+            echo "Commented on issue #$number."
+            exit 0
+          fi
+
+          # Create the label if missing (422 means it already exists).
+          gh api -X POST "repos/$REPO/labels" -f name="$LABEL" -f color=d73a4a \
+            -f description="CI is failing; opened and closed by cd-kit notify-failure" >/dev/null 2>&1 || true
+
+          body=$(printf '%s\n\n%s\n\n%s\n' \
+            "[$WORKFLOW]($RUN_URL) failed on \`$BRANCH\` ($CONCLUSION)." \
+            "This issue stays open while the workflow keeps failing. Later failures are added as comments, and it closes itself when the workflow next succeeds." \
+            "$marker")
+          number=$(gh api -X POST "repos/$REPO/issues" -f title="$title" -f body="$body" \
+            -f "labels[]=$LABEL" --jq .number)
+          echo "Opened issue #$number."

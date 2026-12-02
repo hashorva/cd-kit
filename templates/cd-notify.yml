@@ -1,0 +1,26 @@
+# Installed by cd-kit (https://github.com/hashorva/cd-kit) at __CD_KIT_REF__.
+# Opt-in failure notifier: when a listed workflow fails on __BRANCH__, open one
+# `ci-red` issue (later failures comment on it); when the workflow next
+# succeeds, close it. Edit the `workflows` list below to match your workflow
+# names. Uses GITHUB_TOKEN only.
+name: cd-notify
+
+on:
+  workflow_run:
+    workflows: ["cd"]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  notify:
+    permissions:
+      issues: write
+    uses: hashorva/cd-kit/.github/workflows/notify-failure.yml@__CD_KIT_REF__
+    with:
+      runs-on: '__RUNS_ON__'
+      workflow-name: ${{ github.event.workflow_run.name }}
+      conclusion: ${{ github.event.workflow_run.conclusion }}
+      run-url: ${{ github.event.workflow_run.html_url }}
+      branch: ${{ github.event.workflow_run.head_branch }}
+      only-branch: __BRANCH__
