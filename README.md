@@ -335,7 +335,7 @@ Optional hook: runs one generic shell command after a successful deploy, from CI
 
 ### `catch-up.yml`
 
-Merges made with `GITHUB_TOKEN` (such as Dependabot auto-merge) start no `main` CI and no deploy. This job finds a branch tip with no run (any event, so a red run is never retried) for each listed workflow file and starts one with `workflow_dispatch`, which `GITHUB_TOKEN` may trigger. It needs no token of its own.
+Merges made with `GITHUB_TOKEN` (such as Dependabot auto-merge) start no `main` CI and no deploy. This job finds a branch tip with no run (any event, so a red run is never retried) for each listed workflow file and starts one with `workflow_dispatch`, which `GITHUB_TOKEN` may trigger. It needs no token of its own. The job checks out cd-kit and runs `scripts/catch-up.mjs` with Node 24 (`actions/setup-node`), including on self-hosted runners that do not have Node on `PATH`.
 
 **Preconditions.** Each workflow file you dispatch must include a `workflow_dispatch` trigger. `keep-prs-current.yml` only runs on `push`, so it has the same `GITHUB_TOKEN` merge blind spot: list it in `workflows` if you rely on it after Dependabot auto-merge.
 
