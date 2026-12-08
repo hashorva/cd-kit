@@ -1,0 +1,53 @@
+# Caller template for cd-kit Dependabot auto-merge. Copy or adapt; not
+# installed by install.sh. Fetches Dependabot metadata on pull_request (where
+# dependabot/fetch-metadata has PR context), then calls the reusable workflow.
+#
+# Merges enabled with GITHUB_TOKEN do not trigger push workflows on the base
+# branch. Copy templates/cd-catch-up-event.yml for event-driven catch-up after
+# Dependabot PR CI, or install.sh --catch-up for hourly templates/cd-catch-up.yml.
+#
+# Set __RUNS_ON__ to the same JSON as cd.yml (e.g. "ubuntu-latest" or
+# ["self-hosted","your-label"]); it applies to both jobs below.
+name: Dependabot auto-merge
+
+on: pull_request
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dependabot-auto-merge-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  metadata:
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: __RUNS_ON__
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      dependency-group: ${{ steps.metadata.outputs.dependency-group }}
+      update-type: ${{ steps.metadata.outputs.update-type }}
+    steps:
+      - name: Dependabot metadata
+        id: metadata
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+
+  auto-merge:
+    needs: metadata
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    permissions:
+      contents: read
+      pull-requests: write
+    uses: hashorva/cd-kit/.github/workflows/dependabot-auto-merge.yml@__CD_KIT_REF__
+    with:
+      runs-on: '__RUNS_ON__'
+      major-ok-groups: __MAJOR_OK_GROUPS__
+      base-branch: __BASE_BRANCH__
+      author: ${{ github.event.pull_request.user.login }}
+      base-ref: ${{ github.event.pull_request.base.ref }}
+      dependency-group: ${{ needs.metadata.outputs.dependency-group }}
+      update-type: ${{ needs.metadata.outputs.update-type }}
+      pull-request-id: ${{ github.event.pull_request.node_id }}
+      pr-number: ${{ github.event.pull_request.number }}

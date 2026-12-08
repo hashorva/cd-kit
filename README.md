@@ -137,6 +137,44 @@ flowchart LR
   class done,skip,idle event
 ```
 
+Opt-in Dependabot auto-merge (`dependabot-auto-merge.yml`, with caller template `templates/dependabot-auto-merge.yml`) enables merge-commit auto-merge for Dependabot pull requests when policy allows; required checks still gate the merge:
+
+```mermaid
+%%{init: {"theme": "base", "themeVariables": {"fontFamily": "ui-sans-serif, system-ui, sans-serif", "lineColor": "#62748e", "primaryTextColor": "#0f172b", "edgeLabelBackground": "#f1f5f9", "clusterBkg": "#f8fafc", "clusterBorder": "#cad5e2", "titleColor": "#314158"}}}%%
+flowchart LR
+  pr(["pull_request event"]) --> depbot{"author is<br/>dependabot[bot]?"}
+  depbot -- no --> skip(["job skipped<br/>(no runner work)"])
+  depbot -- yes --> meta
+
+  subgraph caller ["templates/dependabot-auto-merge.yml"]
+    direction TB
+    meta("dependabot/fetch-metadata<br/>on pull_request") --> call("workflow_call reusable<br/>with metadata + PR ids")
+  end
+
+  subgraph kit ["dependabot-auto-merge.yml (GITHUB_TOKEN)"]
+    direction TB
+    policy("inline policy gate<br/>(bash in workflow, no checkout)") --> allow{"merge?"}
+    allow -- no --> refuse(["refuse, exit 0"])
+    allow -- yes --> enable("enablePullRequestAutoMerge<br/>merge commit; idempotent")
+  end
+
+  call --> policy
+  enable --> checks(["required checks<br/>+ Dependabot cooldown"])
+  checks --> merged(["merged into base"])
+  merged -. "no push workflow<br/>from GITHUB_TOKEN" .-> gap(["cd-catch-up-event.yml<br/>or cd-catch-up.yml"])
+
+  classDef ci fill:#dff2fe,stroke:#0084d1,color:#024a70
+  classDef deploy fill:#d0fae5,stroke:#009966,color:#004f3b
+  classDef decision fill:#fef3c6,stroke:#e17100,color:#7b3306
+  classDef event fill:#f1f5f9,stroke:#62748e,color:#1d293d
+  classDef refused fill:#ffe4e6,stroke:#ec003f,color:#8b0836
+  class depbot,allow decision
+  class meta,call,policy,enable deploy
+  class pr,skip,refuse,checks,merged,gap event
+```
+
+Merges made with `GITHUB_TOKEN` do not start your `push` workflows on the base branch. Copy `templates/cd-catch-up-event.yml` for event-driven catch-up after Dependabot PR CI, or use `install.sh --catch-up` for hourly `templates/cd-catch-up.yml`.
+
 Opt-in "keep PRs current" (`keep-prs-current.yml`, called from a caller you write; see below) merges the base branch into open agent PRs after each push to it:
 
 ```mermaid
@@ -316,6 +354,22 @@ Inputs: `branch` (`main`), `workflow` (`cd.yml`, used when `workflows` is empty)
 
 `notify-failure.yml` opens, updates and closes `ci-red` issues when a tracked workflow fails or recovers. On the default branch, dedupe is by workflow plus first failed job and step (title `CI failure: …`). On other branches, one issue per workflow and branch; new causes add comments instead of new issues. A green run on the same branch closes the match. Branch-keyed issues also close when the PR is merged or closed, or the branch is gone. Fork runs and cancelled conclusions are ignored. Opt in with `install.sh --notify`, which writes `cd-notify.yml` (fork guard and `workflow_run` caller for `cd`; edit its `workflows` list to track others). Uses `GITHUB_TOKEN` with `actions: read` and `issues: write`. Inputs: `workflow-name`, `conclusion`, `run-url`, `run-id` (empty skips Jobs API), `branch`, `head-repository`, `event`, `default-branch`, `only-branch` (template passes the production branch), `assignee` (empty skips), `label` (`ci-red`), `runs-on`.
 
+### `dependabot-auto-merge.yml`
+
+Enables GitHub auto-merge with a **merge commit** for Dependabot pull requests when policy allows: patch and minor updates in any dependency group; semver-major updates only for groups listed in `major-ok-groups`. The job runs only when `author` is `dependabot[bot]`; policy is **inline bash** in the reusable workflow (no checkout of the PR or cd-kit). Required branch checks and Dependabot's release cooldown still gate the merge. Uses `GITHUB_TOKEN` with `pull-requests: write` only.
+
+Merges completed via `GITHUB_TOKEN` do not trigger `push` workflows on the base branch. Copy `templates/cd-catch-up-event.yml` for event-driven catch-up after Dependabot merges, or `install.sh --catch-up` for hourly `templates/cd-catch-up.yml`.
+
+Copy `templates/dependabot-auto-merge.yml` into your repository (it is not installed by `install.sh`). Replace `__CD_KIT_REF__`, `__RUNS_ON__`, `__BASE_BRANCH__`, and `__MAJOR_OK_GROUPS__` (comma-separated dev-tooling groups allowed to semver-major auto-merge, or leave empty for none). Use the same `__RUNS_ON__` value as `cd.yml` (for example `"ubuntu-latest"` or `["self-hosted","your-label"]`); it applies to the metadata job and the reusable `runs-on` input. The template runs `dependabot/fetch-metadata` on `pull_request` (where it has PR context), then calls this reusable workflow.
+
+| Input | Default | |
+| --- | --- | --- |
+| `runs-on` | `'"ubuntu-latest"'` | JSON label or array |
+| `major-ok-groups` | empty | comma-separated group names |
+| `base-branch` | `main` | |
+| `author`, `base-ref`, `pull-request-id`, `pr-number` | | required from `github.event.pull_request` |
+| `dependency-group`, `update-type` | empty | from `dependabot/fetch-metadata` in the caller |
+
 ### `keep-prs-current.yml`
 
 After each push to the base branch, brings open agent PRs up to date with GitHub's merge-commit update-branch API (no rebase, no force-push). A PR that conflicts gets the `needs-merge` label (created if missing) and one comment asking for a manual merge commit; the label is removed once the PR is current again. Draft PRs, fork PRs and branches outside `branch-prefixes` are left alone. It runs on a GitHub-hosted runner and needs only `gh` and `jq`.
@@ -384,6 +438,7 @@ actionlint
 bash tests/install.sh
 bash tests/notify-failure.sh
 bash tests/keep-prs-current.sh
+bash tests/dependabot-auto-merge.sh
 ```
 
 The `self-test` workflow runs the same checks, then installs into a scratch repo and lints the generated workflow. The `flowchart-check` workflow fails a pull request that changes `.github/workflows/` or `templates/` without changing this README; the `no-flowchart-change` label skips it for changes that do not alter behaviour. cd-kit's own workflows stay on GitHub-hosted runners.

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added: `dependabot-auto-merge.yml`, a reusable workflow that enables merge-commit auto-merge for Dependabot pull requests when an inline bash policy allows (patch/minor updates and configurable semver-major groups). Uses `GITHUB_TOKEN` (`pull-requests: write`) only; template `templates/dependabot-auto-merge.yml` shares one `__RUNS_ON__` for metadata and reusable jobs. Inputs: `runs-on`, `major-ok-groups`, `base-branch`, plus pull-request metadata from the caller. Documents the `GITHUB_TOKEN` push gap and points to `templates/cd-catch-up-event.yml` / `templates/cd-catch-up.yml`.
+- Added: table-driven tests for the inline policy (`tests/dependabot-auto-merge.sh` extracts the Policy gate script from the reusable workflow).
 - Changed: `notify-failure.yml` now matches finduck-style failure alerts — cause titles on the default branch, one issue per PR branch otherwise, assignee input, fork guard, branch-scoped close-on-green, stale close when a PR merges/closes or the branch is gone, and Jobs API for the failing step. Needs `actions: read`; new inputs `run-id`, `head-repository`, `event`, `default-branch`, `assignee` (all additive).
 - Added: `catch-up.yml` input `workflows` (list of workflow files to dispatch; existing `workflow` input unchanged). Any existing run on the branch tip suppresses dispatch for that file, including failures.
 - Added: `templates/cd-catch-up-event.yml`, event-driven catch-up after Dependabot PR CI (`workflow_run`), with the same dedupe as the hourly template.
