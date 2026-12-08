@@ -49,6 +49,9 @@ jobs:
       - name: keep-prs-current tests
         run: bash tests/keep-prs-current.sh
 
+      - name: dependabot-auto-merge tests
+        run: bash tests/dependabot-auto-merge.sh
+
       - name: Lint generated caller workflow
         run: |
           tmp=$(mktemp -d)

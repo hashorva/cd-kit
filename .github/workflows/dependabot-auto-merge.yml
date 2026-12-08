@@ -1,0 +1,146 @@
+# Reusable Dependabot auto-merge: enables merge-commit auto-merge when the
+# inline policy allows. Required checks and Dependabot cooldown still gate
+# the merge. Uses GITHUB_TOKEN only; never checks out the pull request.
+#
+# Merges made with GITHUB_TOKEN do not trigger push workflows on the base
+# branch — opt in to templates/cd-catch-up.yml (install.sh --catch-up) if you
+# need CI/deploy after Dependabot lands.
+#
+# Call from a pull_request workflow (see templates/dependabot-auto-merge.yml).
+#
+#   uses: hashorva/cd-kit/.github/workflows/dependabot-auto-merge.yml@v0
+name: dependabot-auto-merge
+
+on:
+  workflow_call:
+    inputs:
+      runs-on:
+        description: >-
+          JSON runner label(s). Public repos must keep the GitHub-hosted
+          default. Private repos may pass e.g. '["self-hosted","linux"]'.
+        type: string
+        default: '"ubuntu-latest"'
+      major-ok-groups:
+        description: >-
+          Comma-separated Dependabot dependency-group names that may auto-merge
+          on semver-major updates. Empty allows no majors.
+        type: string
+        default: ""
+      base-branch:
+        description: Base branch Dependabot PRs must target.
+        type: string
+        default: main
+      author:
+        description: PR author login (github.event.pull_request.user.login).
+        type: string
+        required: true
+      base-ref:
+        description: PR base ref (github.event.pull_request.base.ref).
+        type: string
+        required: true
+      dependency-group:
+        description: >-
+          From dependabot/fetch-metadata dependency-group output (may be empty).
+        type: string
+        default: ""
+      update-type:
+        description: From dependabot/fetch-metadata update-type output.
+        type: string
+        default: ""
+      pull-request-id:
+        description: PR node id (github.event.pull_request.node_id).
+        type: string
+        required: true
+      pr-number:
+        description: PR number (for concurrency grouping).
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dependabot-auto-merge-${{ github.repository }}-${{ inputs.pr-number }}
+  cancel-in-progress: true
+
+jobs:
+  auto-merge:
+    if: inputs.author == 'dependabot[bot]'
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Resolve cd-kit ref
+        id: kit
+        env:
+          WF_REF: ${{ github.workflow_ref }}
+        run: |
+          set -euo pipefail
+          ref="${WF_REF##*@}"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+      # Policy script from this workflow's ref only — not from the PR branch.
+      - name: Checkout cd-kit policy
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: hashorva/cd-kit
+          ref: ${{ steps.kit.outputs.ref }}
+          sparse-checkout: scripts/dependabot-automerge.mjs
+          path: _cd-kit
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Policy gate
+        id: decide
+        env:
+          AUTHOR: ${{ inputs.author }}
+          BASE: ${{ inputs.base-ref }}
+          GROUP: ${{ inputs.dependency-group }}
+          UPDATE_TYPE: ${{ inputs.update-type }}
+          BASE_BRANCH: ${{ inputs.base-branch }}
+          MAJOR_OK_GROUPS: ${{ inputs.major-ok-groups }}
+        run: node _cd-kit/scripts/dependabot-automerge.mjs
+
+      - name: Enable auto-merge
+        if: steps.decide.outputs.merge == 'true'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          github-token: ${{ github.token }}
+          script: |
+            const pullRequestId = ${{ toJSON(inputs.pull-request-id) }};
+            try {
+              await github.graphql(
+                `mutation($pullRequestId: ID!, $mergeMethod: PullRequestMergeMethod!) {
+                  enablePullRequestAutoMerge(
+                    input: { pullRequestId: $pullRequestId, mergeMethod: $mergeMethod }
+                  ) {
+                    pullRequest { number }
+                  }
+                }`,
+                { pullRequestId, mergeMethod: "MERGE" },
+              );
+              core.info(
+                `Auto-merge enabled (merge commit) for PR #${{ inputs.pr-number }}`,
+              );
+            } catch (error) {
+              const messages = [
+                error instanceof Error ? error.message : String(error),
+                ...(Array.isArray(error?.errors)
+                  ? error.errors.map((entry) => entry?.message ?? "")
+                  : []),
+              ];
+              if (
+                messages.some((message) =>
+                  /auto merge.*already|already.*auto merge/i.test(message),
+                )
+              ) {
+                core.info("Auto-merge is already enabled for this pull request");
+                return;
+              }
+              throw error;
+            }

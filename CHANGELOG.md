@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added: `dependabot-auto-merge.yml`, a reusable workflow that enables merge-commit auto-merge for Dependabot pull requests when patch/minor updates (and configurable semver-major groups) match policy. Uses `GITHUB_TOKEN` (`pull-requests: write`) only; template `templates/dependabot-auto-merge.yml`. Inputs: `runs-on`, `major-ok-groups`, `base-branch`, plus pull-request metadata from the caller. Documents the `GITHUB_TOKEN` push gap and points to `templates/cd-catch-up.yml`.
+- Added: table-driven tests for the policy in `scripts/dependabot-automerge.mjs` (`tests/dependabot-auto-merge.sh`).
 - Added: `install.sh --runner auto`. It detects the repository's registered self-hosted runners with `gh` and installs their labels; public repositories and repositories with no runners get GitHub-hosted runners, and runners with different label sets stop the install. The default stays `github`.
 - Added: `keep-prs-current.yml`, a reusable workflow that merges the base branch into open agent PRs (update-branch API) and labels conflicts `needs-merge`. Input `branch-prefixes` (default `cursor/,claude/,codex/`); required secret `token` (fine-grained PAT: Contents, Pull requests, Workflows, Issues read and write, Metadata read). Opt-in; no installer flag.
 - Added: `notify-failure.yml`, a reusable failure notifier. It opens one `ci-red` issue per (repository, workflow) failure streak, comments on repeat failures and closes the issue when the workflow next succeeds. `issues: write` only; all inputs have defaults.
