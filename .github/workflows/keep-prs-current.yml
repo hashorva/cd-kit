@@ -61,12 +61,14 @@ jobs:
 
           label=needs-merge
           marker='<!-- keep-prs-current-needs-merge -->'
-          comment=$(printf '%s\n' \
-            '@cursor This pull request conflicts with `main` after an automatic update attempt.' \
-            '' \
-            'Please merge `main` into this branch with a **merge commit** (no rebase), resolve conflicts' \
-            'without force-pushing, and re-run checks.' \
-            "$marker")
+          comment=$(cat <<'MSG'
+          @cursor This pull request conflicts with `main` after an automatic update attempt.
+
+          Please merge `main` into this branch with a **merge commit** (no rebase), resolve conflicts
+          without force-pushing, and re-run checks.
+          MSG
+          )
+          comment+=$'\n'"$marker"
 
           # Open, non-draft, same-repo PRs whose head branch starts with a
           # listed prefix: "number<TAB>base<TAB>head<TAB>sha" per line.

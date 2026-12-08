@@ -90,6 +90,7 @@ CONFLICT=1 run
 check "conflict creates the label" grep -q 'POST repos/o/r/labels -f name=needs-merge' "$CALLS"
 check "conflict adds the label" grep -q 'POST repos/o/r/issues/1/labels' "$CALLS"
 check "conflict comments once with marker" grep -qF 'keep-prs-current-needs-merge' "$CALLS"
+check "conflict comment text is intact" grep -qF 'conflicts with `main` after an automatic update attempt.' "$CALLS"
 check "conflict is not a failure" test "$RC" -eq 0
 CONFLICT=1 LABEL_EXISTS=1 run
 check "existing label is not recreated" not grep -q 'POST repos/o/r/labels -f' "$CALLS"
