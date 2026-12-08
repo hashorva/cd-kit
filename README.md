@@ -103,23 +103,28 @@ flowchart LR
   class idle,idle2,runs,hosted1,hosted2,selfh1,selfh2 event
 ```
 
-The opt-in failure notifier (`install.sh --notify`) keeps one issue per failing workflow instead of one email per run:
+The opt-in failure notifier (`install.sh --notify`) keeps one GitHub issue per failure streak instead of one email per run:
 
 ```mermaid
 %%{init: {"theme": "base", "themeVariables": {"fontFamily": "ui-sans-serif, system-ui, sans-serif", "lineColor": "#62748e", "primaryTextColor": "#0f172b", "edgeLabelBackground": "#f1f5f9", "clusterBkg": "#f8fafc", "clusterBorder": "#cad5e2", "titleColor": "#314158"}}}%%
 flowchart LR
   done(["a listed workflow completes<br/>(workflow_run, completed)"]) --> notify
 
-  subgraph notify ["cd-notify.yml, then notify-failure.yml (issues: write only)"]
+  subgraph notify ["cd-notify.yml, then notify-failure.yml<br/>(actions: read, issues: write)"]
     direction TB
-    branch{"on the tracked branch?"} -- no --> skip(["ignored"])
+    fork{"same-repo run?"} -- no --> skip(["ignored"])
+    fork -- yes --> branch{"on the tracked branch?"} -- no --> skip
     branch -- yes --> concl{"conclusion?"}
     concl -- "cancelled, skipped, neutral" --> skip
-    concl -- "failure, timed_out, startup_failure" --> open{"open ci-red issue<br/>for this workflow?"}
-    open -- no --> create("create the ci-red label if missing,<br/>open one issue")
-    open -- yes --> again("comment: failed again")
-    concl -- success --> open2{"open ci-red issue<br/>for this workflow?"}
-    open2 -- yes --> close("comment and close the issue")
+    concl -- "failure, timed_out, startup_failure" --> stale["close branch issues<br/>whose PR merged/closed<br/>or branch is gone"]
+    stale --> jobs["read failed job/step<br/>(Jobs API)"]
+    jobs --> dedupe{"matching open ci-red issue?"}
+    dedupe -- "default branch: same cause" --> again("comment; assign if set")
+    dedupe -- "other branch: same workflow+branch" --> again2("comment with new cause;<br/>update body")
+    dedupe -- no --> create("create label if missing;<br/>open one issue")
+    concl -- success --> stale2["close stale branch issues"]
+    stale2 --> open2{"open ci-red issue<br/>for this workflow+branch?"}
+    open2 -- yes --> close("comment and close")
     open2 -- no --> idle(["nothing to do"])
   end
 
@@ -127,8 +132,8 @@ flowchart LR
   classDef decision fill:#fef3c6,stroke:#e17100,color:#7b3306
   classDef event fill:#f1f5f9,stroke:#62748e,color:#1d293d
   classDef refused fill:#ffe4e6,stroke:#ec003f,color:#8b0836
-  class branch,concl,open,open2 decision
-  class create,again,close deploy
+  class fork,branch,concl,dedupe,open2 decision
+  class stale,stale2,jobs,create,again,again2,close deploy
   class done,skip,idle event
 ```
 
@@ -309,7 +314,7 @@ Inputs: `branch` (`main`), `workflow` (`cd.yml`, used when `workflows` is empty)
 
 ### `notify-failure.yml`
 
-`notify-failure.yml` keeps one GitHub issue per (repository, workflow) failure streak. The first failure opens an issue labelled `ci-red` (the label is created if missing), repeat failures of the same workflow add a comment, and the next successful run comments and closes it. Cancelled and skipped runs change nothing. Opt in with `install.sh --notify`, which writes `cd-notify.yml`, a `workflow_run` caller for the `cd` workflow; edit its `workflows` list to track others. It uses `GITHUB_TOKEN` with `issues: write` only. Inputs: `workflow-name`, `conclusion` (both required), `run-url`, `branch`, `only-branch` (the template passes the production branch; empty tracks all), `label` (`ci-red`), `runs-on`.
+`notify-failure.yml` opens, updates and closes `ci-red` issues when a tracked workflow fails or recovers. On the default branch, dedupe is by workflow plus first failed job and step (title `CI failure: …`). On other branches, one issue per workflow and branch; new causes add comments instead of new issues. A green run on the same branch closes the match. Branch-keyed issues also close when the PR is merged or closed, or the branch is gone. Fork runs and cancelled conclusions are ignored. Opt in with `install.sh --notify`, which writes `cd-notify.yml` (fork guard and `workflow_run` caller for `cd`; edit its `workflows` list to track others). Uses `GITHUB_TOKEN` with `actions: read` and `issues: write`. Inputs: `workflow-name`, `conclusion`, `run-url`, `run-id` (empty skips Jobs API), `branch`, `head-repository`, `event`, `default-branch`, `only-branch` (template passes the production branch), `assignee` (empty skips), `label` (`ci-red`), `runs-on`.
 
 ### `keep-prs-current.yml`
 

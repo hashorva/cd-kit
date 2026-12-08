@@ -1,13 +1,13 @@
-# Reusable failure notifier: one GitHub issue per (repository, workflow)
-# failure streak.
+# Reusable failure notifier: opens/updates/closes `ci-red` issues when a
+# tracked workflow fails or recovers.
 #
-#   failure  -> open an issue labelled `ci-red`, or comment on the open one
-#   success  -> comment and close the open issue (the streak is over)
-#   other    -> cancelled, skipped and neutral runs change nothing
+# Default branch: one issue per failure cause (workflow + job + step).
+# Other branches: one issue per branch (new causes add comments).
+# Green on the same branch closes the match. Branch issues also close when
+# the PR is merged or closed, or the branch is gone.
 #
-# Call it from a `workflow_run` workflow (see templates/cd-notify.yml). It
-# uses GITHUB_TOKEN only and needs `issues: write` and nothing else. The
-# calling job must grant `issues: write`.
+# Call from `workflow_run` (see templates/cd-notify.yml). Uses GITHUB_TOKEN
+# with `actions: read` and `issues: write`. Script is inline (no checkout).
 #
 #   uses: hashorva/cd-kit/.github/workflows/notify-failure.yml@v0
 name: notify-failure
@@ -23,6 +23,12 @@ on:
         description: Conclusion of that run (github.event.workflow_run.conclusion).
         type: string
         required: true
+      run-id:
+        description: >-
+          Workflow run id (github.event.workflow_run.id). Empty skips the Jobs
+          API; failure uses (unknown job) / (no failing step) for the cause.
+        type: string
+        default: ""
       run-url:
         description: URL of that run (github.event.workflow_run.html_url).
         type: string
@@ -31,14 +37,31 @@ on:
         description: Branch the run was on (github.event.workflow_run.head_branch).
         type: string
         default: ""
+      head-repository:
+        description: >-
+          Full name of the run head repo (github.event.workflow_run.head_repository.full_name).
+        type: string
+        default: ""
+      event:
+        description: Event that started the run (github.event.workflow_run.event).
+        type: string
+        default: ""
+      default-branch:
+        description: Repository default branch name (for dedupe and titles).
+        type: string
+        default: main
       only-branch:
         description: >-
           Only track runs on this branch; runs on other branches are ignored.
           Empty tracks every branch.
         type: string
         default: ""
+      assignee:
+        description: GitHub login assigned on open and every update. Empty skips assign.
+        type: string
+        default: ""
       label:
-        description: Label for the streak issue. Created when missing.
+        description: Label for the issue. Created when missing.
         type: string
         default: ci-red
       runs-on:
@@ -49,12 +72,11 @@ on:
         default: '"ubuntu-latest"'
 
 permissions:
+  actions: read
   issues: write
 
-# One streak per (repository, workflow): serialise so two quick failures do
-# not both open an issue.
 concurrency:
-  group: notify-failure-${{ github.repository }}-${{ inputs.workflow-name }}
+  group: notify-failure-${{ github.repository }}-${{ inputs.workflow-name }}-${{ inputs.branch }}
   cancel-in-progress: false
 
 jobs:
@@ -62,76 +84,473 @@ jobs:
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     timeout-minutes: 5
     permissions:
+      actions: read
       issues: write
     steps:
-      - name: Open, update or close the streak issue
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Open, update or close the failure issue
         env:
           GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          WORKFLOW: ${{ inputs.workflow-name }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          WORKFLOW_NAME: ${{ inputs.workflow-name }}
           CONCLUSION: ${{ inputs.conclusion }}
+          RUN_ID: ${{ inputs.run-id }}
           RUN_URL: ${{ inputs.run-url }}
           BRANCH: ${{ inputs.branch }}
+          HEAD_REPOSITORY: ${{ inputs.head-repository }}
+          EVENT: ${{ inputs.event }}
+          DEFAULT_BRANCH: ${{ inputs.default-branch }}
           ONLY_BRANCH: ${{ inputs.only-branch }}
+          ASSIGNEE: ${{ inputs.assignee }}
           LABEL: ${{ inputs.label }}
         run: |
-          set -euo pipefail
+          node --input-type=module <<'NODE'
+          import { fileURLToPath } from "node:url";
 
-          if [[ -n "$ONLY_BRANCH" && "$BRANCH" != "$ONLY_BRANCH" ]]; then
-            echo "Run was on '$BRANCH', tracking only '$ONLY_BRANCH'; nothing to do."
-            exit 0
-          fi
-          case "$CONCLUSION" in
-            failure|timed_out|startup_failure) state=red ;;
-            success) state=green ;;
-            *) echo "Conclusion '$CONCLUSION' does not change the streak; nothing to do."; exit 0 ;;
-          esac
+          export const TITLE_PREFIX = "CI failure: ";
+          export const UNKNOWN_JOB = "(unknown job)";
+          export const NO_FAILING_STEP = "(no failing step)";
 
-          # The marker identifies the streak issue. Titles can be edited; this
-          # cannot be missed by a human reading the issue.
-          marker="<!-- cd-kit:notify-failure workflow=$(printf '%s' "$WORKFLOW" | base64 | tr -d '\n=') -->"
-          title="CI red: $WORKFLOW"
+          export function isSameRepoRun(headRepositoryFullName, repoFullName) {
+            return headRepositoryFullName === repoFullName;
+          }
 
-          # Find the open streak issue (pull requests also appear in this
-          # listing; they have a pull_request key).
-          number=""
-          for page in 1 2 3 4 5; do
-            issues=$(gh api -X GET "repos/$REPO/issues" \
-              -f state=open -f labels="$LABEL" -f per_page=100 -f page="$page")
-            number=$(jq -r --arg m "$marker" \
-              '[.[] | select(.pull_request == null) | select((.body // "") | contains($m))] | first | .number // empty' \
-              <<<"$issues")
-            if [[ -n "$number" ]]; then break; fi
-            [[ "$(jq length <<<"$issues")" -ge 100 ]] || break
-          done
+          export function firstFailedJobStep(jobs) {
+            const job = jobs.find((j) => j.conclusion === "failure");
+            if (!job) return null;
+            const step = (job.steps ?? []).find((s) => s.conclusion === "failure");
+            return {
+              jobName: job.name,
+              stepName: step?.name ?? "(no failing step)",
+            };
+          }
 
-          if [[ "$state" == green ]]; then
-            if [[ -z "$number" ]]; then
-              echo "No open streak issue for '$WORKFLOW'; nothing to close."
-              exit 0
-            fi
-            gh api -X POST "repos/$REPO/issues/$number/comments" \
-              -f body="Recovered: [$WORKFLOW]($RUN_URL) succeeded on \`$BRANCH\`. Closing." >/dev/null
-            gh api -X PATCH "repos/$REPO/issues/$number" -f state=closed -f state_reason=completed >/dev/null
-            echo "Closed issue #$number."
-            exit 0
-          fi
+          export function causeIssueTitle(workflowName, jobName, stepName) {
+            return `${TITLE_PREFIX}${workflowName} / ${jobName} / ${stepName}`;
+          }
 
-          if [[ -n "$number" ]]; then
-            gh api -X POST "repos/$REPO/issues/$number/comments" \
-              -f body="Failed again: [$WORKFLOW]($RUN_URL) on \`$BRANCH\` ($CONCLUSION)." >/dev/null
-            echo "Commented on issue #$number."
-            exit 0
-          fi
+          export function branchIssueTitle(workflowName, branch) {
+            return `${TITLE_PREFIX}${workflowName} / ${branch}`;
+          }
 
-          # Create the label if missing (422 means it already exists).
-          gh api -X POST "repos/$REPO/labels" -f name="$LABEL" -f color=d73a4a \
-            -f description="CI is failing; opened and closed by cd-kit notify-failure" >/dev/null 2>&1 || true
+          const enc = (s) => encodeURIComponent(s);
 
-          body=$(printf '%s\n\n%s\n\n%s\n' \
-            "[$WORKFLOW]($RUN_URL) failed on \`$BRANCH\` ($CONCLUSION)." \
-            "This issue stays open while the workflow keeps failing. Later failures are added as comments, and it closes itself when the workflow next succeeds." \
-            "$marker")
-          number=$(gh api -X POST "repos/$REPO/issues" -f title="$title" -f body="$body" \
-            -f "labels[]=$LABEL" --jq .number)
-          echo "Opened issue #$number."
+          export function causeMarker(workflowName, jobName, stepName) {
+            return `<!-- cd-kit:notify-failure:cause:${enc(workflowName)}|${enc(jobName)}|${enc(stepName)}:v1 -->`;
+          }
+
+          export function branchMarker(workflowName, branch) {
+            return `<!-- cd-kit:notify-failure:branch:${enc(workflowName)}|${enc(branch)}:v1 -->`;
+          }
+
+          export function isBranchKeyedIssue(title, body, workflowName, branch) {
+            const t = String(title ?? "");
+            const b = String(body ?? "");
+            return (
+              t === branchIssueTitle(workflowName, branch) ||
+              b.includes(branchMarker(workflowName, branch))
+            );
+          }
+
+          export function matchIssueOnFailure(
+            issues,
+            label,
+            workflowName,
+            branch,
+            defaultBranch,
+            jobName,
+            stepName,
+          ) {
+            const branchKeyed = branch !== defaultBranch;
+            return issues.find((item) => {
+              if (item.pull_request) return false;
+              if (!item.labels?.some((l) => l.name === label)) return false;
+              const body = String(item.body ?? "");
+              const title = String(item.title ?? "");
+              if (branchKeyed) {
+                return isBranchKeyedIssue(title, body, workflowName, branch);
+              }
+              const want = causeIssueTitle(workflowName, jobName, stepName);
+              const marker = causeMarker(workflowName, jobName, stepName);
+              return title === want || body.includes(marker);
+            });
+          }
+
+          export function issuesToCloseOnSuccess(
+            issues,
+            label,
+            workflowName,
+            branch,
+            defaultBranch,
+          ) {
+            return issues.filter((item) => {
+              if (item.pull_request) return false;
+              if (!item.labels?.some((l) => l.name === label)) return false;
+              const body = String(item.body ?? "");
+              const title = String(item.title ?? "");
+              const isOurs =
+                title.startsWith(TITLE_PREFIX) ||
+                body.includes("<!-- cd-kit:notify-failure:");
+              if (!isOurs) return false;
+              if (branch === defaultBranch) {
+                const matchesWorkflow =
+                  title.startsWith(`${TITLE_PREFIX}${workflowName} /`) ||
+                  body.includes(`Workflow \`${workflowName}\` failed`);
+                if (!matchesWorkflow) return false;
+              } else if (!isBranchKeyedIssue(title, body, workflowName, branch)) {
+                return false;
+              }
+              return (
+                body.includes(`| Branch | \`${branch}\` |`) ||
+                body.includes(`Branch: \`${branch}\``) ||
+                body.includes(`failed on \`${branch}\``)
+              );
+            });
+          }
+
+          export function failureIssueBody({
+            runUrl,
+            branch,
+            headSha,
+            event,
+            createdAt,
+            workflowName,
+            jobName,
+            stepName,
+            repo,
+            branchKeyed,
+          }) {
+            const short = headSha.slice(0, 7);
+            const markers = branchKeyed
+              ? branchMarker(workflowName, branch)
+              : causeMarker(workflowName, jobName, stepName);
+            const causeLine = branchKeyed
+              ? `Latest cause: **${jobName}** / **${stepName}**`
+              : "";
+            return `${markers}
+          ${causeLine}
+
+          Workflow \`${workflowName}\` failed.
+
+          | | |
+          | --- | --- |
+          | Run | ${runUrl} |
+          | Branch | \`${branch}\` |
+          | Job | \`${jobName}\` |
+          | Step | \`${stepName}\` |
+          | Head SHA | \`${short}\` (\`${headSha}\`) |
+          | Event | \`${event}\` |
+          | Time (UTC) | ${createdAt} |
+
+          This issue closes when the next run of this workflow is green on the same branch, or when the branch PR is merged or closed.
+
+          Repo: https://github.com/${repo}`;
+          }
+
+          const shortSha = (sha) => sha.slice(0, 7);
+
+          export async function branchIssueShouldClose({
+            repo,
+            token,
+            branch,
+            defaultBranch,
+            fetch,
+          }) {
+            if (branch === defaultBranch) return false;
+            const headers = {
+              Accept: "application/vnd.github+json",
+              Authorization: `Bearer ${token}`,
+              "X-GitHub-Api-Version": "2022-11-28",
+            };
+            const branchRes = await fetch(
+              `https://api.github.com/repos/${repo}/branches/${encodeURIComponent(branch)}`,
+              { headers },
+            );
+            if (branchRes.status === 404) return true;
+            if (!branchRes.ok) {
+              const error = new Error(`branches ${branchRes.status}`);
+              error.status = branchRes.status;
+              throw error;
+            }
+            const [owner] = repo.split("/");
+            const pullsRes = await fetch(
+              `https://api.github.com/repos/${repo}/pulls?state=all&head=${owner}:${encodeURIComponent(branch)}&per_page=100`,
+              { headers },
+            );
+            if (!pullsRes.ok) {
+              const error = new Error(`pulls ${pullsRes.status}`);
+              error.status = pullsRes.status;
+              throw error;
+            }
+            const pulls = await pullsRes.json();
+            if (!Array.isArray(pulls) || pulls.length === 0) return false;
+            return pulls.every((p) => p.state === "closed");
+          }
+
+          export async function closeStaleBranchIssues({
+            repo,
+            token,
+            label,
+            defaultBranch,
+            openIssues,
+            fetch,
+            send,
+            log,
+          }) {
+            const closed = [];
+            for (const issue of openIssues) {
+              if (issue.pull_request) continue;
+              if (!issue.labels?.some((l) => l.name === label)) continue;
+              const body = String(issue.body ?? "");
+              const match = body.match(
+                /<!-- cd-kit:notify-failure:branch:[^|]+\|([^>]+):v1 -->/,
+              );
+              if (!match) continue;
+              const branch = decodeURIComponent(match[1]);
+              if (branch === defaultBranch) continue;
+              if (
+                !(await branchIssueShouldClose({
+                  repo,
+                  token,
+                  branch,
+                  defaultBranch,
+                  fetch,
+                }))
+              ) {
+                continue;
+              }
+              const message = `Branch \`${branch}\` has no open PR (merged, closed, or deleted). Closing.`;
+              await send(`issues/${issue.number}/comments`, "POST", { body: message });
+              await send(`issues/${issue.number}`, "PATCH", {
+                state: "closed",
+                state_reason: "completed",
+              });
+              log(`notify-failure: closed stale branch issue #${issue.number}.`);
+              closed.push(issue.number);
+            }
+            return closed;
+          }
+
+          export async function run({
+            repo,
+            token,
+            workflowName,
+            runId,
+            runUrl,
+            conclusion,
+            branch,
+            event,
+            headRepositoryFullName,
+            defaultBranch,
+            onlyBranch,
+            assignee,
+            label,
+            fetch,
+            log,
+          }) {
+            if (onlyBranch && branch !== onlyBranch) {
+              log("notify-failure: branch filter ignored this run.");
+              return "branch-filter";
+            }
+
+            const red =
+              conclusion === "failure" ||
+              conclusion === "timed_out" ||
+              conclusion === "startup_failure";
+            const green = conclusion === "success";
+            if (!red && !green) {
+              log(`notify-failure: conclusion ${conclusion} ignored.`);
+              return "ignored";
+            }
+            if (!isSameRepoRun(headRepositoryFullName, repo)) {
+              log("notify-failure: fork run ignored.");
+              return "fork";
+            }
+
+            const api = async (path, init = {}) => {
+              const response = await fetch(
+                `https://api.github.com/repos/${repo}/${path}`,
+                {
+                  ...init,
+                  headers: {
+                    Accept: "application/vnd.github+json",
+                    Authorization: `Bearer ${token}`,
+                    "X-GitHub-Api-Version": "2022-11-28",
+                    ...(init.headers ?? {}),
+                  },
+                },
+              );
+              if (!response.ok) {
+                const error = new Error(`GitHub API ${path} answered ${response.status}`);
+                error.status = response.status;
+                throw error;
+              }
+              return response.json();
+            };
+            const send = (path, method, body) =>
+              api(path, { method, body: JSON.stringify(body) });
+
+            let openIssues = await api(
+              `issues?state=open&labels=${encodeURIComponent(label)}&per_page=100`,
+            );
+            if (!Array.isArray(openIssues)) throw new Error("no issues in the answer");
+
+            await closeStaleBranchIssues({
+              repo,
+              token,
+              label,
+              defaultBranch,
+              openIssues,
+              fetch,
+              send,
+              log,
+            });
+            openIssues = await api(
+              `issues?state=open&labels=${encodeURIComponent(label)}&per_page=100`,
+            );
+
+            let resolvedRunUrl = runUrl;
+            let headSha = "0".repeat(40);
+            let createdAt = "";
+            if (runId) {
+              const thisRun = await api(`actions/runs/${runId}`);
+              resolvedRunUrl = runUrl || thisRun.html_url;
+              headSha = thisRun.head_sha;
+              createdAt = thisRun.run_started_at ?? thisRun.updated_at ?? "";
+            }
+
+            const assign = assignee ? { assignees: [assignee] } : {};
+
+            if (green) {
+              const toClose = issuesToCloseOnSuccess(
+                openIssues,
+                label,
+                workflowName,
+                branch,
+                defaultBranch,
+              );
+              if (toClose.length === 0) {
+                log("notify-failure: no matching open issues to close.");
+                return "green";
+              }
+              const message = `\`${workflowName}\` is green again on \`${branch}\` at \`${shortSha(headSha)}\` ([run](${resolvedRunUrl})). Closing.`;
+              for (const issue of toClose) {
+                await send(`issues/${issue.number}/comments`, "POST", { body: message });
+                await send(`issues/${issue.number}`, "PATCH", {
+                  state: "closed",
+                  state_reason: "completed",
+                  ...assign,
+                });
+                log(`notify-failure: closed issue #${issue.number}.`);
+              }
+              return "closed";
+            }
+
+            let jobName = UNKNOWN_JOB;
+            let stepName = NO_FAILING_STEP;
+            if (runId) {
+              const { jobs } = await api(`actions/runs/${runId}/jobs?per_page=100`);
+              if (!Array.isArray(jobs)) throw new Error(`no jobs for run ${runId}`);
+              const cause = firstFailedJobStep(jobs);
+              if (!cause) {
+                log("notify-failure: run failed but no failed job/step found.");
+                return "no-cause";
+              }
+              jobName = cause.jobName;
+              stepName = cause.stepName;
+            } else {
+              log("notify-failure: no run id; using placeholder cause.");
+            }
+            const branchKeyed = branch !== defaultBranch;
+
+            const existing = matchIssueOnFailure(
+              openIssues,
+              label,
+              workflowName,
+              branch,
+              defaultBranch,
+              jobName,
+              stepName,
+            );
+            const body = failureIssueBody({
+              runUrl: resolvedRunUrl,
+              branch,
+              headSha,
+              event,
+              createdAt,
+              workflowName,
+              jobName,
+              stepName,
+              repo,
+              branchKeyed,
+            });
+
+            if (existing) {
+              if (assignee) await send(`issues/${existing.number}`, "PATCH", assign);
+              if (branchKeyed) {
+                await send(`issues/${existing.number}`, "PATCH", { body });
+              }
+              await send(`issues/${existing.number}/comments`, "POST", {
+                body: `Failed again on \`${branch}\` at \`${shortSha(headSha)}\`: ${resolvedRunUrl}\n\nCause: **${jobName}** / **${stepName}**`,
+              });
+              log(`notify-failure: commented on issue #${existing.number}.`);
+              return "updated";
+            }
+
+            try {
+              await send("labels", "POST", {
+                name: label,
+                color: "d73a4a",
+                description: "CI is failing; opened and closed by cd-kit notify-failure",
+              });
+            } catch (error) {
+              if (error.status !== 422) throw error;
+            }
+
+            await send("issues", "POST", {
+              title: branchKeyed
+                ? branchIssueTitle(workflowName, branch)
+                : causeIssueTitle(workflowName, jobName, stepName),
+              body,
+              labels: [label],
+              ...assign,
+            });
+            log("notify-failure: opened an issue.");
+            return "opened";
+          }
+
+          async function main() {
+            const env = process.env;
+            const repo = env.GITHUB_REPOSITORY;
+            const headRepo = env.HEAD_REPOSITORY || repo;
+            await run({
+              repo,
+              token: env.GH_TOKEN,
+              workflowName: env.WORKFLOW_NAME,
+              runId: env.RUN_ID,
+              runUrl: env.RUN_URL ?? "",
+              conclusion: env.CONCLUSION,
+              branch: env.BRANCH ?? "",
+              event: env.EVENT ?? "",
+              headRepositoryFullName: headRepo,
+              defaultBranch: env.DEFAULT_BRANCH ?? "main",
+              onlyBranch: env.ONLY_BRANCH ?? "",
+              assignee: env.ASSIGNEE ?? "",
+              label: env.LABEL ?? "ci-red",
+              fetch: globalThis.fetch,
+              log: console.log,
+            });
+          }
+
+          const importedForTests =
+            process.argv[1] && fileURLToPath(import.meta.url) !== process.argv[1];
+          if (!importedForTests) {
+            main().catch((error) => {
+              console.error(`notify-failure: ${error.message}`);
+              process.exit(1);
+            });
+          }
+          NODE
