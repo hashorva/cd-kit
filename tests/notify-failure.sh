@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Tests for notify-failure.yml. Extracts the workflow's script and runs it
-# against a fake `gh` that serves issues from a file and logs every call.
+# Tests for notify-failure.yml. Extracts the inline Node script and runs
+# behavioural checks against a fake GitHub API.
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -10,83 +10,489 @@ fails=0
 
 pass() { echo "ok   - $1"; }
 fail() { echo "FAIL - $1"; fails=$((fails + 1)); }
-check() { local n=$1; shift; if "$@"; then pass "$n"; else fail "$n"; fi; }
-not() { ! "$@"; }
 
-python3 -I - "$wf" "$work/script.sh" <<'PY'
-import sys, yaml
-d = yaml.safe_load(open(sys.argv[1]))
-open(sys.argv[2], "w").write(d["jobs"]["notify"]["steps"][0]["run"])
+python3 -I - "$wf" "$work/script.mjs" <<'PY'
+import re, sys
+text = open(sys.argv[1]).read()
+m = re.search(
+    r"node --input-type=module <<'NODE'\n(.*)\n[ \t]*NODE[ \t]*(?:\n|$)",
+    text,
+    re.DOTALL,
+)
+if not m:
+    sys.exit("could not extract inline Node script")
+open(sys.argv[2], "w").write(m.group(1))
 PY
 
-mkdir "$work/bin"
-cat > "$work/bin/gh" <<'FAKE'
-#!/usr/bin/env bash
-# gh api [-X M] <path> ... : log the call; serve $ISSUES for GET .../issues.
-echo "$*" >> "$CALLS"
-args=("$@"); method=GET; path=""
-for ((i = 1; i < ${#args[@]}; i++)); do
-  case "${args[i]}" in
-    -X) method=${args[i+1]} ;;
-    repos/*) path=${args[i]} ;;
-  esac
-done
-if [ "$method" = GET ]; then cat "$ISSUES"
-elif [ "$method" = POST ] && [ "$path" = "repos/o/r/issues" ]; then echo 42
-elif [ "$method" = POST ] && [ "$path" = "repos/o/r/labels" ]; then [ -z "${LABEL_EXISTS:-}" ] || exit 1
-fi
-FAKE
-chmod +x "$work/bin/gh"
+cat > "$work/run-tests.mjs" <<'TESTS'
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  TITLE_PREFIX,
+  branchIssueTitle,
+  branchMarker,
+  branchIssueShouldClose,
+  causeIssueTitle,
+  causeMarker,
+  closeStaleBranchIssues,
+  failureIssueBody,
+  firstFailedJobStep,
+  isSameRepoRun,
+  issuesToCloseOnSuccess,
+  matchIssueOnFailure,
+  run,
+} from "./script.mjs";
 
-# run <conclusion> [branch] [only-branch]: runs the script, leaves calls in $CALLS.
-run() {
-  : > "$CALLS"
-  PATH="$work/bin:$PATH" GH_TOKEN=x REPO=o/r WORKFLOW=cd CONCLUSION=$1 \
-    RUN_URL=https://example/run/1 BRANCH=${2:-main} ONLY_BRANCH=${3:-} LABEL=ci-red \
-    bash "$work/script.sh" >/dev/null 2>&1
+const LABEL = "ci-red";
+const REPO = "o/r";
+const RUN = "700";
+
+test("first failed job and step names form the cause fingerprint", () => {
+  const jobs = [
+    { name: "ok", conclusion: "success", steps: [] },
+    {
+      name: "static",
+      conclusion: "failure",
+      steps: [
+        { name: "Lint", conclusion: "success" },
+        { name: "Typecheck", conclusion: "failure" },
+      ],
+    },
+  ];
+  assert.deepEqual(firstFailedJobStep(jobs), {
+    jobName: "static",
+    stepName: "Typecheck",
+  });
+});
+
+test("fork runs are rejected at the boundary", () => {
+  assert.equal(isSameRepoRun("o/r", "o/r"), true);
+  assert.equal(isSameRepoRun("fork/r", "o/r"), false);
+});
+
+test("default-branch dedupe matches workflow job and step", () => {
+  const title = causeIssueTitle("Typecheck", "e2e", "Playwright");
+  const issues = [
+    { title: "Other", body: "x", labels: [{ name: LABEL }], number: 1 },
+    { title, body: causeMarker("Typecheck", "e2e", "Playwright"), labels: [{ name: LABEL }], number: 2 },
+  ];
+  assert.equal(
+    matchIssueOnFailure(issues, LABEL, "Typecheck", "main", "main", "e2e", "Playwright")?.number,
+    2,
+  );
+  assert.equal(
+    matchIssueOnFailure(issues, LABEL, "Typecheck", "main", "main", "gate", "Gate"),
+    undefined,
+  );
+});
+
+test("non-default branch dedupes by workflow and branch only", () => {
+  const branch = "dependabot/bun/x";
+  const issues = [
+    {
+      number: 3,
+      title: branchIssueTitle("cd", branch),
+      body: branchMarker("cd", branch),
+      labels: [{ name: LABEL }],
+    },
+  ];
+  assert.equal(
+    matchIssueOnFailure(issues, LABEL, "cd", branch, "main", "test-src", "Lint")?.number,
+    3,
+  );
+  assert.equal(
+    matchIssueOnFailure(issues, LABEL, "cd", branch, "main", "static", "Typecheck")?.number,
+    3,
+  );
+  assert.equal(
+    matchIssueOnFailure(issues, LABEL, "cd", "other/branch", "main", "static", "Lint"),
+    undefined,
+  );
+});
+
+test("issuesToCloseOnSuccess scopes by branch", () => {
+  const bodyMain = failureIssueBody({
+    runUrl: "https://example.test/1",
+    branch: "main",
+    headSha: "a".repeat(40),
+    event: "push",
+    createdAt: "2026-01-01T00:00:00Z",
+    workflowName: "cd",
+    jobName: "static",
+    stepName: "Lint",
+    repo: REPO,
+    branchKeyed: false,
+  });
+  const branch = "feature/x";
+  const bodyFeature = failureIssueBody({
+    runUrl: "https://example.test/2",
+    branch,
+    headSha: "b".repeat(40),
+    event: "pull_request",
+    createdAt: "2026-01-01T00:00:00Z",
+    workflowName: "cd",
+    jobName: "static",
+    stepName: "Lint",
+    repo: REPO,
+    branchKeyed: true,
+  });
+  const issues = [
+    {
+      number: 10,
+      title: causeIssueTitle("cd", "static", "Lint"),
+      body: bodyMain,
+      labels: [{ name: LABEL }],
+    },
+    {
+      number: 11,
+      title: branchIssueTitle("cd", branch),
+      body: bodyFeature,
+      labels: [{ name: LABEL }],
+    },
+  ];
+  assert.deepEqual(
+    issuesToCloseOnSuccess(issues, LABEL, "cd", "main", "main").map((i) => i.number),
+    [10],
+  );
+  assert.deepEqual(
+    issuesToCloseOnSuccess(issues, LABEL, "cd", branch, "main").map((i) => i.number),
+    [11],
+  );
+});
+
+function github(routes) {
+  const writes = [];
+  const fetch = async (url, init = {}) => {
+    const path = url.replace(`https://api.github.com/repos/${REPO}/`, "");
+    if (init.method) {
+      writes.push({ method: init.method, path, body: JSON.parse(init.body) });
+      if (path === "labels" && init.method === "POST") {
+        return { ok: false, status: 422, json: async () => ({}) };
+      }
+      return { ok: true, json: async () => ({ number: 99 }) };
+    }
+    if (path.startsWith("branches/")) {
+      const answer = routes[path];
+      if (answer === 404) return { ok: false, status: 404, json: async () => ({}) };
+      assert.notEqual(answer, undefined, `unexpected: ${path}`);
+      return { ok: true, status: 200, json: async () => answer };
+    }
+    if (path.startsWith("pulls?")) {
+      const answer = routes[path];
+      assert.notEqual(answer, undefined, `unexpected: ${path}`);
+      return { ok: true, json: async () => answer };
+    }
+    const answer = routes[path];
+    assert.notEqual(answer, undefined, `unexpected request: ${path}`);
+    return { ok: true, json: async () => answer };
+  };
+  return { fetch, writes };
 }
-export CALLS="$work/calls" ISSUES="$work/issues.json"
-marker="<!-- cd-kit:notify-failure workflow=$(printf '%s' cd | base64 | tr -d '\n=') -->"
 
-echo '[]' > "$ISSUES"
-run failure
-check "failure with no open issue creates one" grep -q 'POST repos/o/r/issues -f title=CI red: cd' "$CALLS"
-check "creates the ci-red label first" grep -q 'POST repos/o/r/labels -f name=ci-red' "$CALLS"
-check "new issue carries the label" grep -qF 'labels[]=ci-red' "$CALLS"
-check "new issue embeds the streak marker" grep -qF "$marker" "$CALLS"
+test("failure opens a ci-red issue assigned when assignee is set", async () => {
+  const gh = github({
+    "issues?state=open&labels=ci-red&per_page=100": [],
+    [`actions/runs/${RUN}`]: {
+      html_url: "https://example.test/run/700",
+      head_sha: "b".repeat(40),
+      run_started_at: "2026-12-04T12:00:00Z",
+    },
+    [`actions/runs/${RUN}/jobs?per_page=100`]: {
+      jobs: [
+        {
+          name: "gate",
+          conclusion: "failure",
+          steps: [{ name: "Required checks", conclusion: "failure" }],
+        },
+      ],
+    },
+  });
+  const out = await run({
+    repo: REPO,
+    token: "t",
+    workflowName: "cd",
+    runId: RUN,
+    runUrl: "",
+    conclusion: "failure",
+    branch: "main",
+    event: "push",
+    headRepositoryFullName: REPO,
+    defaultBranch: "main",
+    onlyBranch: "",
+    assignee: "hashorva",
+    label: LABEL,
+    fetch: gh.fetch,
+    log: () => {},
+  });
+  assert.equal(out, "opened");
+  const create = gh.writes.find((w) => w.path === "issues" && w.method === "POST");
+  assert.deepEqual(create.body.labels, [LABEL]);
+  assert.deepEqual(create.body.assignees, ["hashorva"]);
+  assert.match(create.body.title, new RegExp(`^${TITLE_PREFIX}cd / gate /`));
+});
 
-LABEL_EXISTS=1 run failure
-check "existing label does not fail the run" grep -q 'POST repos/o/r/issues' "$CALLS"
+test("duplicate failure on main comments instead of opening another issue", async () => {
+  const title = causeIssueTitle("cd", "gate", "Tick");
+  const gh = github({
+    "issues?state=open&labels=ci-red&per_page=100": [
+      { number: 5, title, body: causeMarker("cd", "gate", "Tick"), labels: [{ name: LABEL }] },
+    ],
+    [`actions/runs/${RUN}`]: {
+      html_url: "https://example.test/run/700",
+      head_sha: "c".repeat(40),
+      run_started_at: "2026-12-04T12:00:00Z",
+    },
+    [`actions/runs/${RUN}/jobs?per_page=100`]: {
+      jobs: [{ name: "gate", conclusion: "failure", steps: [{ name: "Tick", conclusion: "failure" }] }],
+    },
+  });
+  const out = await run({
+    repo: REPO,
+    token: "t",
+    workflowName: "cd",
+    runId: RUN,
+    runUrl: "",
+    conclusion: "failure",
+    branch: "main",
+    event: "push",
+    headRepositoryFullName: REPO,
+    defaultBranch: "main",
+    onlyBranch: "",
+    assignee: "",
+    label: LABEL,
+    fetch: gh.fetch,
+    log: () => {},
+  });
+  assert.equal(out, "updated");
+  assert.equal(gh.writes.filter((w) => w.path === "issues" && w.method === "POST").length, 0);
+  assert.ok(gh.writes.some((w) => w.path === "issues/5/comments"));
+});
 
-echo "[{\"number\":7,\"body\":\"x $marker\"}]" > "$ISSUES"
-run failure
-check "repeat failure comments on the open issue" grep -q 'POST repos/o/r/issues/7/comments' "$CALLS"
-check "repeat failure opens no second issue" not grep -q 'POST repos/o/r/issues -f' "$CALLS"
+test("three different causes on one PR branch stay one issue", async () => {
+  const branch = "dependabot/bun/cloudflare-toolchain";
+  let open = [];
+  const encBranch = encodeURIComponent(branch);
+  const routes = {
+    [`actions/runs/${RUN}`]: {
+      html_url: "https://example.test/run/700",
+      head_sha: "c".repeat(40),
+      run_started_at: "2026-12-04T12:00:00Z",
+    },
+    "issues?state=open&labels=ci-red&per_page=100": open,
+    [`branches/${encBranch}`]: { name: branch },
+    [`pulls?state=all&head=o:${encBranch}&per_page=100`]: [{ state: "open" }],
+  };
+  const gh = github(routes);
+  const base = {
+    repo: REPO,
+    token: "t",
+    workflowName: "cd",
+    runId: RUN,
+    runUrl: "",
+    conclusion: "failure",
+    branch,
+    event: "pull_request",
+    headRepositoryFullName: REPO,
+    defaultBranch: "main",
+    onlyBranch: "",
+    assignee: "",
+    label: LABEL,
+    fetch: gh.fetch,
+    log: () => {},
+  };
+  const pushes = [
+  { jobs: [{ name: "test-src", conclusion: "failure", steps: [{ name: "Test", conclusion: "failure" }] }] },
+  { jobs: [{ name: "static", conclusion: "failure", steps: [{ name: "Typecheck", conclusion: "failure" }] }] },
+  { jobs: [{ name: "e2e", conclusion: "failure", steps: [] }] },
+  ];
+  for (let i = 0; i < pushes.length; i++) {
+    const { jobs } = pushes[i];
+    routes[`actions/runs/${RUN}/jobs?per_page=100`] = { jobs };
+    routes["issues?state=open&labels=ci-red&per_page=100"] = open;
+    const out = await run({ ...base });
+    if (i === 0) {
+      assert.equal(out, "opened");
+      open = [
+        {
+          number: 99,
+          title: branchIssueTitle("cd", branch),
+          body: branchMarker("cd", branch),
+          labels: [{ name: LABEL }],
+        },
+      ];
+    } else {
+      assert.equal(out, "updated");
+    }
+  }
+  const created = gh.writes.filter((w) => w.path === "issues" && w.method === "POST");
+  assert.equal(created.length, 1);
+  assert.equal(gh.writes.filter((w) => w.path === "issues/99/comments").length, 2);
+});
 
-run timed_out
-check "timed_out counts as a failure" grep -q 'issues/7/comments' "$CALLS"
+test("success on the same branch closes the matching issue", async () => {
+  const branch = "main";
+  const body = failureIssueBody({
+    runUrl: "https://example.test/old",
+    branch,
+    headSha: "d".repeat(40),
+    event: "push",
+    createdAt: "2026-01-01T00:00:00Z",
+    workflowName: "cd",
+    jobName: "static",
+    stepName: "Lint",
+    repo: REPO,
+    branchKeyed: false,
+  });
+  const gh = github({
+    "issues?state=open&labels=ci-red&per_page=100": [
+      { number: 8, title: causeIssueTitle("cd", "static", "Lint"), body, labels: [{ name: LABEL }] },
+    ],
+    [`actions/runs/${RUN}`]: {
+      html_url: "https://example.test/run/green",
+      head_sha: "e".repeat(40),
+      run_started_at: "2026-12-04T13:00:00Z",
+    },
+  });
+  const out = await run({
+    repo: REPO,
+    token: "t",
+    workflowName: "cd",
+    runId: RUN,
+    runUrl: "",
+    conclusion: "success",
+    branch,
+    event: "push",
+    headRepositoryFullName: REPO,
+    defaultBranch: "main",
+    onlyBranch: "main",
+    assignee: "",
+    label: LABEL,
+    fetch: gh.fetch,
+    log: () => {},
+  });
+  assert.equal(out, "closed");
+  const close = gh.writes.find((w) => w.path === "issues/8" && w.method === "PATCH");
+  assert.equal(close.body.state, "closed");
+});
 
-run success
-check "success comments on the open issue" grep -q 'POST repos/o/r/issues/7/comments' "$CALLS"
-check "success closes the open issue" grep -q 'PATCH repos/o/r/issues/7 -f state=closed' "$CALLS"
+test("cancelled conclusions are ignored without calling the API", async () => {
+  let calls = 0;
+  const fetch = async () => {
+    calls++;
+    return { ok: true, json: async () => ({}) };
+  };
+  const out = await run({
+    repo: REPO,
+    token: "t",
+    workflowName: "cd",
+    runId: RUN,
+    runUrl: "",
+    conclusion: "cancelled",
+    branch: "main",
+    event: "push",
+    headRepositoryFullName: REPO,
+    defaultBranch: "main",
+    onlyBranch: "",
+    assignee: "",
+    label: LABEL,
+    fetch,
+    log: () => {},
+  });
+  assert.equal(out, "ignored");
+  assert.equal(calls, 0);
+});
 
-echo "[{\"number\":8,\"body\":\"other streak\"},{\"number\":9,\"pull_request\":{},\"body\":\"$marker\"}]" > "$ISSUES"
-run failure
-check "another workflow's issue and pull requests are not matched" grep -q 'POST repos/o/r/issues -f' "$CALLS"
+test("fork run is ignored", async () => {
+  let calls = 0;
+  const fetch = async () => {
+    calls++;
+    return { ok: true, json: async () => ({}) };
+  };
+  const out = await run({
+    repo: REPO,
+    token: "t",
+    workflowName: "cd",
+    runId: RUN,
+    runUrl: "",
+    conclusion: "failure",
+    branch: "main",
+    event: "push",
+    headRepositoryFullName: "fork/r",
+    defaultBranch: "main",
+    onlyBranch: "",
+    assignee: "",
+    label: LABEL,
+    fetch,
+    log: () => {},
+  });
+  assert.equal(out, "fork");
+  assert.equal(calls, 0);
+});
 
-echo '[]' > "$ISSUES"
-run success
-check "success with no open issue writes nothing" not grep -qE 'POST|PATCH' "$CALLS"
+test("merged or closed PR branch issues are closed", async () => {
+  const branch = "cursor/fix";
+  const encBranch = encodeURIComponent(branch);
+  const body = `${branchMarker("cd", branch)}\n| Branch | \`${branch}\` |`;
+  const gh = github({
+    "issues?state=open&labels=ci-red&per_page=100": [
+      { number: 21, title: branchIssueTitle("cd", branch), body, labels: [{ name: LABEL }] },
+    ],
+    [`actions/runs/${RUN}`]: {
+      html_url: "https://example.test/run/1",
+      head_sha: "f".repeat(40),
+      run_started_at: "2026-12-04T12:00:00Z",
+    },
+    [`branches/${encBranch}`]: 404,
+    [`pulls?state=all&head=o:${encBranch}&per_page=100`]: [{ state: "closed", merged: true }],
+  });
+  const out = await run({
+    repo: REPO,
+    token: "t",
+    workflowName: "cd",
+    runId: RUN,
+    runUrl: "",
+    conclusion: "success",
+    branch: "main",
+    event: "push",
+    headRepositoryFullName: REPO,
+    defaultBranch: "main",
+    onlyBranch: "main",
+    assignee: "",
+    label: LABEL,
+    fetch: gh.fetch,
+    log: () => {},
+  });
+  assert.equal(out, "green");
+  assert.ok(gh.writes.some((w) => w.path === "issues/21" && w.method === "PATCH"));
+});
 
-for c in cancelled skipped neutral; do
-  run "$c"
-  check "$c changes nothing" not grep -qE 'POST|PATCH|api' "$CALLS"
-done
+test("branchIssueShouldClose when all pulls are closed", async () => {
+  const branch = "feat/a";
+  const enc = encodeURIComponent(branch);
+  const gh = github({
+    [`branches/${enc}`]: { name: branch },
+    [`pulls?state=all&head=o:${enc}&per_page=100`]: [
+      { state: "closed", merged: false },
+    ],
+  });
+  assert.equal(
+    await branchIssueShouldClose({
+      repo: REPO,
+      token: "t",
+      branch,
+      defaultBranch: "main",
+      fetch: gh.fetch,
+    }),
+    true,
+  );
+});
+TESTS
 
-run failure feature main
-check "other branch is ignored when only-branch is set" not grep -qE 'POST|PATCH|api' "$CALLS"
-run failure main main
-check "matching branch is tracked" grep -q 'POST repos/o/r/issues -f' "$CALLS"
+if ! node --test "$work/run-tests.mjs"; then
+  fail "node behavioural tests"
+else
+  pass "node behavioural tests"
+fi
 
 [ "$fails" -eq 0 ] || { echo "$fails test(s) failed"; exit 1; }
 echo "all tests passed"

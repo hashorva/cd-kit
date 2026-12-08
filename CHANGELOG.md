@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Changed: `notify-failure.yml` now matches finduck-style failure alerts — cause titles on the default branch, one issue per PR branch otherwise, assignee input, fork guard, branch-scoped close-on-green, stale close when a PR merges/closes or the branch is gone, and Jobs API for the failing step. Needs `actions: read`; new inputs `run-id`, `head-repository`, `event`, `default-branch`, `assignee` (all additive).
 - Added: `install.sh --runner auto`. It detects the repository's registered self-hosted runners with `gh` and installs their labels; public repositories and repositories with no runners get GitHub-hosted runners, and runners with different label sets stop the install. The default stays `github`.
 - Added: `keep-prs-current.yml`, a reusable workflow that merges the base branch into open agent PRs (update-branch API) and labels conflicts `needs-merge`. Input `branch-prefixes` (default `cursor/,claude/,codex/`); required secret `token` (fine-grained PAT: Contents, Pull requests, Workflows, Issues read and write, Metadata read). Opt-in; no installer flag.
 - Added: `notify-failure.yml`, a reusable failure notifier. It opens one `ci-red` issue per (repository, workflow) failure streak, comments on repeat failures and closes the issue when the workflow next succeeds. `issues: write` only; all inputs have defaults.
