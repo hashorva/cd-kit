@@ -1,0 +1,124 @@
+# Reusable "keep PRs current": bring open agent PR branches up to date with
+# their base branch using GitHub's merge-commit update-branch API.
+#
+#   behind base, merges cleanly -> update the branch (merge commit, no rebase)
+#   behind base, conflicts      -> label `needs-merge` and post one hint comment
+#   up to date                  -> remove a stale `needs-merge` label
+#   draft, fork and non-agent branches are left alone
+#
+# Call it from a caller that runs `on: push` to the base branch (plus
+# `workflow_dispatch`); see the README. It needs a fine-grained PAT passed as
+# the `token` secret: a branch update that changes workflow files is refused
+# for GITHUB_TOKEN. The PAT is scoped to the caller repo with Contents,
+# Pull requests, Workflows and Issues read and write, plus Metadata read.
+#
+#   uses: hashorva/cd-kit/.github/workflows/keep-prs-current.yml@v0
+name: keep-prs-current
+
+on:
+  workflow_call:
+    inputs:
+      branch-prefixes:
+        description: >-
+          Comma-separated head-branch prefixes of the agent PRs to update.
+          Pull requests from other branches are left alone.
+        type: string
+        default: cursor/,claude/,codex/
+    secrets:
+      token:
+        description: >-
+          Fine-grained PAT scoped to the caller repo: Contents, Pull requests,
+          Workflows and Issues read and write, Metadata read. GITHUB_TOKEN
+          cannot push branch updates that change workflow files. An empty
+          token skips the run with a notice instead of failing.
+        required: true
+
+# The PAT does the work; the job's GITHUB_TOKEN is not used.
+permissions: {}
+
+concurrency:
+  group: keep-prs-current-${{ github.repository }}
+  cancel-in-progress: true
+
+jobs:
+  update:
+    name: Update agent PR branches
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Bring agent PRs up to date
+        env:
+          GH_TOKEN: ${{ secrets.token }}
+          REPO: ${{ github.repository }}
+          PREFIXES: ${{ inputs.branch-prefixes }}
+        run: |
+          set -uo pipefail
+
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo "::notice::token secret is empty; skipping keep-prs-current (no failure)."
+            exit 0
+          fi
+
+          label=needs-merge
+          marker='<!-- keep-prs-current-needs-merge -->'
+          comment=$(printf '%s\n' \
+            '@cursor This pull request conflicts with `main` after an automatic update attempt.' \
+            '' \
+            'Please merge `main` into this branch with a **merge commit** (no rebase), resolve conflicts' \
+            'without force-pushing, and re-run checks.' \
+            "$marker")
+
+          # Open, non-draft, same-repo PRs whose head branch starts with a
+          # listed prefix: "number<TAB>base<TAB>head<TAB>sha" per line.
+          prs=""
+          for page in $(seq 1 50); do
+            batch=$(gh api -X GET "repos/$REPO/pulls" -f state=open -f per_page=100 -f page="$page") || exit 1
+            prs+=$(jq -r --arg prefixes "$PREFIXES" '
+              ($prefixes | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0))) as $p
+              | .[]
+              | select(.draft | not)
+              | select(.head.repo.full_name != null and .head.repo.full_name == .base.repo.full_name)
+              | select(.head.ref as $r | any($p[]; . as $x | $r | startswith($x)))
+              | [.number, .base.ref, .head.ref, .head.sha] | @tsv' <<<"$batch")$'\n'
+            [[ "$(jq length <<<"$batch")" -ge 100 ]] || break
+          done
+
+          updated=0 conflict=0 current=0 failed=0
+          while IFS=$'\t' read -r number base head sha; do
+            [[ -n "$number" ]] || continue
+            behind=$(gh api "repos/$REPO/compare/$base...$head" --jq '.behind_by // 0') || { failed=$((failed + 1)); continue; }
+            had=$(gh api "repos/$REPO/issues/$number" --jq "[.labels[].name] | index(\"$label\") != null") || { failed=$((failed + 1)); continue; }
+
+            if [[ "$behind" -le 0 ]]; then
+              if [[ "$had" == true ]]; then
+                gh api -X DELETE "repos/$REPO/issues/$number/labels/$label" >/dev/null 2>&1 || true
+              fi
+              echo "#$number ($head): up to date."
+              current=$((current + 1))
+              continue
+            fi
+
+            if err=$(gh api -X PUT "repos/$REPO/pulls/$number/update-branch" -f expected_head_sha="$sha" 2>&1 >/dev/null); then
+              if [[ "$had" == true ]]; then
+                gh api -X DELETE "repos/$REPO/issues/$number/labels/$label" >/dev/null 2>&1 || true
+              fi
+              echo "#$number ($head): updated."
+              updated=$((updated + 1))
+            elif grep -qiE 'HTTP 422|merge conflict|not mergeable|cannot be merged' <<<"$err"; then
+              if [[ "$had" != true ]]; then
+                gh api -X GET "repos/$REPO/labels/$label" >/dev/null 2>&1 \
+                  || gh api -X POST "repos/$REPO/labels" -f name="$label" -f color=B60205 \
+                    -f description="Agent PR could not auto-merge main; needs a manual merge commit" >/dev/null
+                gh api -X POST "repos/$REPO/issues/$number/labels" -f "labels[]=$label" >/dev/null
+                gh api -X POST "repos/$REPO/issues/$number/comments" -f body="$comment" >/dev/null
+              fi
+              echo "#$number ($head): conflict."
+              conflict=$((conflict + 1))
+            else
+              echo "::error::#$number ($head): update-branch failed: $err"
+              failed=$((failed + 1))
+            fi
+          done <<<"$prs"
+
+          echo "keep-prs-current summary: updated=$updated conflict=$conflict up-to-date=$current failed=$failed"
+          [[ "$failed" -eq 0 ]]
