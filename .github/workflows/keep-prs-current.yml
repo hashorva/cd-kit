@@ -61,6 +61,8 @@ jobs:
 
           label=needs-merge
           marker='<!-- keep-prs-current-needs-merge -->'
+          # The backticks are literal markdown, not command substitution.
+          # shellcheck disable=SC2016
           comment=$(printf '%s\n' \
             '@cursor This pull request conflicts with `main` after an automatic update attempt.' \
             '' \
