@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed: `catch-up.yml` and `templates/cd-catch-up-event.yml` install Node 24 via `actions/setup-node` before running `scripts/catch-up.mjs`, so self-hosted runners without Node on `PATH` work (#23).
+
 ## v0.2.0 (2026-12-09)
 
 - Added: `dependabot-auto-merge.yml`, a reusable workflow that enables merge-commit auto-merge for Dependabot pull requests when an inline bash policy allows (patch/minor updates and configurable semver-major groups). Uses `GITHUB_TOKEN` (`pull-requests: write`) only; template `templates/dependabot-auto-merge.yml` shares one `__RUNS_ON__` for metadata and reusable jobs. Inputs: `runs-on`, `major-ok-groups`, `base-branch`, plus pull-request metadata from the caller. Documents the `GITHUB_TOKEN` push gap and points to `templates/cd-catch-up-event.yml` / `templates/cd-catch-up.yml`.

@@ -59,6 +59,10 @@ jobs:
           path: cd-kit
           persist-credentials: false
 
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
       - name: Dispatch a run for each workflow missing on the branch tip
         env:
           GH_TOKEN: ${{ github.token }}
