@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.2.0 (2026-12-09)
+
 - Added: `dependabot-auto-merge.yml`, a reusable workflow that enables merge-commit auto-merge for Dependabot pull requests when an inline bash policy allows (patch/minor updates and configurable semver-major groups). Uses `GITHUB_TOKEN` (`pull-requests: write`) only; template `templates/dependabot-auto-merge.yml` shares one `__RUNS_ON__` for metadata and reusable jobs. Inputs: `runs-on`, `major-ok-groups`, `base-branch`, plus pull-request metadata from the caller. Documents the `GITHUB_TOKEN` push gap and points to `templates/cd-catch-up-event.yml` / `templates/cd-catch-up.yml`.
 - Added: table-driven tests for the inline policy (`tests/dependabot-auto-merge.sh` extracts the Policy gate script from the reusable workflow).
 - Changed: `notify-failure.yml` now matches finduck-style failure alerts — cause titles on the default branch, one issue per PR branch otherwise, assignee input, fork guard, branch-scoped close-on-green, stale close when a PR merges/closes or the branch is gone, and Jobs API for the failing step. Needs `actions: read`; new inputs `run-id`, `head-repository`, `event`, `default-branch`, `assignee` (all additive).
@@ -12,7 +14,7 @@
 - Docs: README catch-up flowchart and preconditions (`workflow_dispatch`, list `keep-prs-current.yml`).
 - Added: `install.sh --runner auto`. It detects the repository's registered self-hosted runners with `gh` and installs their labels; public repositories and repositories with no runners get GitHub-hosted runners, and runners with different label sets stop the install. The default stays `github`.
 - Added: `keep-prs-current.yml`, a reusable workflow that merges the base branch into open agent PRs (update-branch API) and labels conflicts `needs-merge`. Input `branch-prefixes` (default `cursor/,claude/,codex/`); required secret `token` (fine-grained PAT: Contents, Pull requests, Workflows, Issues read and write, Metadata read). Opt-in; no installer flag.
-- Added: `notify-failure.yml`, a reusable failure notifier (see Unreleased change above for current semantics).
+- Added: `notify-failure.yml`, a reusable failure notifier. It opens one `ci-red` issue per (repository, workflow) failure streak, comments on repeat failures and closes the issue when the workflow next succeeds. `issues: write` only; all inputs have defaults.
 - Added: `install.sh --notify` (writes `cd-notify.yml`, a `workflow_run` caller for the `cd` workflow; edit its `workflows` list to track others). Off by default.
 - Changed: `install.sh --runner` takes `github` (default) or `self-hosted`, which installs `runs-on: ["self-hosted"]`. The `mini` preset is removed; pass specific labels with `--runs-on '<json>'`. Workflows already installed are not affected.
 - Changed: `pick-runner.yml` input `self-hosted-labels` defaults to `'["self-hosted"]'` (was a machine-specific label set). Callers that relied on the old default should pass their labels.
@@ -28,9 +30,6 @@
 - Changed: every template job, including `gate`, takes the installed `runs-on`.
 - Changed: `self-test.yml` uses actionlint 1.7.12 (was 1.7.7).
 - Docs: README flowcharts updated; `AGENTS.md` and the `flowchart-check` workflow require README changes with workflow changes.
-
-## v0.1.1
-
 - Changed: the default `node-version` input of `ci.yml` and `deploy-cloudflare.yml` is now `24` (was `22`). Callers can keep Node 22 by passing `node-version: "22"`. `node-version-file` still takes precedence when set.
 - Changed: `actions/setup-node` v4 to v7, which runs on the Node 24 action runtime (#4).
 - Changed: actions moved off the Node 20 runtime to Node 24 versions: `actions/checkout` v4 to v7.0.1, `actions/upload-artifact` v4 to v7.0.2, `actions/download-artifact` v4 to v8.0.2, `cloudflare/wrangler-action` v3 to v4.1.3 (`actions/setup-node` was already v7).
