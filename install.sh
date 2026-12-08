@@ -50,9 +50,12 @@ Options:
                            Self-hosted runners are refused for public repos.
   --branch <name>          Branch that deploys to production (default: main)
   --working-directory <d>  Directory holding package.json (default: .)
-  --catch-up               Also write cd-catch-up.yml, an hourly job that starts cd
-                           for a branch tip no run picked up (e.g. a merge made
-                           with GITHUB_TOKEN). Off by default.
+  --catch-up               Also write cd-catch-up.yml, an hourly job that starts
+                           listed workflows for a branch tip no run picked up
+                           (e.g. a merge made with GITHUB_TOKEN). Edit the
+                           workflows input in that file, or copy
+                           templates/cd-catch-up-event.yml for event-driven
+                           catch-up. Off by default.
   --notify                 Also write cd-notify.yml: opens one ci-red issue per failure
                            streak of the listed workflows and closes it on recovery.
                            Off by default.
