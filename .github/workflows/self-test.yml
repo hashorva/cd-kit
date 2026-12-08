@@ -43,9 +43,14 @@ jobs:
       - name: Installer tests
         run: bash tests/install.sh
 
+      - name: notify-failure tests
+        run: bash tests/notify-failure.sh
+
       - name: Lint generated caller workflow
         run: |
           tmp=$(mktemp -d)
           echo '{"name":"t","scripts":{"build":"true"}}' > "$tmp/package.json"
           bash install.sh --ref v0 --target "$tmp"
           ./actionlint "$tmp/.github/workflows/cd.yml"
+          bash install.sh --ref v0 --target "$tmp" --force --notify
+          ./actionlint "$tmp/.github/workflows/cd-notify.yml"
