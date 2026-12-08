@@ -72,29 +72,6 @@ jobs:
       contents: read
       pull-requests: write
     steps:
-      - name: Resolve cd-kit ref
-        id: kit
-        env:
-          WF_REF: ${{ github.workflow_ref }}
-        run: |
-          set -euo pipefail
-          ref="${WF_REF##*@}"
-          echo "ref=$ref" >> "$GITHUB_OUTPUT"
-
-      # Policy script from this workflow's ref only — not from the PR branch.
-      - name: Checkout cd-kit policy
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: hashorva/cd-kit
-          ref: ${{ steps.kit.outputs.ref }}
-          sparse-checkout: scripts/dependabot-automerge.mjs
-          path: _cd-kit
-          persist-credentials: false
-
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24"
-
       - name: Policy gate
         id: decide
         env:
@@ -104,7 +81,70 @@ jobs:
           UPDATE_TYPE: ${{ inputs.update-type }}
           BASE_BRANCH: ${{ inputs.base-branch }}
           MAJOR_OK_GROUPS: ${{ inputs.major-ok-groups }}
-        run: node _cd-kit/scripts/dependabot-automerge.mjs
+        run: |
+          set -euo pipefail
+          dependabot='dependabot[bot]'
+          merge=false
+          reason=''
+
+          major_ok() {
+            local want="$1" csv="${MAJOR_OK_GROUPS:-}" part
+            IFS=',' read -ra parts <<< "$csv"
+            for part in "${parts[@]}"; do
+              part="${part#"${part%%[![:space:]]*}"}"
+              part="${part%"${part##*[![:space:]]}"}"
+              [ -n "$part" ] || continue
+              [ "$part" = "$want" ] && return 0
+            done
+            return 1
+          }
+
+          if [ "$AUTHOR" != "$dependabot" ]; then
+            reason="author is \"${AUTHOR}\", not ${dependabot}"
+          elif [ "$BASE" != "$BASE_BRANCH" ]; then
+            reason="targets \"${BASE}\", not ${BASE_BRANCH}: needs a human"
+          elif [ "$UPDATE_TYPE" = version-update:semver-patch ] \
+            || [ "$UPDATE_TYPE" = version-update:semver-minor ]; then
+            merge=true
+            kind=${UPDATE_TYPE#version-update:semver-}
+            if [ -n "${GROUP:-}" ]; then
+              reason="${kind} update in group \"${GROUP}\""
+            else
+              reason="${kind} update"
+            fi
+          elif [ "$UPDATE_TYPE" = version-update:semver-major ] \
+            && [ -n "${GROUP:-}" ] && major_ok "$GROUP"; then
+            merge=true
+            reason="major update in dev-tooling group \"${GROUP}\""
+          elif [ "$UPDATE_TYPE" = version-update:semver-major ]; then
+            if [ -n "${GROUP:-}" ]; then
+              reason="major update in group \"${GROUP}\" needs a human review"
+            else
+              reason="major update needs a human review"
+            fi
+          else
+            reason="unknown update type \"${UPDATE_TYPE}\""
+          fi
+
+          if [ "$merge" = true ]; then
+            printf 'auto-merge: %s\n' "$reason"
+          else
+            printf 'refuse: %s\n' "$reason"
+          fi
+          {
+            echo "merge=${merge}"
+          } >>"$GITHUB_OUTPUT"
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            {
+              echo "### Dependabot auto-merge"
+              echo
+              if [ "$merge" = true ]; then
+                echo "✅ auto-merge: ${reason}"
+              else
+                echo "⛔ refuse: ${reason}"
+              fi
+            } >>"$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Enable auto-merge
         if: steps.decide.outputs.merge == 'true'

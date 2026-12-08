@@ -5,6 +5,9 @@
 # Merges enabled with GITHUB_TOKEN do not trigger push workflows on the base
 # branch. Copy templates/cd-catch-up-event.yml for event-driven catch-up after
 # Dependabot PR CI, or install.sh --catch-up for hourly templates/cd-catch-up.yml.
+#
+# Set __RUNS_ON__ to the same JSON as cd.yml (e.g. "ubuntu-latest" or
+# ["self-hosted","your-label"]); it applies to both jobs below.
 name: Dependabot auto-merge
 
 on: pull_request
@@ -19,7 +22,7 @@ concurrency:
 jobs:
   metadata:
     if: github.event.pull_request.user.login == 'dependabot[bot]'
-    runs-on: ubuntu-latest
+    runs-on: __RUNS_ON__
     timeout-minutes: 5
     permissions:
       contents: read
