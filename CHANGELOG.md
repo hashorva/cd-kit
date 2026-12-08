@@ -10,7 +10,7 @@
 - Docs: README catch-up flowchart and preconditions (`workflow_dispatch`, list `keep-prs-current.yml`).
 - Added: `install.sh --runner auto`. It detects the repository's registered self-hosted runners with `gh` and installs their labels; public repositories and repositories with no runners get GitHub-hosted runners, and runners with different label sets stop the install. The default stays `github`.
 - Added: `keep-prs-current.yml`, a reusable workflow that merges the base branch into open agent PRs (update-branch API) and labels conflicts `needs-merge`. Input `branch-prefixes` (default `cursor/,claude/,codex/`); required secret `token` (fine-grained PAT: Contents, Pull requests, Workflows, Issues read and write, Metadata read). Opt-in; no installer flag.
-- Added: `notify-failure.yml`, a reusable failure notifier. It opens one `ci-red` issue per (repository, workflow) failure streak, comments on repeat failures and closes the issue when the workflow next succeeds. `issues: write` only; all inputs have defaults.
+- Added: `notify-failure.yml`, a reusable failure notifier (see Unreleased change above for current semantics).
 - Added: `install.sh --notify` (writes `cd-notify.yml`, a `workflow_run` caller for the `cd` workflow; edit its `workflows` list to track others). Off by default.
 - Changed: `install.sh --runner` takes `github` (default) or `self-hosted`, which installs `runs-on: ["self-hosted"]`. The `mini` preset is removed; pass specific labels with `--runs-on '<json>'`. Workflows already installed are not affected.
 - Changed: `pick-runner.yml` input `self-hosted-labels` defaults to `'["self-hosted"]'` (was a machine-specific label set). Callers that relied on the old default should pass their labels.

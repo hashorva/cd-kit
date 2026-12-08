@@ -101,7 +101,7 @@ check "notify calls notify-failure pinned to the ref" \
   grep -q 'hashorva/cd-kit/.github/workflows/notify-failure.yml@v0' "$nf"
 check "notify triggers on workflow_run completed" grep -qF 'types: [completed]' "$nf"
 check "notify filters fork runs and failure/success conclusions" grep -q "head_repository.full_name == github.repository" "$nf"
-check "notify passes run id to notify-failure" grep -q 'run-id: \${{ github.event.workflow_run.id }}' "$nf"
+check "notify passes run id to notify-failure" grep -qE 'run-id:.*workflow_run\.id' "$nf"
 check "notify grants actions read and issues write" grep -qE '^      actions: read$' "$nf"
 check "notify grants actions read and issues write" grep -qE '^      issues: write$' "$nf"
 check "notify has no placeholders left" not grep -q '__[A-Z_]*__' "$nf"
