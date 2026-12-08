@@ -1,8 +1,11 @@
 # Installed by cd-kit (https://github.com/hashorva/cd-kit) at __CD_KIT_REF__.
-# Opt-in catch-up: merges made with GITHUB_TOKEN (for example Dependabot
-# auto-merge) start no push workflow. Each hour this starts `cd` on __BRANCH__
-# if its tip has no run. It uses GITHUB_TOKEN only (workflow_dispatch is the
-# one event it may trigger); no extra token.
+# Opt-in catch-up (hourly): merges made with GITHUB_TOKEN (for example Dependabot
+# auto-merge) start no push workflow. Each hour this starts listed workflows on
+# __BRANCH__ when its tip has no run. It uses GITHUB_TOKEN only
+# (workflow_dispatch is the one event it may trigger); no extra token.
+# For faster catch-up after Dependabot merges, copy templates/cd-catch-up-event.yml
+# instead (or in addition — pick one strategy). Each workflow file you list must
+# include workflow_dispatch; add keep-prs-current.yml if you use keep-prs-current.
 name: cd-catch-up
 
 on:
@@ -27,3 +30,4 @@ jobs:
       runs-on: '__RUNS_ON__'
       branch: __BRANCH__
       workflow: cd.yml
+      workflows: ""

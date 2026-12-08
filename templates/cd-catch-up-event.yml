@@ -1,0 +1,52 @@
+# Installed manually from cd-kit (https://github.com/hashorva/cd-kit) at __CD_KIT_REF__.
+# Event-driven catch-up: after Dependabot PR CI completes, dispatches listed
+# workflows on __BRANCH__ when its tip has no run. Faster than the hourly cron
+# template (cd-catch-up.yml); use one or the other. Each listed workflow file
+# must include workflow_dispatch. Merges made with GITHUB_TOKEN start no push
+# workflow; list keep-prs-current.yml too if you use keep-prs-current (same gap).
+name: cd-catch-up-event
+
+on:
+  workflow_run:
+    workflows: ["cd"]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cd-catch-up-event
+  cancel-in-progress: false
+
+jobs:
+  reconcile:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.event == 'pull_request' &&
+       github.event.workflow_run.actor.login == 'dependabot[bot]')
+    runs-on: ${{ fromJSON('__RUNS_ON__') }}
+    timeout-minutes: 7
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: hashorva/cd-kit
+          ref: __CD_KIT_REF__
+          path: cd-kit
+          persist-credentials: false
+
+      - name: Dispatch missing workflows on the branch tip
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_EVENT_PATH: ${{ github.event_path }}
+          CATCH_UP_BRANCH: __BRANCH__
+          CATCH_UP_WORKFLOW: cd.yml
+          CATCH_UP_WORKFLOWS: |
+            cd.yml
+        run: node cd-kit/scripts/catch-up.mjs
