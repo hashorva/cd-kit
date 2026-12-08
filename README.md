@@ -67,12 +67,21 @@ Merges made with `GITHUB_TOKEN` (such as Dependabot auto-merge) start no workflo
 ```mermaid
 %%{init: {"theme": "base", "themeVariables": {"fontFamily": "ui-sans-serif, system-ui, sans-serif", "lineColor": "#62748e", "primaryTextColor": "#0f172b", "edgeLabelBackground": "#f1f5f9", "clusterBkg": "#f8fafc", "clusterBorder": "#cad5e2", "titleColor": "#314158"}}}%%
 flowchart LR
-  subgraph catchup ["cd-catch-up.yml (--catch-up), hourly"]
+  subgraph event ["cd-catch-up-event.yml (copy template), event-driven"]
     direction TB
-    tipq{"does the main tip<br/>have a cd run?"} -- yes --> idle(["nothing to do"])
-    tipq -- no --> dispatch("workflow_dispatch cd on main<br/>with GITHUB_TOKEN")
+    wr(["Dependabot PR CI completes"]) --> dedupe{"main tip missing a run<br/>for each listed workflow?"}
+    dedupe -- no --> idle2(["nothing to do"])
+    dedupe -- yes --> multi("workflow_dispatch each<br/>listed workflow on main")
   end
-  dispatch --> cdrun(["cd runs: ci, gate, deploy"])
+  multi --> runs(["CI, deploy, keep-prs-current, …"])
+
+  subgraph catchup ["cd-catch-up.yml (--catch-up), hourly fallback"]
+    direction TB
+    cron(["schedule / manual"]) --> tipq{"main tip missing a run<br/>for each listed workflow?"}
+    tipq -- no --> idle(["nothing to do"])
+    tipq -- yes --> dispatch("workflow_dispatch each<br/>with GITHUB_TOKEN")
+  end
+  dispatch --> runs
 
   subgraph pick ["pick-runner.yml (opt-in, runs on self-hosted)"]
     direction TB
@@ -88,9 +97,10 @@ flowchart LR
   classDef deploy fill:#d0fae5,stroke:#009966,color:#004f3b
   classDef decision fill:#fef3c6,stroke:#e17100,color:#7b3306
   classDef event fill:#f1f5f9,stroke:#62748e,color:#1d293d
-  class tipq,pub,token,left decision
-  class dispatch deploy
-  class idle,cdrun,hosted1,hosted2,selfh1,selfh2 event
+  class wr,cron event
+  class tipq,dedupe,pub,token,left decision
+  class dispatch,multi deploy
+  class idle,idle2,runs,hosted1,hosted2,selfh1,selfh2 event
 ```
 
 The opt-in failure notifier (`install.sh --notify`) keeps one issue per failing workflow instead of one email per run:
@@ -180,7 +190,7 @@ flowchart LR
     visibility -- "no / unknown" --> refused(["refused"])
     hosted --> cd(".github/workflows/cd.yml<br/>uses: hashorva/cd-kit/…@vX")
     selfhosted --> cd
-    cd -. "--catch-up" .-> cu("cd-catch-up.yml")
+    cd -. "--catch-up" .-> cu("cd-catch-up.yml<br/>or cd-catch-up-event.yml")
     cd -. "--notify" .-> nt("cd-notify.yml")
   end
 
@@ -221,7 +231,7 @@ This writes `.github/workflows/cd.yml`, which runs CI on every pull request and 
 | `--visibility public\|private` | detected with `gh` | self-hosted runners are refused for public repos |
 | `--branch <name>` | `main` | branch that deploys to production |
 | `--working-directory <dir>` | `.` | directory holding `package.json` |
-| `--catch-up` | off | also write `cd-catch-up.yml` (see below) |
+| `--catch-up` | off | also write hourly `cd-catch-up.yml` (see below); event-driven `cd-catch-up-event.yml` is copied from `templates/` |
 | `--notify` | off | also write `cd-notify.yml` (see below) |
 | `--force` | | overwrite an existing `cd.yml` (use to upgrade) |
 | `--dry-run` | | print instead of writing |
@@ -282,7 +292,20 @@ Optional hook: runs one generic shell command after a successful deploy, from CI
 
 ### `catch-up.yml`
 
-Merges made with `GITHUB_TOKEN` (such as Dependabot auto-merge) start no `main` CI and no deploy. This job finds a branch tip with no run of the caller workflow and starts one with `workflow_dispatch`, which `GITHUB_TOKEN` may trigger. It needs no token of its own. Opt in with `install.sh --catch-up`, which writes an hourly `cd-catch-up.yml` (about 24 short runs a day; mind that on hosted minutes). Inputs: `branch` (`main`), `workflow` (`cd.yml`), `runs-on`.
+Merges made with `GITHUB_TOKEN` (such as Dependabot auto-merge) start no `main` CI and no deploy. This job finds a branch tip with no run (any event, so a red run is never retried) for each listed workflow file and starts one with `workflow_dispatch`, which `GITHUB_TOKEN` may trigger. It needs no token of its own.
+
+**Preconditions.** Each workflow file you dispatch must include a `workflow_dispatch` trigger. `keep-prs-current.yml` only runs on `push`, so it has the same `GITHUB_TOKEN` merge blind spot: list it in `workflows` if you rely on it after Dependabot auto-merge.
+
+**Which caller to install.** Pick one catch-up strategy (or run both only if you accept duplicate dispatches when both fire):
+
+| Template | Trigger | When to use |
+| --- | --- | --- |
+| `cd-catch-up.yml` | hourly cron (+ manual) | no assumptions; ~24 short runs a day on hosted minutes |
+| `cd-catch-up-event.yml` | `workflow_run` after your Dependabot PR CI (+ manual) | lands `main` CI within seconds of merge |
+
+`install.sh --catch-up` writes the hourly `cd-catch-up.yml`. Copy `templates/cd-catch-up-event.yml` into `.github/workflows/` for event-driven catch-up (edit the `workflow_run.workflows` display name and the `workflows` list to match your repo, e.g. `cd.yml`, deploy workflow, `keep-prs-current.yml`).
+
+Inputs: `branch` (`main`), `workflow` (`cd.yml`, used when `workflows` is empty), `workflows` (newline- or comma-separated file names), `runs-on`.
 
 ### `notify-failure.yml`
 
