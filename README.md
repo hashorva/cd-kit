@@ -122,6 +122,39 @@ flowchart LR
   class done,skip,idle event
 ```
 
+Opt-in "keep PRs current" (`keep-prs-current.yml`, called from a caller you write; see below) merges the base branch into open agent PRs after each push to it:
+
+```mermaid
+%%{init: {"theme": "base", "themeVariables": {"fontFamily": "ui-sans-serif, system-ui, sans-serif", "lineColor": "#62748e", "primaryTextColor": "#0f172b", "edgeLabelBackground": "#f1f5f9", "clusterBkg": "#f8fafc", "clusterBorder": "#cad5e2", "titleColor": "#314158"}}}%%
+flowchart LR
+  push(["push to the base branch,<br/>or workflow_dispatch"]) --> tok{"token secret set?"}
+  tok -- no --> skipall(["notice, run skipped"])
+  tok -- yes --> list
+
+  subgraph keep ["keep-prs-current.yml (PAT, GitHub-hosted runner)"]
+    direction TB
+    list("list open PRs") --> pick{"non-draft, same repo,<br/>head branch starts with<br/>a branch-prefixes entry?"}
+    pick -- no --> ignore(["left alone"])
+    pick -- yes --> behind{"behind base?"}
+    behind -- no --> clear("remove stale needs-merge label")
+    behind -- yes --> upd("update-branch API<br/>(merge commit)")
+    upd -- merged --> clear2("remove needs-merge label")
+    upd -- "422 conflict" --> had{"already labelled<br/>needs-merge?"}
+    had -- no --> flag("create label if missing, add it,<br/>post one hint comment")
+    had -- yes --> quiet(["no repeat comment"])
+    upd -- "other error" --> fail(["run fails"])
+  end
+
+  classDef deploy fill:#d0fae5,stroke:#009966,color:#004f3b
+  classDef decision fill:#fef3c6,stroke:#e17100,color:#7b3306
+  classDef event fill:#f1f5f9,stroke:#62748e,color:#1d293d
+  classDef refused fill:#ffe4e6,stroke:#ec003f,color:#8b0836
+  class tok,pick,behind,had decision
+  class upd,clear,clear2,flag deploy
+  class push,skipall,ignore,quiet event
+  class fail refused
+```
+
 Installing, choosing a runner and releasing tie the two repositories together. Callers pin `@vX`, which the `release` workflow moves to each new `vX.Y.Z`:
 
 ```mermaid
@@ -243,6 +276,37 @@ Merges made with `GITHUB_TOKEN` (such as Dependabot auto-merge) start no `main` 
 
 `notify-failure.yml` keeps one GitHub issue per (repository, workflow) failure streak. The first failure opens an issue labelled `ci-red` (the label is created if missing), repeat failures of the same workflow add a comment, and the next successful run comments and closes it. Cancelled and skipped runs change nothing. Opt in with `install.sh --notify`, which writes `cd-notify.yml`, a `workflow_run` caller for the `cd` workflow; edit its `workflows` list to track others. It uses `GITHUB_TOKEN` with `issues: write` only. Inputs: `workflow-name`, `conclusion` (both required), `run-url`, `branch`, `only-branch` (the template passes the production branch; empty tracks all), `label` (`ci-red`), `runs-on`.
 
+### `keep-prs-current.yml`
+
+After each push to the base branch, brings open agent PRs up to date with GitHub's merge-commit update-branch API (no rebase, no force-push). A PR that conflicts gets the `needs-merge` label (created if missing) and one comment asking for a manual merge commit; the label is removed once the PR is current again. Draft PRs, fork PRs and branches outside `branch-prefixes` are left alone. It runs on a GitHub-hosted runner and needs only `gh` and `jq`.
+
+| Input | Default | |
+| --- | --- | --- |
+| `branch-prefixes` | `cursor/,claude/,codex/` | comma-separated head-branch prefixes to update |
+
+| Secret | | |
+| --- | --- | --- |
+| `token` | required | fine-grained PAT, see below. An empty value skips the run with a notice |
+
+**Token.** Create a fine-grained personal access token scoped to the caller repository only, with **Contents**, **Pull requests**, **Workflows** and **Issues** read and write, plus **Metadata** read (granted automatically). `GITHUB_TOKEN` is not enough: it cannot push a branch update that changes workflow files (that needs the Workflows permission, which `GITHUB_TOKEN` cannot hold), and the script uses the `/labels` and `/issues` endpoints for the label and comment. Store it as a repository secret and pass it as `token`.
+
+```yaml
+# .github/workflows/keep-prs-current.yml
+name: Keep PRs current
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions: {}
+jobs:
+  update:
+    uses: hashorva/cd-kit/.github/workflows/keep-prs-current.yml@v0
+    with:
+      branch-prefixes: cursor/,claude/,codex/ # optional, this is the default
+    secrets:
+      token: ${{ secrets.PR_BRANCH_UPDATE_TOKEN }}
+```
+
 ### `pick-runner.yml`
 
 For **private** repos: spend the included GitHub-hosted minutes first, then fall back to self-hosted. Opt in by calling it and passing its output to the other workflows; the installed template keeps a static `runs-on`.
@@ -278,6 +342,8 @@ Either push a `vX.Y.Z` tag, or run the `release` workflow from `main` (Actions â
 shellcheck install.sh tests/*.sh
 actionlint
 bash tests/install.sh
+bash tests/notify-failure.sh
+bash tests/keep-prs-current.sh
 ```
 
 The `self-test` workflow runs the same checks, then installs into a scratch repo and lints the generated workflow. The `flowchart-check` workflow fails a pull request that changes `.github/workflows/` or `templates/` without changing this README; the `no-flowchart-change` label skips it for changes that do not alter behaviour. cd-kit's own workflows stay on GitHub-hosted runners.

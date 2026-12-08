@@ -46,6 +46,9 @@ jobs:
       - name: notify-failure tests
         run: bash tests/notify-failure.sh
 
+      - name: keep-prs-current tests
+        run: bash tests/keep-prs-current.sh
+
       - name: Lint generated caller workflow
         run: |
           tmp=$(mktemp -d)
