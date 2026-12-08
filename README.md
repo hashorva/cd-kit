@@ -153,7 +153,7 @@ flowchart LR
 
   subgraph kit ["dependabot-auto-merge.yml (GITHUB_TOKEN)"]
     direction TB
-    policy("policy gate<br/>(cd-kit script @ workflow ref,<br/>not the PR branch)") --> allow{"merge?"}
+    policy("inline policy gate<br/>(bash in workflow, no checkout)") --> allow{"merge?"}
     allow -- no --> refuse(["refuse, exit 0"])
     allow -- yes --> enable("enablePullRequestAutoMerge<br/>merge commit; idempotent")
   end
@@ -356,11 +356,11 @@ Inputs: `branch` (`main`), `workflow` (`cd.yml`, used when `workflows` is empty)
 
 ### `dependabot-auto-merge.yml`
 
-Enables GitHub auto-merge with a **merge commit** for Dependabot pull requests when policy allows: patch and minor updates in any dependency group; semver-major updates only for groups listed in `major-ok-groups`. The job runs only when `author` is `dependabot[bot]`; it never checks out the pull-request branch (policy runs from the cd-kit script at the same ref as this workflow). Required branch checks and Dependabot's release cooldown still gate the merge. Uses `GITHUB_TOKEN` with `pull-requests: write` only.
+Enables GitHub auto-merge with a **merge commit** for Dependabot pull requests when policy allows: patch and minor updates in any dependency group; semver-major updates only for groups listed in `major-ok-groups`. The job runs only when `author` is `dependabot[bot]`; policy is **inline bash** in the reusable workflow (no checkout of the PR or cd-kit). Required branch checks and Dependabot's release cooldown still gate the merge. Uses `GITHUB_TOKEN` with `pull-requests: write` only.
 
 Merges completed via `GITHUB_TOKEN` do not trigger `push` workflows on the base branch. Copy `templates/cd-catch-up-event.yml` for event-driven catch-up after Dependabot merges, or `install.sh --catch-up` for hourly `templates/cd-catch-up.yml`.
 
-Copy `templates/dependabot-auto-merge.yml` into your repository (it is not installed by `install.sh`). Replace `__CD_KIT_REF__`, `__RUNS_ON__`, `__BASE_BRANCH__`, and `__MAJOR_OK_GROUPS__` (comma-separated dev-tooling groups allowed to semver-major auto-merge, or leave empty for none). The template runs `dependabot/fetch-metadata` on `pull_request` (where it has PR context), then calls this reusable workflow.
+Copy `templates/dependabot-auto-merge.yml` into your repository (it is not installed by `install.sh`). Replace `__CD_KIT_REF__`, `__RUNS_ON__`, `__BASE_BRANCH__`, and `__MAJOR_OK_GROUPS__` (comma-separated dev-tooling groups allowed to semver-major auto-merge, or leave empty for none). Use the same `__RUNS_ON__` value as `cd.yml` (for example `"ubuntu-latest"` or `["self-hosted","your-label"]`); it applies to the metadata job and the reusable `runs-on` input. The template runs `dependabot/fetch-metadata` on `pull_request` (where it has PR context), then calls this reusable workflow.
 
 | Input | Default | |
 | --- | --- | --- |
