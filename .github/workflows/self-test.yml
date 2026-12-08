@@ -23,7 +23,19 @@ jobs:
         run: shellcheck install.sh tests/*.sh
 
       - name: Install actionlint
-        run: bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.12/scripts/download-actionlint.bash) 1.7.12
+        # Release binary, verified against the sha256 in the release's
+        # actionlint_1.7.12_checksums.txt (v1.7.12 published 2026-03-30).
+        env:
+          ACTIONLINT_VERSION: 1.7.12
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          set -euo pipefail
+          tarball="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          curl -fsSLO "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${tarball}"
+          echo "${ACTIONLINT_SHA256}  ${tarball}" | sha256sum --check --strict
+          tar -xzf "${tarball}" actionlint
+          rm "${tarball}"
+          ./actionlint -version
 
       - name: actionlint
         run: ./actionlint -color
