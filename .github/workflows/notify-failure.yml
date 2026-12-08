@@ -24,9 +24,11 @@ on:
         type: string
         required: true
       run-id:
-        description: Workflow run id (github.event.workflow_run.id).
+        description: >-
+          Workflow run id (github.event.workflow_run.id). Empty skips the Jobs
+          API; failure uses (unknown job) / (no failing step) for the cause.
         type: string
-        required: true
+        default: ""
       run-url:
         description: URL of that run (github.event.workflow_run.html_url).
         type: string
@@ -85,9 +87,9 @@ jobs:
       actions: read
       issues: write
     steps:
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "22"
+          node-version: "24"
 
       - name: Open, update or close the failure issue
         env:
@@ -109,6 +111,8 @@ jobs:
           import { fileURLToPath } from "node:url";
 
           export const TITLE_PREFIX = "CI failure: ";
+          export const UNKNOWN_JOB = "(unknown job)";
+          export const NO_FAILING_STEP = "(no failing step)";
 
           export function isSameRepoRun(headRepositoryFullName, repoFullName) {
             return headRepositoryFullName === repoFullName;
@@ -408,10 +412,15 @@ jobs:
               `issues?state=open&labels=${encodeURIComponent(label)}&per_page=100`,
             );
 
-            const thisRun = await api(`actions/runs/${runId}`);
-            const resolvedRunUrl = runUrl || thisRun.html_url;
-            const headSha = thisRun.head_sha;
-            const createdAt = thisRun.run_started_at ?? thisRun.updated_at ?? "";
+            let resolvedRunUrl = runUrl;
+            let headSha = "0".repeat(40);
+            let createdAt = "";
+            if (runId) {
+              const thisRun = await api(`actions/runs/${runId}`);
+              resolvedRunUrl = runUrl || thisRun.html_url;
+              headSha = thisRun.head_sha;
+              createdAt = thisRun.run_started_at ?? thisRun.updated_at ?? "";
+            }
 
             const assign = assignee ? { assignees: [assignee] } : {};
 
@@ -440,14 +449,21 @@ jobs:
               return "closed";
             }
 
-            const { jobs } = await api(`actions/runs/${runId}/jobs?per_page=100`);
-            if (!Array.isArray(jobs)) throw new Error(`no jobs for run ${runId}`);
-            const cause = firstFailedJobStep(jobs);
-            if (!cause) {
-              log("notify-failure: run failed but no failed job/step found.");
-              return "no-cause";
+            let jobName = UNKNOWN_JOB;
+            let stepName = NO_FAILING_STEP;
+            if (runId) {
+              const { jobs } = await api(`actions/runs/${runId}/jobs?per_page=100`);
+              if (!Array.isArray(jobs)) throw new Error(`no jobs for run ${runId}`);
+              const cause = firstFailedJobStep(jobs);
+              if (!cause) {
+                log("notify-failure: run failed but no failed job/step found.");
+                return "no-cause";
+              }
+              jobName = cause.jobName;
+              stepName = cause.stepName;
+            } else {
+              log("notify-failure: no run id; using placeholder cause.");
             }
-            const { jobName, stepName } = cause;
             const branchKeyed = branch !== defaultBranch;
 
             const existing = matchIssueOnFailure(

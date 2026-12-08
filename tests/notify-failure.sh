@@ -41,6 +41,8 @@ import {
   issuesToCloseOnSuccess,
   matchIssueOnFailure,
   run,
+  UNKNOWN_JOB,
+  NO_FAILING_STEP,
 } from "./script.mjs";
 
 const LABEL = "ci-red";
@@ -464,6 +466,45 @@ test("merged or closed PR branch issues are closed", async () => {
   });
   assert.equal(out, "green");
   assert.ok(gh.writes.some((w) => w.path === "issues/21" && w.method === "PATCH"));
+});
+
+test("empty run id opens branch-keyed issue without Jobs API", async () => {
+  const branch = "cursor/no-run-id";
+  const encBranch = encodeURIComponent(branch);
+  const routes = {
+    "issues?state=open&labels=ci-red&per_page=100": [],
+    [`branches/${encBranch}`]: { name: branch },
+    [`pulls?state=all&head=o:${encBranch}&per_page=100`]: [{ state: "open" }],
+  };
+  let runApiCalls = 0;
+  const baseGh = github(routes);
+  const fetch = async (url, init) => {
+    if (url.includes("/actions/runs")) runApiCalls++;
+    return baseGh.fetch(url, init);
+  };
+  const out = await run({
+    repo: REPO,
+    token: "t",
+    workflowName: "cd",
+    runId: "",
+    runUrl: "https://example.test/run/noid",
+    conclusion: "failure",
+    branch,
+    event: "pull_request",
+    headRepositoryFullName: REPO,
+    defaultBranch: "main",
+    onlyBranch: "",
+    assignee: "",
+    label: LABEL,
+    fetch,
+    log: () => {},
+  });
+  assert.equal(out, "opened");
+  assert.equal(runApiCalls, 0);
+  const create = baseGh.writes.find((w) => w.path === "issues" && w.method === "POST");
+  assert.equal(create.body.title, branchIssueTitle("cd", branch));
+  assert.ok(create.body.body.includes(UNKNOWN_JOB));
+  assert.ok(create.body.body.includes(NO_FAILING_STEP));
 });
 
 test("branchIssueShouldClose when all pulls are closed", async () => {
