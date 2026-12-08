@@ -99,12 +99,12 @@ check "already-labelled conflict does not comment again" not grep -q 'comments' 
 BROKEN=1 run
 check "other API errors fail the run" test "$RC" -ne 0
 
-TOKEN= run
+TOKEN='' run
 check "empty token skips without failing" test "$RC" -eq 0
 check "empty token makes no API calls" test ! -s "$CALLS"
 
 # Workflow contract: required secret, defaulted input, hosted runner, no uses:.
-python3 -I - "$wf" <<'PY' && pass "workflow contract" || fail "workflow contract"
+if python3 -I - "$wf" <<'PY'
 import sys, yaml
 d = yaml.safe_load(open(sys.argv[1]))
 c = d[True]["workflow_call"]
@@ -112,8 +112,9 @@ assert c["secrets"]["token"]["required"] is True
 assert c["inputs"]["branch-prefixes"]["default"] == "cursor/,claude/,codex/"
 assert "runs-on" not in c["inputs"]
 assert d["jobs"]["update"]["runs-on"] == "ubuntu-latest"
-assert "pull_request_target" not in open(sys.argv[1]).read().replace("`pull_request_target`", "")
+assert "pull_request_target" not in open(sys.argv[1]).read()
 PY
+then pass "workflow contract"; else fail "workflow contract"; fi
 
 [ "$fails" -eq 0 ] || { echo "$fails failed"; exit 1; }
 echo "all passed"
