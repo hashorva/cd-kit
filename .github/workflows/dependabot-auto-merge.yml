@@ -3,8 +3,8 @@
 # the merge. Uses GITHUB_TOKEN only; never checks out the pull request.
 #
 # Merges made with GITHUB_TOKEN do not trigger push workflows on the base
-# branch — opt in to templates/cd-catch-up.yml (install.sh --catch-up) if you
-# need CI/deploy after Dependabot lands.
+# branch — copy templates/cd-catch-up-event.yml (or install.sh --catch-up for
+# hourly templates/cd-catch-up.yml) if you need CI/deploy after Dependabot lands.
 #
 # Call from a pull_request workflow (see templates/dependabot-auto-merge.yml).
 #

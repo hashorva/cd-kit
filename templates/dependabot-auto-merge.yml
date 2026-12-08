@@ -3,8 +3,8 @@
 # dependabot/fetch-metadata has PR context), then calls the reusable workflow.
 #
 # Merges enabled with GITHUB_TOKEN do not trigger push workflows on the base
-# branch. Use install.sh --catch-up (templates/cd-catch-up.yml) if you need
-# hourly cd catch-up after Dependabot lands.
+# branch. Copy templates/cd-catch-up-event.yml for event-driven catch-up after
+# Dependabot PR CI, or install.sh --catch-up for hourly templates/cd-catch-up.yml.
 name: Dependabot auto-merge
 
 on: pull_request

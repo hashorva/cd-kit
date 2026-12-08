@@ -52,6 +52,9 @@ jobs:
       - name: dependabot-auto-merge tests
         run: bash tests/dependabot-auto-merge.sh
 
+      - name: catch-up tests
+        run: bash tests/catch-up.sh
+
       - name: Lint generated caller workflow
         run: |
           tmp=$(mktemp -d)
