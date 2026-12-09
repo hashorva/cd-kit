@@ -1,0 +1,8 @@
+# actionlint 1.7.12 does not know the job context's workflow identity yet
+# (job.workflow_repository, job.workflow_sha), which GitHub documents for a
+# reusable workflow checking out its own repository:
+# https://docs.github.com/en/actions/reference/workflows-and-actions/contexts
+paths:
+  .github/workflows/deploy-cloudflare.yml:
+    ignore:
+      - 'property "workflow_(repository|sha)" is not defined in object type'

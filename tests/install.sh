@@ -103,6 +103,21 @@ for deploy in ("Deploy with the deploy:ci script", "Deploy with wrangler"):
     assert migrate < steps.index(deploy) < check, deploy
 assert steps.index("Unpack CI's build") < migrate
 PY
+check "dark deploy: on with CD_SMOKE_URL, instead of wrangler deploy, with cd-kit's own script at the called ref" python3 -I - "$root/.github/workflows/deploy-cloudflare.yml" <<'PY'
+import sys, yaml
+steps = {s.get("name"): s for s in yaml.safe_load(open(sys.argv[1]))["jobs"]["deploy"]["steps"]}
+co, dark, plain = steps["Check out cd-kit's dark deploy script"], steps["Dark deploy"], steps["Deploy with wrangler"]
+assert "vars.CD_SMOKE_URL != ''" in co["if"] and "vars.CD_SMOKE_URL != ''" in dark["if"]
+assert "vars.CD_SMOKE_URL == ''" in plain["if"]
+for s in (co, dark, plain):
+    assert "steps.hook.outputs.script != 'true'" in s["if"]
+assert co["with"]["repository"] == "${{ job.workflow_repository }}"
+assert co["with"]["ref"] == "${{ job.workflow_sha }}"
+assert co["with"]["persist-credentials"] is False
+assert ".cd-kit/scripts/dark-deploy.mjs" in dark["run"]
+names = list(steps)
+assert names.index("EmDash restore point and migrations") < names.index("Dark deploy") < names.index("EmDash migrations check")
+PY
 check "the self-test deploys CI's build, like the template" python3 -I - "$root/.github/workflows/self-test.yml" <<'PY'
 import sys, yaml
 jobs = yaml.safe_load(open(sys.argv[1]))["jobs"]
@@ -235,6 +250,10 @@ out=$(bash "$installer" --ref v0 --target "$emdash" --dry-run 2>&1)
 check "EmDash: D1_DATABASE_ID from wrangler.toml" grep -qxF '# repository variable D1_DATABASE_ID=abc-123' <<<"$out"
 out=$(bash "$installer" --ref v0 --target "$emdash" --build-output 'dist .emdash' --dry-run 2>&1)
 check "EmDash: .emdash is not added twice" grep -qxF '# repository variable CD_BUILD_OUTPUT=dist .emdash' <<<"$out"
+out=$(bash "$installer" --ref v0 --target "$(new_repo)" --smoke-url https://example.com/ --dry-run 2>&1)
+check "--smoke-url sets CD_SMOKE_URL, trailing slash dropped" grep -qxF '# repository variable CD_SMOKE_URL=https://example.com' <<<"$out"
+expect_err "--smoke-url refuses http" bash "$installer" --ref v0 --target "$(new_repo)" --smoke-url http://example.com --dry-run
+expect_err "--smoke-url refuses a path" bash "$installer" --ref v0 --target "$(new_repo)" --smoke-url https://example.com/blog --dry-run
 out=$(bash "$installer" --ref v0 --target "$astro" --dry-run 2>&1)
 check "not EmDash: no D1_DATABASE_ID" not grep -q 'D1_DATABASE_ID' <<<"$out"
 out=$(bash "$installer" --ref v0 --target "$(new_repo)" --app-client-id Iv1.test --app-key-file "$keyfile" --dry-run)

@@ -23,6 +23,7 @@ visibility=""
 branch="main"
 working_directory="."
 build_output=""
+smoke_url=""
 build_output_given=0
 force=0
 dry_run=0
@@ -67,6 +68,10 @@ Options:
                            "dist .wrangler/deploy", plus ".emdash" with emdash),
                            else none (the deploy builds). With emdash, also sets
                            D1_DATABASE_ID from the wrangler config.
+  --smoke-url <url>        Production origin, e.g. https://example.com. Turns on the
+                           dark deploy (upload with no traffic, smoke through a
+                           version override, promote, watch, roll back) in place
+                           of wrangler deploy. Sets CD_SMOKE_URL (README, Dark deploy).
   --app-client-id <id>     Client ID of the organization's GitHub App (organization
                            Administration: Read-only), so deploys use the included
                            GitHub-hosted minutes first. Sets the repository variable
@@ -111,6 +116,7 @@ while [ $# -gt 0 ]; do
     --branch) need_arg "$@"; branch="$2"; shift 2 ;;
     --working-directory) need_arg "$@"; working_directory="$2"; shift 2 ;;
     --build-output) need_arg "$@"; build_output="$2"; build_output_given=1; shift 2 ;;
+    --smoke-url) need_arg "$@"; smoke_url="$2"; shift 2 ;;
     --app-client-id) need_arg "$@"; app_client_id="$2"; shift 2 ;;
     --app-key-file) need_arg "$@"; app_key_file="$2"; shift 2 ;;
     --catch-up) catch_up=1; shift ;;
@@ -193,6 +199,12 @@ if [ "$update" -eq 0 ] && [ "$build_output_given" -eq 0 ] && grep -q '"@astrojs/
   info "detected Astro with @astrojs/cloudflare: the deploy ships CI's build ($build_output)"
 fi
 [ "$build_output" != "-" ] || build_output=""
+case $smoke_url in
+  "" | https://*) ;;
+  *) die "--smoke-url must be an https:// origin, e.g. https://example.com" ;;
+esac
+smoke_url=${smoke_url%/}
+case $smoke_url in */*/*/* | *[!A-Za-z0-9.:/-]*) die "--smoke-url must be an origin without a path: $smoke_url" ;; esac
 
 # EmDash: deployment-managed migrations, as EmDash's docs codify them
 # (docs.emdashcms.com/deployment/core-migrations). The build writes the
@@ -373,6 +385,10 @@ fi
 if [ -n "$d1_database" ]; then
   variables="${variables:+$variables
 }D1_DATABASE_ID=$d1_database"
+fi
+if [ -n "$smoke_url" ]; then
+  variables="${variables:+$variables
+}CD_SMOKE_URL=$smoke_url"
 fi
 
 repo_name() {

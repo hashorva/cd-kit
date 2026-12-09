@@ -58,6 +58,9 @@ jobs:
       - name: catch-up tests
         run: bash tests/catch-up.sh
 
+      - name: dark-deploy tests
+        run: bash tests/dark-deploy.sh
+
       - name: release-notes tests
         run: bash tests/release-notes.sh
 

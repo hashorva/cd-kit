@@ -80,14 +80,18 @@ flowchart TD
     emdash -- yes --> emmigrate("D1 restore point, then<br/>emdash migrate")
     emdash -- no --> hook
     emmigrate --> hook{"deploy:ci script<br/>in package.json?"}
-    hook -- no --> wrangler("wrangler deploy")
+    hook -- no --> dark{"CD_SMOKE_URL set?"}
+    dark -- no --> wrangler("wrangler deploy")
+    dark -- yes --> darkrun("dark deploy: upload at 0%,<br/>smoke through a version override,<br/>promote, watch, roll back")
     hook -- yes --> script("npm run deploy:ci<br/>with the variables and<br/>CD_DEPLOY_SECRETS")
     wrangler --> emcheck("emdash migrate --check<br/>(EmDash sites)")
+    darkrun --> emcheck
     script --> emcheck
   end
 
   artifact -.-> download
   wrangler --> workers("Cloudflare Workers")
+  darkrun --> workers
   script --> workers
   emcheck --> migrate{"CD_MIGRATE_COMMAND set?"}
   migrate -- yes --> post("post-deploy.yml: run the command<br/>same environment, its own queue")
@@ -101,8 +105,8 @@ flowchart TD
   classDef refused fill:#ffe4e6,stroke:#ec003f,color:#8b0836
   class pr_event,push_main,push_tag,dispatch_event,done,held,aside,end_,hostedrun,labelrun event
   class detect,install,phases,artifact ci
-  class dinstall,setup,download,rebuild,wrangler,script,post,emmigrate,emcheck deploy
-  class gate,which,hold,where,tip,reuse,hook,migrate,emdash decision
+  class dinstall,setup,download,rebuild,wrangler,script,post,emmigrate,emcheck,darkrun deploy
+  class gate,which,hold,where,tip,reuse,hook,migrate,emdash,dark decision
   class workers target
   class blocked refused
 ```
@@ -347,6 +351,7 @@ This writes `.github/workflows/cd.yml`, which runs CI on every pull request and 
 - `CD_WORKING_DIRECTORY`: the directory holding `package.json`. Unset means the repository root.
 - `CD_BUILD_OUTPUT`: every path the deploy reads from the build, relative to `CD_WORKING_DIRECTORY`, separated by spaces. Set, the deploy ships exactly what CI built and checked, and does not build again. Unset, the deploy builds again. The installer detects it (see `--build-output`). List hidden folders too: Astro with `@astrojs/cloudflare` needs `dist .wrangler/deploy`, because `.wrangler/deploy/config.json` points wrangler at the built `dist/server/wrangler.json`; without it wrangler would bundle the source entry instead. An EmDash site adds `.emdash`: the build writes the migration manifest there, and the deploy migrates with it. A Worker that wrangler bundles from source at deploy time has nothing to list. Leave it unset if the build reads variables of the `production` Environment (CI cannot see them), or puts native binaries in the output (CI and the deploy may run on different machines).
 - `D1_DATABASE_ID` and `EMDASH_TARGET_FINGERPRINT`: EmDash sites only, see [EmDash sites](#emdash-sites).
+- `CD_SMOKE_URL`, `CD_SMOKE_PATHS`, `CLOUDFLARE_ZONE_ID`: the dark deploy, see [Dark deploy](#dark-deploy).
 
 Then:
 
@@ -364,6 +369,7 @@ Then:
 | `--visibility public\|private` | detected with `gh` | self-hosted runners are refused for public repos |
 | `--branch <name>` | `main` | branch that deploys to production |
 | `--working-directory <dir>` | `.` | directory holding `package.json`; set as `CD_WORKING_DIRECTORY` |
+| `--smoke-url <url>` | | production origin; turns on the dark deploy (`CD_SMOKE_URL`) |
 | `--build-output <paths>` | detected | what the deploy reads from the build; set as `CD_BUILD_OUTPUT`. Detected: `@astrojs/cloudflare` in `package.json` gives `dist .wrangler/deploy`, plus `.emdash` with `emdash`; anything else sets none (the deploy builds). `-` sets none. With `emdash`, the installer also sets `D1_DATABASE_ID` from the wrangler config |
 | `--app-client-id <id>` | | the organization's GitHub App (organization Administration: Read-only), so deploys use hosted minutes first; set as `CD_APP_CLIENT_ID`. Needs `--app-key-file` |
 | `--app-key-file <path>` | | the App's private key, stored as the repository secret `CD_APP_PRIVATE_KEY` (never printed) |
@@ -419,6 +425,18 @@ Installs, builds (or downloads the `build` artifact from `ci.yml`) and runs wran
 Secrets: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `CD_DEPLOY_SECRETS`. Keep them on the GitHub Environment and have the caller name them (`CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}`, as `cd.yml` does): inside the job GitHub then fills them from the environment. A caller with no `secrets:` block passes none, environment secrets included. Outputs: `deployment-url` (wrangler only), `deployed`.
 
 **Extension point, `deploy:ci`.** A repository whose deploy needs more than one wrangler command (a content sync, a gradual rollout, a smoke test with rollback) puts those steps in a `deploy:ci` script in `package.json`. The workflow runs it instead of wrangler, after install and build, with the repository variables, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` and every key of the environment secret `CD_DEPLOY_SECRETS` as environment variables (a secret wins a name clash; `GITHUB_TOKEN` is not passed), plus `DEPLOY_REF`, `DEPLOY_SHA` and `GH_TOKEN`, a read-only token for the repository that git also uses during the step (so `git fetch origin main` works in a private repository; install and build never see it). `CD_DEPLOY_SECRETS` is one JSON object holding the script's other secrets, e.g. `{"CMS_TOKEN": "..."}`: inside a reusable workflow GitHub resolves an environment secret only when the workflow names it, so a script's own secret names cannot be found otherwise. Each value is masked in the log. Repository variables reach the build step too, as in `ci.yml`. A non-zero exit fails the deploy, and `cd-notify.yml` opens the issue; write the details to `$GITHUB_STEP_SUMMARY`. The deploy logic stays in the repository's scripts, the workflow stays the standard one.
+
+**Dark deploy.** <a id="dark-deploy"></a>With the repository variable `CD_SMOKE_URL` set (the production origin, e.g. `https://example.com`) and no `deploy:ci` script, the deploy does not run `wrangler deploy`. It runs `scripts/dark-deploy.mjs`, checked out from cd-kit at the ref the caller pinned, built on Cloudflare's [gradual deployments](https://developers.cloudflare.com/workers/versions-and-deployments/gradual-deployments/) and [version overrides](https://developers.cloudflare.com/workers/versions-and-deployments/version-overrides/):
+
+1. `wrangler versions upload`: the new version gets no traffic.
+2. `wrangler versions deploy <new>@0 <current>@100`: the new version joins the active deployment, which overrides need. Users stay on the current one.
+3. Requests carrying `Cloudflare-Workers-Version-Overrides` reach the new version through the real hostname. Every path in `CD_SMOKE_PATHS` (spaces between, default `/`) is fetched in parallel, retried alone up to three times, and must answer below 400 from the new version. Then the repository's `smoke:deploy` script runs, if `package.json` has one, with `SMOKE_URL`, `SMOKE_VERSION_OVERRIDE` (the header value) and `SMOKE_VERSION_ID`.
+4. If the branch moved on meanwhile, the newer run (queued behind this one) deploys a tree that contains this one, so this run does not promote. Otherwise `wrangler versions deploy <new>@100`.
+5. With `CLOUDFLARE_ZONE_ID` set, the zone's HTTP analytics for the host are read every 30 seconds for up to 5 minutes. A 5xx share above 5% and above twice the share of the hour before puts the previous version back at 100% and fails the run. The watch stops at the first judgement (30 requests or more). It is skipped at once when the hour before had too few requests to reach 30 in 5 minutes, and after 2 quiet minutes.
+
+Any failure before the promotion puts the version that is at 100% back alone, read fresh at that moment, so no split stays and nothing newer is overwritten. The result, the smoke lines and the watch verdict go to the run summary; a failed run opens the `cd-notify` issue. A rollback reverts Worker code only, never database migrations.
+
+What the Worker needs: an `X-Worker-Version` header on its responses carrying the version id from a [`version_metadata` binding](https://developers.cloudflare.com/workers/runtime-apis/bindings/version-metadata/) (`"version_metadata": { "binding": "CF_VERSION_METADATA" }`, then `env.CF_VERSION_METADATA.id`), so the smoke can tell which version answered; `wrangler` in `devDependencies`; and a token with Workers Scripts Edit, plus Analytics Read for the watch. The installer sets `CD_SMOKE_URL` with `--smoke-url`.
 
 **EmDash sites.** <a id="emdash-sites"></a>The deploy runs EmDash's [deployment-managed migrations](https://docs.emdashcms.com/deployment/core-migrations/) the way EmDash documents them: `emdash migrate` before the new code gets traffic, `emdash migrate --check` after. Core migrations only go forward, and deploying the previous code does not undo them, so a D1 [Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/) bookmark is printed first (in the log and the run summary), ready for `wrangler d1 time-travel restore <database> --bookmark=<bookmark>`. Restoring is a person's decision. It runs when `emdash` is a dependency and two repository variables are set:
 
@@ -583,6 +601,8 @@ Cloudflare and tooling:
 
 - [Cloudflare Workers: GitHub Actions](https://developers.cloudflare.com/workers/ci-cd/external-cicd/github-actions/): API token and account ID secrets.
 - [Wrangler commands](https://developers.cloudflare.com/workers/wrangler/commands/): `deploy`, `versions upload`, `--env`.
+- [Gradual deployments and version overrides](https://developers.cloudflare.com/workers/versions-and-deployments/gradual-deployments/), [version metadata](https://developers.cloudflare.com/workers/runtime-apis/bindings/version-metadata/), [GraphQL Analytics API](https://developers.cloudflare.com/analytics/graphql-api/): the dark deploy and its watch.
+- [Contexts: `job.workflow_repository`, `job.workflow_sha`](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts): a reusable workflow checking out its own scripts.
 - [EmDash core migrations](https://docs.emdashcms.com/deployment/core-migrations/): `emdash migrate` before the deploy, `--check` after, the target fingerprint. [D1 Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/): the restore point.
 - [Corepack](https://nodejs.org/api/corepack.html): pnpm and yarn versions from `packageManager`.
 - [actionlint](https://github.com/rhysd/actionlint) and [ShellCheck](https://www.shellcheck.net/): the self-test linters.
