@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: Dependabot auto-merge `auto-merge` job grants `contents: write` and `pull-requests: write` in the reusable workflow and caller template so `enablePullRequestAutoMerge` succeeds (#27).
 - Fixed: `templates/dependabot-auto-merge.yml` metadata job grants `pull-requests: read` so `dependabot/fetch-metadata` can list pull request commits.
 - Fixed: `catch-up.yml` and `templates/cd-catch-up-event.yml` install Node 24 via `actions/setup-node` before running `scripts/catch-up.mjs`, so self-hosted runners without Node on `PATH` work (#23).
 
