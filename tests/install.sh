@@ -360,6 +360,8 @@ assert "toJSON(secrets)" not in str(hook["env"])
 assert hook["env"]["CD_CLOUDFLARE_API_TOKEN"] == "${{ secrets.CLOUDFLARE_API_TOKEN }}"
 assert hook["env"]["CD_DEPLOY_SECRETS"] == "${{ secrets.CD_DEPLOY_SECRETS }}"
 assert "::add-mask::" in hook["run"]
+assert hook["env"]["GH_TOKEN"] == "${{ github.token }}"
+assert "trap 'git config --local --unset-all" in hook["run"]
 assert hook["run"].rstrip().endswith('"$PM" run deploy:ci')
 PY
 

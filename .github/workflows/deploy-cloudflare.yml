@@ -8,7 +8,9 @@
 # variables, CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID, and every key of the
 # environment secret CD_DEPLOY_SECRETS (a JSON object, e.g.
 # {"CMS_TOKEN": "..."}) as environment variables, plus DEPLOY_REF and
-# DEPLOY_SHA. GitHub resolves an environment secret inside a reusable workflow
+# DEPLOY_SHA, and GH_TOKEN, a read-only token for this repository that git also
+# uses for the step (e.g. `git fetch origin main` to see whether the branch
+# moved on). Install and build never see the token. GitHub resolves an environment secret inside a reusable workflow
 # only when it is named here, which is why extra secrets travel in that one
 # JSON secret. A non-zero exit fails the deploy; write what happened to
 # $GITHUB_STEP_SUMMARY.
@@ -254,6 +256,10 @@ jobs:
           CD_CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CD_CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CD_DEPLOY_SECRETS: ${{ secrets.CD_DEPLOY_SECRETS }}
+          # Read-only (the job has contents: read): the GitHub API and git for this
+          # repository, for this step only. checkout keeps no credentials, so install
+          # and build scripts never see it.
+          GH_TOKEN: ${{ github.token }}
           DEPLOY_REF: ${{ github.ref_name }}
           DEPLOY_SHA: ${{ github.sha }}
         run: |
@@ -279,6 +285,13 @@ jobs:
             echo "Secrets from CD_DEPLOY_SECRETS: $(printf '%s' "$CD_DEPLOY_SECRETS" | jq -r 'keys | join(" ")')"
           fi
           unset CD_CLOUDFLARE_API_TOKEN CD_CLOUDFLARE_ACCOUNT_ID CD_DEPLOY_SECRETS
+          # git uses the token for this repository while the script runs, and forgets
+          # it afterwards, whatever the script's outcome.
+          auth_key="http.${GITHUB_SERVER_URL}/.extraheader"
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
+          echo "::add-mask::$auth"
+          git config --local "$auth_key" "AUTHORIZATION: basic $auth"
+          trap 'git config --local --unset-all "$auth_key" || true' EXIT
           "$PM" run deploy:ci
 
       - name: Deploy with wrangler
