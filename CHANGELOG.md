@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.5.5 (2026-12-09)
+
 - Added: the installer sets `CD_BUILD_OUTPUT` itself. `@astrojs/cloudflare` in `package.json` gives `dist .wrangler/deploy`, so a new Astro-on-Cloudflare repository ships CI's build from its first deploy. Other projects set none (the deploy builds), or pass `--build-output <paths>`.
 
 ## v0.5.4 (2026-12-09)
