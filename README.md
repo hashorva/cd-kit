@@ -45,7 +45,10 @@ The installer writes one caller workflow, `cd.yml`, into the consuming repositor
 ```mermaid
 %%{init: {"theme": "base", "themeVariables": {"fontFamily": "ui-sans-serif, system-ui, sans-serif", "lineColor": "#62748e", "primaryTextColor": "#0f172b", "edgeLabelBackground": "#f1f5f9", "clusterBkg": "#f8fafc", "clusterBorder": "#cad5e2", "titleColor": "#314158"}}}%%
 flowchart TD
-  trigger(["pull_request, push to main,<br/>push of a vX.Y.Z tag,<br/>or workflow_dispatch"]) --> detect
+  pr_event(["pull_request"]) --> ci
+  push_main(["push to main"]) --> ci
+  push_tag(["push of a vX.Y.Z tag"]) --> ci
+  dispatch_event(["workflow_dispatch"]) --> ci
 
   subgraph ci ["ci.yml"]
     direction TB
@@ -88,7 +91,7 @@ flowchart TD
   classDef decision fill:#fef3c6,stroke:#e17100,color:#7b3306
   classDef target fill:#ffedd4,stroke:#f54900,color:#7e2a0c
   classDef refused fill:#ffe4e6,stroke:#ec003f,color:#8b0836
-  class trigger,done,held,aside,end_,hostedrun,labelrun event
+  class pr_event,push_main,push_tag,dispatch_event,done,held,aside,end_,hostedrun,labelrun event
   class detect,install,phases,artifact ci
   class dinstall,setup,download,rebuild,wrangler,post deploy
   class gate,which,hold,where,tip,reuse,migrate decision
