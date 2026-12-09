@@ -22,6 +22,8 @@ runs_on=""
 visibility=""
 branch="main"
 working_directory="."
+build_output=""
+build_output_given=0
 force=0
 dry_run=0
 catch_up=0
@@ -38,8 +40,9 @@ Usage: install.sh --ref <tag> [options]
 Writes .github/workflows/cd.yml into the target repository. The workflow
 calls cd-kit's reusable workflows pinned to <tag>. Its gate job is the one
 required-check name for branch rulesets. The file is the same in every
-repository: runner labels and the working directory are repository variables
-(CD_RUNS_ON, CD_WORKING_DIRECTORY), which the installer sets with gh.
+repository: runner labels, the working directory and the build output are
+repository variables (CD_RUNS_ON, CD_WORKING_DIRECTORY, CD_BUILD_OUTPUT), which
+the installer sets with gh.
 
 Options:
   --ref <tag>              cd-kit release tag to pin (required), e.g. v0 or v0.1.0
@@ -56,6 +59,12 @@ Options:
                            Self-hosted runners are refused for public repos.
   --branch <name>          Branch that deploys to production (default: main)
   --working-directory <d>  Directory holding package.json (default: .)
+  --build-output <paths>   Paths the deploy reads from the build, relative to the
+                           working directory, separated by spaces; the deploy then
+                           ships CI's build instead of building again. Set as the
+                           repository variable CD_BUILD_OUTPUT. "-" sets none.
+                           Default: detected from package.json (@astrojs/cloudflare:
+                           "dist .wrangler/deploy"), else none (the deploy builds).
   --app-client-id <id>     Client ID of the organization's GitHub App (organization
                            Administration: Read-only), so deploys use the included
                            GitHub-hosted minutes first. Sets the repository variable
@@ -99,6 +108,7 @@ while [ $# -gt 0 ]; do
     --visibility) need_arg "$@"; visibility="$2"; shift 2 ;;
     --branch) need_arg "$@"; branch="$2"; shift 2 ;;
     --working-directory) need_arg "$@"; working_directory="$2"; shift 2 ;;
+    --build-output) need_arg "$@"; build_output="$2"; build_output_given=1; shift 2 ;;
     --app-client-id) need_arg "$@"; app_client_id="$2"; shift 2 ;;
     --app-key-file) need_arg "$@"; app_key_file="$2"; shift 2 ;;
     --catch-up) catch_up=1; shift ;;
@@ -170,6 +180,22 @@ validate_runs_on() {
 [ -d "$target" ] || die "target directory not found: $target"
 [ -f "$target/$working_directory/package.json" ] \
   || info "warning: no package.json in $target/$working_directory"
+
+# What the deploy reads from the build, so it ships CI's build (CD_BUILD_OUTPUT).
+# Only setups verified end to end are detected; anything else keeps the build in
+# the deploy, which always works.
+if [ "$update" -eq 0 ] && [ "$build_output_given" -eq 0 ] && grep -q '"@astrojs/cloudflare"' "$target/$working_directory/package.json" 2>/dev/null; then
+  # .wrangler/deploy/config.json points wrangler at dist/server/wrangler.json;
+  # without it wrangler bundles the source entry instead of what CI built.
+  build_output="dist .wrangler/deploy"
+  info "detected Astro with @astrojs/cloudflare: the deploy ships CI's build ($build_output)"
+fi
+[ "$build_output" != "-" ] || build_output=""
+for p in $build_output; do
+  case $p in
+    /* | *..* | *[!A-Za-z0-9._/-]*) die "invalid --build-output path: $p (relative to the working directory, no '..')" ;;
+  esac
+done
 
 if [ -z "$visibility" ] && command -v gh >/dev/null 2>&1; then
   visibility=$( (cd "$target" && gh repo view --json visibility -q .visibility 2>/dev/null) \
@@ -303,6 +329,10 @@ variables=""
 if [ "$working_directory" != "." ]; then
   variables="${variables:+$variables
 }CD_WORKING_DIRECTORY=$working_directory"
+fi
+if [ -n "$build_output" ]; then
+  variables="${variables:+$variables
+}CD_BUILD_OUTPUT=$build_output"
 fi
 if [ -n "$app_client_id" ]; then
   variables="${variables:+$variables
