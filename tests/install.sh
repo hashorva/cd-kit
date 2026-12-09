@@ -60,12 +60,16 @@ check "gate runs on the same runs-on variable" \
   grep -qF "runs-on: \${{ fromJSON(github.event.repository.visibility != 'public' && vars.CD_RUNS_ON" "$wf"
 check "deploys on vX.Y.Z tags too" grep -qF 'tags: ["v[0-9]+.[0-9]+.[0-9]+"]' "$wf"
 check "deploy can be held with CD_DEPLOY_ENABLED" grep -qF "vars.CD_DEPLOY_ENABLED != 'false'" "$wf"
-check "only the picker gets repo-level secrets (deploy secrets stay on the environment)" python3 -I - "$wf" <<'PY'
+check "secrets are named, never inherited; deploy jobs get only the deploy secrets" python3 -I - "$wf" <<'PY'
 import sys, yaml
 jobs = yaml.safe_load(open(sys.argv[1]))["jobs"]
+assert all(job.get("secrets") != "inherit" for job in jobs.values())
 with_secrets = {name for name, job in jobs.items() if "secrets" in job}
-assert with_secrets == {"pick"}, with_secrets
+assert with_secrets == {"pick", "deploy", "release", "migrate"}, with_secrets
 assert set(jobs["pick"]["secrets"]) == {"APP_PRIVATE_KEY", "BILLING_READ_TOKEN"}
+deploy = {"CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "CD_DEPLOY_SECRETS"}
+assert set(jobs["deploy"]["secrets"]) == deploy and set(jobs["release"]["secrets"]) == deploy
+assert set(jobs["migrate"]["secrets"]) == {"CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"}
 PY
 check "picker skips pull requests, public repos and repos without CD_RUNS_ON" python3 -I - "$wf" <<'PY'
 import sys, yaml
@@ -369,6 +373,17 @@ for path, before in ((sys.argv[1], "Lint"), (sys.argv[2], "Download build artifa
     assert names[i + 1] == before, (path, names[i + 1])
     assert "secrets" not in str(steps[i]["env"]), path
 PY
+
+check "cd.yml names the environment secrets for deploy, release and migrate" python3 -I - "$root/templates/cd.yml" <<'PY2'
+import sys, yaml
+jobs = yaml.safe_load(open(sys.argv[1]))["jobs"]
+for name in ("deploy", "release", "migrate"):
+    s = jobs[name]["secrets"]
+    assert s["CLOUDFLARE_API_TOKEN"] == "${{ secrets.CLOUDFLARE_API_TOKEN }}", name
+    assert s["CLOUDFLARE_ACCOUNT_ID"] == "${{ secrets.CLOUDFLARE_ACCOUNT_ID }}", name
+for name in ("deploy", "release"):
+    assert jobs[name]["secrets"]["CD_DEPLOY_SECRETS"] == "${{ secrets.CD_DEPLOY_SECRETS }}", name
+PY2
 
 [ "$fails" -eq 0 ] || { echo "$fails test(s) failed"; exit 1; }
 echo "all tests passed"

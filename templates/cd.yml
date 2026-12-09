@@ -74,6 +74,12 @@ jobs:
       working-directory: ${{ vars.CD_WORKING_DIRECTORY || '.' }}
       environment: production
       production-branch: __BRANCH__
+    # Named here so GitHub fills them from the production environment inside the
+    # reusable workflow; without a secrets block it gets none, environment ones included.
+    secrets:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CD_DEPLOY_SECRETS: ${{ secrets.CD_DEPLOY_SECRETS }}
 
   release:
     needs: [gate, pick]
@@ -83,6 +89,12 @@ jobs:
       runs-on: ${{ needs.pick.outputs.runs-on || (github.event.repository.visibility != 'public' && vars.CD_RUNS_ON || '"ubuntu-latest"') }}
       working-directory: ${{ vars.CD_WORKING_DIRECTORY || '.' }}
       environment: production
+    # Named here so GitHub fills them from the production environment inside the
+    # reusable workflow; without a secrets block it gets none, environment ones included.
+    secrets:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CD_DEPLOY_SECRETS: ${{ secrets.CD_DEPLOY_SECRETS }}
 
   migrate:
     needs: [deploy, release]
@@ -96,3 +108,9 @@ jobs:
       working-directory: ${{ vars.CD_WORKING_DIRECTORY || '.' }}
       environment: production
       command: ${{ vars.CD_MIGRATE_COMMAND }}
+    # Named here so GitHub fills them from the production environment inside the
+    # reusable workflow; without a secrets block it gets none, environment ones included.
+    secrets:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
