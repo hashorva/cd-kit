@@ -4,7 +4,7 @@ Reusable, auto-installing continuous deployment for JavaScript and TypeScript pr
 
 It packages versioned GitHub Actions reusable workflows and an installer that adds them to any repository. CI detects npm, pnpm, Yarn or Bun and runs the project's own lint, typecheck, test and build scripts. Callers pin a release tag.
 
-This repository is public. Public repositories stay on GitHub-hosted runners. Private repositories may pass their own self-hosted runner labels through a `runs-on` input.
+This repository is public. Public repositories stay on GitHub-hosted runners. Private repositories set their own self-hosted runner labels in the repository variable `CD_RUNS_ON`.
 
 ## If it hurts, do it more often
 
@@ -23,7 +23,7 @@ cd-kit is a standard, not a menu. Every repository that uses it is built, checke
 1. **Workflows come from cd-kit.** The repository holds only the caller files from `templates/`, pinned to `@v0`. Repositories differ only in inputs and repository variables, never in copied workflow logic. A need the kit does not cover is added to cd-kit, not to one repository.
 2. **Everything it needs moves with it.** A transfer keeps a repository's files, repository variables, environments with their secrets, and rulesets. Use nothing else:
    - Deploy secrets (`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`) on the `production` environment (and `preview`, if the repository has one), never as repository secrets.
-   - Settings in repository variables, such as `CD_DEPLOY_ENABLED` and `CD_MIGRATE_COMMAND`.
+   - Settings in repository variables: `CD_RUNS_ON`, `CD_WORKING_DIRECTORY`, `CD_DEPLOY_ENABLED`, `CD_MIGRATE_COMMAND`.
    - Branch rules as repository rulesets: the production branch requires the `gate` check.
    - No organization-level secrets or variables, no personal access tokens and no runners registered on the repository. None of them move with a transfer.
 3. **Runners by label only.** Private repositories run on the owner's self-hosted labels, served by an ephemeral pool that registers one runner per job. Any owner can connect the same pool, so no runner is tied to one repository. Public repositories run on GitHub-hosted runners. Where the plan includes hosted minutes, short jobs such as deploys can use them first (`pick-runner.yml`).
@@ -33,7 +33,7 @@ A repository that still carries its own workflows, repository secrets or registe
 
 Known gaps in cd-kit, to be replaced:
 
-- Runner labels, the production branch and the working directory are written into the caller files at install time, so caller files differ between repositories. They should come from repository variables.
+- The production branch is written into the caller files at install time, because a workflow trigger cannot read a variable. The standard branch is `main`; a repository that deploys from another branch gets a different file.
 - `keep-prs-current.yml` (`token`) still needs a personal access token. `pick-runner.yml` needs one only on a personal account; an organization uses its GitHub App.
 - `install.sh --runner auto` looks for runners registered on the repository.
 
@@ -254,15 +254,15 @@ flowchart LR
   subgraph consumer ["consuming repository"]
     direction TB
     run("install.sh --ref vX") --> runner{"--runner"}
-    runner -- github --> hosted("runs-on: ubuntu-latest")
+    runner -- github --> hosted("no variable:<br/>GitHub-hosted runners")
     runner -- "self-hosted, or --runs-on labels" --> visibility{"repository private?"}
     runner -- auto --> detect{"private, with<br/>registered self-hosted runners?"}
     detect -- "yes, one label set" --> selfhosted
     detect -- "public, or none registered" --> hosted
     detect -- "several label sets,<br/>or visibility unknown" --> refused
-    visibility -- yes --> selfhosted("runs-on: your self-hosted labels")
+    visibility -- yes --> selfhosted("repository variable CD_RUNS_ON:<br/>your self-hosted labels")
     visibility -- "no / unknown" --> refused(["refused"])
-    hosted --> cd(".github/workflows/cd.yml<br/>uses: hashorva/cd-kit/…@vX")
+    hosted --> cd(".github/workflows/cd.yml, the same file in every repository<br/>uses: hashorva/cd-kit/…@vX")
     selfhosted --> cd
     cd -. "--catch-up" .-> cu("cd-catch-up.yml<br/>or cd-catch-up-event.yml")
     cd -. "--notify" .-> nt("cd-notify.yml")
@@ -289,7 +289,12 @@ From the root of the consuming repository:
 curl -fsSL https://raw.githubusercontent.com/hashorva/cd-kit/v0/install.sh | bash -s -- --ref v0
 ```
 
-This writes `.github/workflows/cd.yml`, which runs CI on every pull request and push, and deploys to Cloudflare Workers on pushes to `main` and on `vX.Y.Z` tags. Then:
+This writes `.github/workflows/cd.yml`, which runs CI on every pull request and push, and deploys to Cloudflare Workers on pushes to `main` and on `vX.Y.Z` tags. The file is the same in every repository. What differs lives in repository variables, which the installer sets with `gh` (or tells you how to set):
+
+- `CD_RUNS_ON`: runner labels as JSON, such as `["self-hosted","linux"]`. Unset means GitHub-hosted runners. Public repositories always use GitHub-hosted runners, whatever the variable says, on every event that carries the repository (scheduled runs do not, so never set it on a public repository).
+- `CD_WORKING_DIRECTORY`: the directory holding `package.json`. Unset means the repository root.
+
+Then:
 
 - Add `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` as secrets on the `production` GitHub Environment only, so pull-request jobs never see them. On a public repo, limit that environment to the `main` branch and `v*` tags. Callers that still keep them as repository secrets can pass them with `secrets:` as before.
 - Require the status check `gate` in the branch ruleset. A skipped reusable-workflow job reports as `ci`, not `ci / ci`, so requiring `ci` can block every pull request; `gate` always runs and fails unless CI succeeded.
@@ -301,10 +306,10 @@ This writes `.github/workflows/cd.yml`, which runs CI on every pull request and 
 | --- | --- | --- |
 | `--ref <tag>` | required | cd-kit tag to pin: `v0` follows the latest v0 release, `v0.1.0` is fixed |
 | `--runner github\|self-hosted\|auto` | `github` | `self-hosted` uses `["self-hosted"]`; `auto` detects the repository's runners (see below) |
-| `--runs-on <json>` | | explicit runner labels, overrides `--runner` |
+| `--runs-on <json>` | | explicit runner labels, overrides `--runner`; set as `CD_RUNS_ON` |
 | `--visibility public\|private` | detected with `gh` | self-hosted runners are refused for public repos |
 | `--branch <name>` | `main` | branch that deploys to production |
-| `--working-directory <dir>` | `.` | directory holding `package.json` |
+| `--working-directory <dir>` | `.` | directory holding `package.json`; set as `CD_WORKING_DIRECTORY` |
 | `--catch-up` | off | also write hourly `cd-catch-up.yml` (see below); event-driven `cd-catch-up-event.yml` is copied from `templates/` |
 | `--notify` | off | also write `cd-notify.yml` (see below) |
 | `--force` | | overwrite an existing `cd.yml` (use to upgrade) |
@@ -322,7 +327,7 @@ Or let the installer find them:
 curl -fsSL https://raw.githubusercontent.com/hashorva/cd-kit/v0/install.sh | bash -s -- --ref v0 --runner auto
 ```
 
-`--runner auto` asks `gh` for the self-hosted runners registered on the repository, which needs admin access to it. When they all carry the same custom labels, it installs `["self-hosted", <those labels>]` and says how many are online. A public repository, or one with no registered runners, gets GitHub-hosted runners. Runners with different label sets stop the install and are listed, so you can pick one with `--runs-on`. It does not see organization-level runners, or ephemeral pools whose runners register only when a job starts; pass `--runs-on` for those.
+`--runner auto` asks `gh` for the self-hosted runners registered on the repository, which needs admin access to it. When they all carry the same custom labels, it sets `CD_RUNS_ON` to `["self-hosted", <those labels>]` and says how many are online. A public repository, or one with no registered runners, gets GitHub-hosted runners. Runners with different label sets stop the install and are listed, so you can pick one with `--runs-on`. It does not see organization-level runners, or ephemeral pools whose runners register only when a job starts; pass `--runs-on` for those.
 
 ## Reusable workflows
 
@@ -391,7 +396,7 @@ Enables GitHub auto-merge with a **merge commit** for Dependabot pull requests w
 
 Merges completed via `GITHUB_TOKEN` do not trigger `push` workflows on the base branch. Copy `templates/cd-catch-up-event.yml` for event-driven catch-up after Dependabot merges, or `install.sh --catch-up` for hourly `templates/cd-catch-up.yml`.
 
-Copy `templates/dependabot-auto-merge.yml` into your repository (it is not installed by `install.sh`). Replace `__CD_KIT_REF__`, `__RUNS_ON__`, `__BASE_BRANCH__`, and `__MAJOR_OK_GROUPS__` (comma-separated dev-tooling groups allowed to semver-major auto-merge, or leave empty for none). Use the same `__RUNS_ON__` value as `cd.yml` (for example `"ubuntu-latest"` or `["self-hosted","your-label"]`); it applies to the metadata job and the reusable `runs-on` input. The metadata job needs `contents: read` and `pull-requests: read` for `dependabot/fetch-metadata`. The caller's `auto-merge` job must grant `contents: write` and `pull-requests: write` so the reusable workflow can inherit them. The template runs `fetch-metadata` on `pull_request` (where it has PR context), then calls this reusable workflow.
+Copy `templates/dependabot-auto-merge.yml` into your repository (it is not installed by `install.sh`). Replace `__CD_KIT_REF__`, `__BASE_BRANCH__`, and `__MAJOR_OK_GROUPS__` (comma-separated dev-tooling groups allowed to semver-major auto-merge, or leave empty for none). Both jobs run where `cd.yml` runs, from `CD_RUNS_ON`. The metadata job needs `contents: read` and `pull-requests: read` for `dependabot/fetch-metadata`. The caller's `auto-merge` job must grant `contents: write` and `pull-requests: write` so the reusable workflow can inherit them. The template runs `fetch-metadata` on `pull_request` (where it has PR context), then calls this reusable workflow.
 
 | Input | Default | |
 | --- | --- | --- |

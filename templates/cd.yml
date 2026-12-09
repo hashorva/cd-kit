@@ -1,5 +1,8 @@
 # Installed by cd-kit (https://github.com/hashorva/cd-kit) at __CD_KIT_REF__.
-# Re-run the installer with --force to update; edit the inputs freely.
+# Identical in every repository: do not edit. Re-run the installer with --force
+# to update. Runner labels come from the repository variable CD_RUNS_ON (JSON,
+# private repositories only; public ones always use GitHub-hosted runners), the
+# working directory from CD_WORKING_DIRECTORY (default: the repository root).
 #
 # Required check for rulesets: `gate` (one stable name). CI runs on every
 # event; `gate` always runs and fails unless CI succeeded.
@@ -28,13 +31,13 @@ jobs:
   ci:
     uses: hashorva/cd-kit/.github/workflows/ci.yml@__CD_KIT_REF__
     with:
-      runs-on: '__RUNS_ON__'
-      working-directory: __WORKING_DIRECTORY__
+      runs-on: ${{ github.event.repository.visibility != 'public' && vars.CD_RUNS_ON || '"ubuntu-latest"' }}
+      working-directory: ${{ vars.CD_WORKING_DIRECTORY || '.' }}
 
   gate:
     needs: ci
     if: always()
-    runs-on: __RUNS_ON__
+    runs-on: ${{ fromJSON(github.event.repository.visibility != 'public' && vars.CD_RUNS_ON || '"ubuntu-latest"') }}
     timeout-minutes: 5
     steps:
       - name: Require CI success
@@ -51,8 +54,8 @@ jobs:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/__BRANCH__' && vars.CD_DEPLOY_ENABLED != 'false'
     uses: hashorva/cd-kit/.github/workflows/deploy-cloudflare.yml@__CD_KIT_REF__
     with:
-      runs-on: '__RUNS_ON__'
-      working-directory: __WORKING_DIRECTORY__
+      runs-on: ${{ github.event.repository.visibility != 'public' && vars.CD_RUNS_ON || '"ubuntu-latest"' }}
+      working-directory: ${{ vars.CD_WORKING_DIRECTORY || '.' }}
       environment: production
       production-branch: __BRANCH__
 
@@ -61,8 +64,8 @@ jobs:
     if: github.event_name != 'pull_request' && startsWith(github.ref, 'refs/tags/v') && vars.CD_DEPLOY_ENABLED != 'false'
     uses: hashorva/cd-kit/.github/workflows/deploy-cloudflare.yml@__CD_KIT_REF__
     with:
-      runs-on: '__RUNS_ON__'
-      working-directory: __WORKING_DIRECTORY__
+      runs-on: ${{ github.event.repository.visibility != 'public' && vars.CD_RUNS_ON || '"ubuntu-latest"' }}
+      working-directory: ${{ vars.CD_WORKING_DIRECTORY || '.' }}
       environment: production
 
   migrate:
@@ -73,7 +76,7 @@ jobs:
       (needs.release.result == 'success' && needs.release.outputs.deployed == 'true'))
     uses: hashorva/cd-kit/.github/workflows/post-deploy.yml@__CD_KIT_REF__
     with:
-      runs-on: '__RUNS_ON__'
-      working-directory: __WORKING_DIRECTORY__
+      runs-on: ${{ github.event.repository.visibility != 'public' && vars.CD_RUNS_ON || '"ubuntu-latest"' }}
+      working-directory: ${{ vars.CD_WORKING_DIRECTORY || '.' }}
       environment: production
       command: ${{ vars.CD_MIGRATE_COMMAND }}

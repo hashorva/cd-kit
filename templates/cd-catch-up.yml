@@ -27,7 +27,7 @@ jobs:
       contents: read
     uses: hashorva/cd-kit/.github/workflows/catch-up.yml@__CD_KIT_REF__
     with:
-      runs-on: '__RUNS_ON__'
+      runs-on: ${{ github.event.repository.visibility != 'public' && vars.CD_RUNS_ON || '"ubuntu-latest"' }}
       branch: __BRANCH__
       workflow: cd.yml
       workflows: ""

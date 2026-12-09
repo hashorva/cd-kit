@@ -39,17 +39,25 @@ expect_err() {
 repo=$(new_repo)
 expect_ok "installs with defaults" bash "$installer" --ref v0 --target "$repo"
 wf="$repo/.github/workflows/cd.yml"
+# shellcheck disable=SC2016 # a literal GitHub expression, not a shell one
+RUNS_ON_INPUT='runs-on: ${{ github.event.repository.visibility != '"'"'public'"'"' && vars.CD_RUNS_ON || '"'"'"ubuntu-latest"'"'"' }}'
 if grep -q 'hashorva/cd-kit/.github/workflows/ci.yml@v0' "$wf" \
-  && grep -q "runs-on: '\"ubuntu-latest\"'" "$wf" \
+  && grep -qF "$RUNS_ON_INPUT" "$wf" \
   && ! grep -q '__[A-Z_]*__' "$wf"; then
-  pass "renders ref and runs-on, no placeholders left"
+  pass "renders ref and the runs-on variable, no placeholders left"
 else
-  fail "renders ref and runs-on, no placeholders left"
+  fail "renders ref and the runs-on variable, no placeholders left"
 fi
+base=$(new_repo)
+bash "$installer" --ref v0 --target "$base" >/dev/null 2>&1
+base_wf="$base/.github/workflows/cd.yml"
+check "working directory comes from CD_WORKING_DIRECTORY" \
+  grep -qF "working-directory: \${{ vars.CD_WORKING_DIRECTORY || '.' }}" "$wf"
 
 check "renders a gate job on the same runs-on" \
   grep -qE '^  gate:$' "$wf"
-check "gate runs on the installed runs-on" grep -qF 'runs-on: "ubuntu-latest"' "$wf"
+check "gate runs on the same runs-on variable" \
+  grep -qF "runs-on: \${{ fromJSON(github.event.repository.visibility != 'public' && vars.CD_RUNS_ON" "$wf"
 check "deploys on vX.Y.Z tags too" grep -qF 'tags: ["v[0-9]+.[0-9]+.[0-9]+"]' "$wf"
 check "deploy can be held with CD_DEPLOY_ENABLED" grep -qF "vars.CD_DEPLOY_ENABLED != 'false'" "$wf"
 check "no repo-level secrets passed (environment-only)" not grep -q '^ *secrets:' "$wf"
@@ -76,20 +84,20 @@ expect_err "refuses self-hosted --runs-on labels on public repo" \
 repo=$(new_repo)
 expect_ok "allows self-hosted on private repo" \
   bash "$installer" --ref v0 --runner self-hosted --visibility private --target "$repo"
-check "renders self-hosted runs-on" \
-  grep -qF "runs-on: '[\"self-hosted\"]'" "$repo/.github/workflows/cd.yml"
+out=$(bash "$installer" --ref v0 --runner self-hosted --visibility private --target "$repo" --force 2>&1)
+check "asks to set CD_RUNS_ON when it cannot" grep -qF "gh variable set CD_RUNS_ON --body '[\"self-hosted\"]'" <<<"$out"
 
 repo=$(new_repo)
 expect_ok "allows custom self-hosted labels on private repo" \
   bash "$installer" --ref v0 --runs-on '["self-hosted","linux"]' --visibility private --target "$repo"
-check "renders custom labels" \
-  grep -qF "runs-on: '[\"self-hosted\",\"linux\"]'" "$repo/.github/workflows/cd.yml"
+check "caller file is identical whatever the labels" \
+  cmp -s "$repo/.github/workflows/cd.yml" "$base_wf"
 
 repo=$(new_repo)
 expect_ok "--catch-up writes cd-catch-up.yml" bash "$installer" --ref v0 --target "$repo" --catch-up
 cu="$repo/.github/workflows/cd-catch-up.yml"
-check "catch-up renders branch and runs-on" grep -q 'branch: main' "$cu"
-check "catch-up runs-on is quoted JSON" grep -qF "runs-on: '\"ubuntu-latest\"'" "$cu"
+check "catch-up renders branch" grep -q 'branch: main' "$cu"
+check "catch-up runs-on comes from the variable" grep -qF "$RUNS_ON_INPUT" "$cu"
 check "catch-up has no placeholders left" not grep -q '__[A-Z_]*__' "$cu"
 expect_err "refuses self-hosted catch-up on public repo" \
   bash "$installer" --ref v0 --runner self-hosted --visibility public --catch-up --target "$(new_repo)"
@@ -105,18 +113,18 @@ check "notify passes run id to notify-failure" grep -qE 'run-id:.*workflow_run\.
 check "notify grants actions read and issues write" grep -qE '^      actions: read$' "$nf"
 check "notify grants actions read and issues write" grep -qE '^      issues: write$' "$nf"
 check "notify has no placeholders left" not grep -q '__[A-Z_]*__' "$nf"
-check "notify renders branch and runs-on" grep -q "only-branch: main" "$nf"
+check "notify renders branch and the runs-on variable" grep -qF "$RUNS_ON_INPUT" "$nf"
+check "notify renders branch" grep -q "only-branch: main" "$nf"
 check "notify never uses pull_request_target" not grep -q pull_request_target "$nf"
 check "notify also writes cd.yml" test -f "$repo/.github/workflows/cd.yml"
 check "notify is off by default" test ! -e "$(new_repo)/.github/workflows/cd-notify.yml"
 expect_err "refuses self-hosted notify on public repo" \
   bash "$installer" --ref v0 --runner self-hosted --visibility public --notify --target "$(new_repo)"
 
-repo=$(new_repo)
-expect_ok "self-hosted gate renders a YAML array" \
-  bash "$installer" --ref v0 --runner self-hosted --visibility private --target "$repo"
-check "gate runs-on is the self-hosted array" \
-  grep -qF 'runs-on: ["self-hosted"]' "$repo/.github/workflows/cd.yml"
+for t in "$root"/templates/*.yml; do
+  check "$(basename "$t") has no runs-on or working-directory placeholder" \
+    not grep -qE '__RUNS_ON__|__WORKING_DIRECTORY__' "$t"
+done
 
 # cd-kit's own CI stays on GitHub-hosted runners.
 check "own CI has no self-hosted labels" not grep -l self-hosted \
@@ -127,15 +135,14 @@ repo=$(new_repo)
 out=$(bash "$installer" --ref v0 --target "$repo" --dry-run --branch release --working-directory app)
 if [ ! -e "$repo/.github/workflows/cd.yml" ] \
   && grep -q "branches: \[release\]" <<<"$out" \
-  && grep -q "working-directory: app" <<<"$out"; then
+  && grep -q "repository variable CD_WORKING_DIRECTORY=app" <<<"$out"; then
   pass "--dry-run prints and writes nothing"
 else
   fail "--dry-run prints and writes nothing"
 fi
 
-repo=$(new_repo)
-expect_ok "runs-on with & is not mangled" bash "$installer" --ref v0 --target "$repo" --runs-on '["a&b"]' --visibility private
-check "& survives substitution" grep -qF '["a&b"]' "$repo/.github/workflows/cd.yml"
+out=$(bash "$installer" --ref v0 --target "$(new_repo)" --runs-on '["a&b"]' --visibility private --dry-run)
+check "& survives in the variable" grep -qF 'CD_RUNS_ON=["a&b"]' <<<"$out"
 
 # --runner auto, against a stand-in gh. The stand-in applies the installer's
 # real --jq filter to a fixture with jq, so the filter itself is tested too.
@@ -150,6 +157,9 @@ case "$1" in
       *visibility*) [ -n "${FAKE_GH_VISIBILITY:-}" ] || exit 1; echo "$FAKE_GH_VISIBILITY" ;;
       *) exit 1 ;;
     esac ;;
+  variable)
+    [ -n "${FAKE_GH_LOG:-}" ] || exit 1
+    echo "$*" >> "$FAKE_GH_LOG" ;;
   api)
     [ "${FAKE_GH_API_FAIL:-0}" != 1 ] || exit 1
     [ "$2" = "repos/$FAKE_GH_REPO/actions/runners" ] || exit 1
@@ -190,35 +200,34 @@ GH
   auto() {
     local vis=$1 fx=$2
     shift 2
+    : > "$ghlog"
     PATH="$fakebin:$PATH" FAKE_GH_REPO=acme/app FAKE_GH_VISIBILITY="$vis" FAKE_GH_RUNNERS="$fx" \
-      bash "$installer" --ref v0 --runner auto "$@"
+      FAKE_GH_LOG="$ghlog" bash "$installer" --ref v0 --runner auto "$@"
   }
 
   fx=$(mktemp)
+  ghlog=$(mktemp)
   fixture "$fx" "online:foo-ci" "offline:foo-ci"
   repo=$(new_repo)
   expect_ok "auto installs on one label set" auto PRIVATE "$fx" --target "$repo"
-  check "auto renders the detected labels" \
-    grep -qF "runs-on: '[\"self-hosted\",\"foo-ci\"]'" "$repo/.github/workflows/cd.yml"
-  check "auto gate gets the same labels" \
-    grep -qF 'runs-on: ["self-hosted","foo-ci"]' "$repo/.github/workflows/cd.yml"
+  check "auto sets CD_RUNS_ON to the detected labels" \
+    grep -qF 'variable set CD_RUNS_ON --body ["self-hosted","foo-ci"] -R acme/app' "$ghlog"
 
   fixture "$fx" "online:gpu,foo-ci" "online:foo-ci,gpu"
   repo=$(new_repo)
   expect_ok "auto installs several shared labels" auto PRIVATE "$fx" --target "$repo"
-  check "auto renders shared labels sorted" \
-    grep -qF "runs-on: '[\"self-hosted\",\"foo-ci\",\"gpu\"]'" "$repo/.github/workflows/cd.yml"
+  check "auto sets shared labels sorted" \
+    grep -qF 'CD_RUNS_ON --body ["self-hosted","foo-ci","gpu"]' "$ghlog"
 
   fixture "$fx" "online:" "online:"
   repo=$(new_repo)
   expect_ok "auto installs runners with no custom labels" auto PRIVATE "$fx" --target "$repo"
-  check "auto renders plain self-hosted" \
-    grep -qF "runs-on: '[\"self-hosted\"]'" "$repo/.github/workflows/cd.yml"
+  check "auto sets plain self-hosted" grep -qF 'CD_RUNS_ON --body ["self-hosted"] -R' "$ghlog"
 
   fixture "$fx" "offline:foo-ci"
   repo=$(new_repo)
   out=$(auto PRIVATE "$fx" --target "$repo" 2>&1) || true
-  if grep -qF "runs-on: '[\"self-hosted\",\"foo-ci\"]'" "$repo/.github/workflows/cd.yml" \
+  if grep -qF 'CD_RUNS_ON --body ["self-hosted","foo-ci"]' "$ghlog" \
     && grep -q "none is online" <<<"$out"; then
     pass "auto warns when no runner is online"
   else
@@ -234,16 +243,15 @@ GH
   fixture "$fx"
   repo=$(new_repo)
   expect_ok "auto falls back with no runners" auto PRIVATE "$fx" --target "$repo"
-  check "auto with no runners renders GitHub-hosted" \
-    grep -qF "runs-on: '\"ubuntu-latest\"'" "$repo/.github/workflows/cd.yml"
+  check "auto with no runners sets no variable" not grep -q CD_RUNS_ON "$ghlog"
 
   fixture "$fx" "online:foo-ci"
   repo=$(new_repo)
   expect_ok "auto on a public repo installs" \
     env FAKE_GH_API_FAIL=1 PATH="$fakebin:$PATH" FAKE_GH_REPO=acme/app FAKE_GH_VISIBILITY=PUBLIC \
     bash "$installer" --ref v0 --runner auto --target "$repo"
-  check "auto on a public repo renders GitHub-hosted, without listing runners" \
-    grep -qF "runs-on: '\"ubuntu-latest\"'" "$repo/.github/workflows/cd.yml"
+  check "auto on a public repo installs the same file, without listing runners" \
+    cmp -s "$repo/.github/workflows/cd.yml" "$base_wf"
 
   expect_err "auto refuses when the runner list fails" \
     env FAKE_GH_API_FAIL=1 PATH="$fakebin:$PATH" FAKE_GH_REPO=acme/app FAKE_GH_VISIBILITY=PRIVATE \
@@ -256,7 +264,8 @@ fi
 repo=$(new_repo)
 expect_ok "--runs-on overrides --runner auto" \
   bash "$installer" --ref v0 --runner auto --runs-on '"ubuntu-24.04"' --target "$repo"
-check "--runs-on wins over auto" grep -qF "runs-on: '\"ubuntu-24.04\"'" "$repo/.github/workflows/cd.yml"
+out=$(bash "$installer" --ref v0 --runner auto --runs-on '"ubuntu-24.04"' --target "$(new_repo)" --dry-run)
+check "--runs-on wins over auto" grep -qF 'CD_RUNS_ON="ubuntu-24.04"' <<<"$out"
 
 [ "$fails" -eq 0 ] || { echo "$fails test(s) failed"; exit 1; }
 echo "all tests passed"
