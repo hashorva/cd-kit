@@ -16,7 +16,7 @@ not() { ! "$@"; }
 python3 -I - "$wf" "$work/script.sh" <<'PY'
 import sys, yaml
 d = yaml.safe_load(open(sys.argv[1]))
-open(sys.argv[2], "w").write(d["jobs"]["update"]["steps"][0]["run"])
+open(sys.argv[2], "w").write(next(s["run"] for s in d["jobs"]["update"]["steps"] if "run" in s))
 PY
 
 mkdir "$work/bin"
@@ -105,15 +105,18 @@ TOKEN='' run
 check "empty token skips without failing" test "$RC" -eq 0
 check "empty token makes no API calls" test ! -s "$CALLS"
 
-# Workflow contract: required secret, defaulted input, hosted runner, no uses:.
+# Workflow contract: App first, optional PAT, defaulted inputs, no pull_request_target.
 if python3 -I - "$wf" <<'PY'
 import sys, yaml
 d = yaml.safe_load(open(sys.argv[1]))
 c = d[True]["workflow_call"]
-assert c["secrets"]["token"]["required"] is True
+assert c["secrets"]["token"]["required"] is False
+assert c["secrets"]["APP_PRIVATE_KEY"]["required"] is False
 assert c["inputs"]["branch-prefixes"]["default"] == "cursor/,claude/,codex/"
-assert "runs-on" not in c["inputs"]
-assert d["jobs"]["update"]["runs-on"] == "ubuntu-latest"
+assert c["inputs"]["runs-on"]["default"] == '"ubuntu-latest"'
+steps = d["jobs"]["update"]["steps"]
+assert steps[0]["if"] == "inputs.app-client-id != ''"
+assert steps[1]["env"]["GH_TOKEN"] == "${{ steps.app.outputs.token || secrets.token }}"
 assert "pull_request_target" not in open(sys.argv[1]).read()
 PY
 then pass "workflow contract"; else fail "workflow contract"; fi

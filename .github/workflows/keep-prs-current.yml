@@ -7,10 +7,11 @@
 #   draft, fork and non-agent branches are left alone
 #
 # Call it from a caller that runs `on: push` to the base branch (plus
-# `workflow_dispatch`); see the README. It needs a fine-grained PAT passed as
-# the `token` secret: a branch update that changes workflow files is refused
-# for GITHUB_TOKEN. The PAT is scoped to the caller repo with Contents,
-# Pull requests, Workflows and Issues read and write, plus Metadata read.
+# `workflow_dispatch`): `install.sh --keep-prs-current` writes the standard
+# one. It signs in as a GitHub App (input `app-client-id`, secret
+# `APP_PRIVATE_KEY`) with Contents, Pull requests, Workflows and Issues write:
+# a branch update that changes workflow files is refused for GITHUB_TOKEN. A
+# fine-grained PAT passed as the `token` secret still works instead.
 #
 #   uses: hashorva/cd-kit/.github/workflows/keep-prs-current.yml@v0
 name: keep-prs-current
@@ -24,16 +25,29 @@ on:
           Pull requests from other branches are left alone.
         type: string
         default: cursor/,claude/,codex/
+      runs-on:
+        description: JSON runner spec, e.g. '"ubuntu-latest"' or '["self-hosted","linux"]'. Needs gh and jq.
+        type: string
+        default: '"ubuntu-latest"'
+      app-client-id:
+        description: >-
+          Client ID of a GitHub App installed on the repository with Contents,
+          Pull requests, Workflows and Issues write. Used with the
+          APP_PRIVATE_KEY secret; preferred over `token`.
+        type: string
+        default: ""
     secrets:
+      APP_PRIVATE_KEY:
+        description: Private key of the App named by app-client-id.
+        required: false
       token:
         description: >-
           Fine-grained PAT scoped to the caller repo: Contents, Pull requests,
-          Workflows and Issues read and write, Metadata read. GITHUB_TOKEN
-          cannot push branch updates that change workflow files. An empty
-          token skips the run with a notice instead of failing.
-        required: true
+          Workflows and Issues read and write, Metadata read. Used when no App
+          is given. With neither, the run is skipped with a notice.
+        required: false
 
-# The PAT does the work; the job's GITHUB_TOKEN is not used.
+# The App (or PAT) does the work; the job's GITHUB_TOKEN is not used.
 permissions: {}
 
 concurrency:
@@ -43,19 +57,31 @@ concurrency:
 jobs:
   update:
     name: Update agent PR branches
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
     timeout-minutes: 15
     steps:
+      - name: Sign in as the GitHub App
+        id: app
+        if: inputs.app-client-id != ''
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ inputs.app-client-id }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-issues: write
+          permission-workflows: write
+
       - name: Bring agent PRs up to date
         env:
-          GH_TOKEN: ${{ secrets.token }}
+          GH_TOKEN: ${{ steps.app.outputs.token || secrets.token }}
           REPO: ${{ github.repository }}
           PREFIXES: ${{ inputs.branch-prefixes }}
         run: |
           set -uo pipefail
 
           if [[ -z "$GH_TOKEN" ]]; then
-            echo "::notice::token secret is empty; skipping keep-prs-current (no failure)."
+            echo "::notice::No GitHub App (app-client-id) and no token secret; skipping keep-prs-current (no failure)."
             exit 0
           fi
 

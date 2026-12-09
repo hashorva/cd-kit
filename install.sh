@@ -26,6 +26,7 @@ force=0
 dry_run=0
 catch_up=0
 notify=0
+keep_prs=0
 app_client_id=""
 update=0
 app_key_file=""
@@ -71,6 +72,9 @@ Options:
   --notify                 Also write cd-notify.yml: opens one ci-red issue per failure
                            streak of the listed workflows and closes it on recovery.
                            Off by default.
+  --keep-prs-current       Also write cd-keep-prs-current.yml: after each push to the
+                           production branch, merges it into open agent pull requests
+                           (cursor/, claude/, codex/). Needs --app-client-id. Off by default.
   --force                  Overwrite existing workflow files
   --update                 Re-render the installed cd-kit files from this release:
                            reads the pinned ref, the production branch and the
@@ -99,6 +103,7 @@ while [ $# -gt 0 ]; do
     --app-key-file) need_arg "$@"; app_key_file="$2"; shift 2 ;;
     --catch-up) catch_up=1; shift ;;
     --notify) notify=1; shift ;;
+    --keep-prs-current) keep_prs=1; shift ;;
     --force) force=1; shift ;;
     --dry-run) dry_run=1; shift ;;
     --update) update=1; shift ;;
@@ -122,6 +127,7 @@ if [ "$update" -eq 1 ]; then
   [ -z "$installed_branch" ] || branch=$installed_branch
   [ ! -f "$target/.github/workflows/cd-catch-up.yml" ] || catch_up=1
   [ ! -f "$target/.github/workflows/cd-notify.yml" ] || notify=1
+  [ ! -f "$target/.github/workflows/cd-keep-prs-current.yml" ] || keep_prs=1
   force=1
 fi
 
@@ -270,6 +276,7 @@ render() {
 templates="$TEMPLATES"
 [ "$catch_up" -eq 1 ] && templates="$templates cd-catch-up.yml"
 [ "$notify" -eq 1 ] && templates="$templates cd-notify.yml"
+[ "$keep_prs" -eq 1 ] && templates="$templates cd-keep-prs-current.yml"
 
 dest_dir="$target/.github/workflows"
 for name in $templates; do
