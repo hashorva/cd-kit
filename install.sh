@@ -13,7 +13,7 @@ SELF_HOSTED_RUNS_ON='["self-hosted"]'
 GITHUB_RUNS_ON='"ubuntu-latest"'
 # --runner auto: one line per registered runner, "<status><TAB><custom labels, sorted, comma-joined>".
 RUNNERS_JQ='.runners[] | [.status, ([.labels[] | select(.type == "custom") | .name] | sort | join(","))] | @tsv'
-TEMPLATES="cd.yml"
+TEMPLATES="cd.yml cd-kit-update.yml"
 
 ref=""
 target="."
@@ -27,6 +27,7 @@ dry_run=0
 catch_up=0
 notify=0
 app_client_id=""
+update=0
 app_key_file=""
 
 usage() {
@@ -71,6 +72,10 @@ Options:
                            streak of the listed workflows and closes it on recovery.
                            Off by default.
   --force                  Overwrite existing workflow files
+  --update                 Re-render the installed cd-kit files from this release:
+                           reads the pinned ref, the production branch and the
+                           optional files from them, implies --force, and sets no
+                           variables. Used by the cd-kit update workflow.
   --dry-run                Print the files and variables instead of writing them
   -h, --help               Show this help
 EOF
@@ -96,12 +101,29 @@ while [ $# -gt 0 ]; do
     --notify) notify=1; shift ;;
     --force) force=1; shift ;;
     --dry-run) dry_run=1; shift ;;
+    --update) update=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; die "unknown option: $1" ;;
   esac
 done
 
 # --- validate inputs -------------------------------------------------------
+
+# --update: take the settings from the installed files, so the update changes
+# nothing but the cd-kit code in them.
+if [ "$update" -eq 1 ]; then
+  installed="$target/.github/workflows/cd.yml"
+  [ -f "$installed" ] || die "--update: no cd.yml in $target/.github/workflows; install first"
+  if ! grep -q 'vars.CD_RUNS_ON' "$installed" && grep -q 'self-hosted' "$installed"; then
+    die "--update: this cd.yml has its runner labels written in. Set the repository variable CD_RUNS_ON to those labels first (gh variable set CD_RUNS_ON --body '<labels as JSON>'), then update"
+  fi
+  [ -n "$ref" ] || ref=$(sed -n 's/^# Installed by cd-kit (.*) at \(.*\)\.$/\1/p' "$installed" | head -1)
+  installed_branch=$(sed -n 's/^    branches: \[\(.*\)\]$/\1/p' "$installed" | head -1)
+  [ -z "$installed_branch" ] || branch=$installed_branch
+  [ ! -f "$target/.github/workflows/cd-catch-up.yml" ] || catch_up=1
+  [ ! -f "$target/.github/workflows/cd-notify.yml" ] || notify=1
+  force=1
+fi
 
 [ -n "$ref" ] || { usage >&2; die "--ref is required (pin a release tag, e.g. v0)"; }
 if [ -n "$app_client_id" ] || [ -n "$app_key_file" ]; then
@@ -309,7 +331,7 @@ $variables
 EOF2
   [ "$failed" -eq 0 ] || info "  until then, jobs run on GitHub-hosted runners from the repository root"
 }
-set_variables
+[ "$update" -eq 1 ] || set_variables
 
 # The App key is a repository secret (it moves with the repository). Its value
 # goes from the file to gh on stdin and is never printed.
@@ -331,7 +353,7 @@ set_app_key() {
 }
 set_app_key
 
-if [ "$dry_run" -ne 1 ]; then
+if [ "$dry_run" -ne 1 ] && [ "$update" -ne 1 ]; then
   cat >&2 <<EOF
 cd-kit: next steps
   1. Add CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID as secrets on the

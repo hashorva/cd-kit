@@ -20,7 +20,7 @@ Deploying hurts when it is rare and big. Done for every small change, it becomes
 
 cd-kit is a standard, not a menu. Every repository that uses it is built, checked and deployed the same way, and stays **portable**: it can move from a personal account to an organization, back again, or to another organization with a plain GitHub transfer, and keep working with no change to its files or settings. A repository follows the standard when all of this holds:
 
-1. **Workflows come from cd-kit.** The repository holds only the caller files from `templates/`, pinned to `@v0`. Repositories differ only in inputs and repository variables, never in copied workflow logic. A need the kit does not cover is added to cd-kit, not to one repository.
+1. **Workflows come from cd-kit.** The repository holds only the caller files from `templates/`, pinned to `@v0`. Repositories differ only in inputs and repository variables, never in copied workflow logic. A need the kit does not cover is added to cd-kit, not to one repository. Improvements flow both ways: a better workflow found in one repository goes up into cd-kit as a pull request, is tested there and released, and the release opens an update pull request in every repository that uses cd-kit (see Updates).
 2. **Everything it needs moves with it.** A transfer keeps a repository's files, repository variables, environments with their secrets, and rulesets. Use nothing else:
    - Deploy secrets (`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`) on the `production` environment (and `preview`, if the repository has one), never as repository secrets.
    - Settings in repository variables: `CD_RUNS_ON`, `CD_WORKING_DIRECTORY`, `CD_DEPLOY_ENABLED`, `CD_MIGRATE_COMMAND`, `CD_APP_CLIENT_ID`; the App key in the repository secret `CD_APP_PRIVATE_KEY`.
@@ -36,6 +36,7 @@ Known gaps in cd-kit, to be replaced:
 - The production branch is written into the caller files at install time, because a workflow trigger cannot read a variable. The standard branch is `main`; a repository that deploys from another branch gets a different file.
 - `keep-prs-current.yml` (`token`) still needs a personal access token. `pick-runner.yml` needs one only on a personal account; an organization uses its GitHub App.
 - `install.sh --runner auto` looks for runners registered on the repository.
+- Caller files copied by hand (`dependabot-auto-merge.yml`, `cd-catch-up-event.yml`) carry hand-filled values and are not updated automatically.
 
 ## How it works
 
@@ -283,6 +284,44 @@ flowchart LR
   class refused refused
 ```
 
+## Updates
+
+`install.sh` also writes `cd-kit-update.yml`. When cd-kit publishes a release, its `release` workflow sends a `cd-kit-release` event to every repository that has this file and where cd-kit's notification App is installed; the file then re-renders the cd-kit files with `install.sh --update` and opens one pull request (or updates the open one). The repository's own CI checks the new files in that pull request before anyone merges it. A daily run catches a release whose event did not arrive, so repositories that cd-kit cannot notify (on accounts without that App) are updated within a day.
+
+```mermaid
+%%{init: {"theme": "base", "themeVariables": {"fontFamily": "ui-sans-serif, system-ui, sans-serif", "lineColor": "#62748e", "primaryTextColor": "#0f172b", "edgeLabelBackground": "#f1f5f9", "clusterBkg": "#f8fafc", "clusterBorder": "#cad5e2", "titleColor": "#314158"}}}%%
+flowchart LR
+  found(["better workflow found<br/>in one repository"]) --> up("pull request to cd-kit:<br/>tests and a scratch install")
+  up --> rel("release vX.Y.Z<br/>moves vX")
+  rel --> notify{"notification App<br/>installed on the account?"}
+  notify -- yes --> event("cd-kit-release event<br/>to each repository with<br/>cd-kit-update.yml")
+  notify -- no --> daily("daily run")
+  event --> upd
+  daily --> upd
+
+  subgraph update ["update.yml (in each repository)"]
+    direction TB
+    upd{"repository App set?<br/>(CD_APP_CLIENT_ID)"} -- no --> report(["notice: needs the App"])
+    upd -- yes --> render("install.sh --update:<br/>same ref, branch and options")
+    render --> diff{"files changed?"}
+    diff -- no --> same(["up to date"])
+    diff -- yes --> pr("one pull request<br/>cd-kit/update")
+  end
+
+  pr --> merged(["repository CI checks it,<br/>then merge"])
+
+  classDef event fill:#f1f5f9,stroke:#62748e,color:#1d293d
+  classDef ci fill:#dff2fe,stroke:#0084d1,color:#024a70
+  classDef decision fill:#fef3c6,stroke:#e17100,color:#7b3306
+  class found,report,same,merged event
+  class up,rel,event,daily,render,pr ci
+  class notify,upd,diff decision
+```
+
+- **In each repository:** the repository variable `CD_APP_CLIENT_ID` and secret `CD_APP_PRIVATE_KEY`, a GitHub App with Contents, Pull requests and Workflows write (`GITHUB_TOKEN` cannot change workflow files). The same App can serve `pick-runner.yml` if it also has organization Administration: Read-only. `install.sh --app-client-id ... --app-key-file ...` sets both.
+- **What it changes:** only the files `install.sh` writes (`cd.yml`, `cd-kit-update.yml`, and `cd-catch-up.yml` and `cd-notify.yml` if present), keeping the pinned ref, the production branch and the optional files. It sets no variables. It refuses a `cd.yml` from before repository variables whose runner labels are written in, since re-rendering it would move jobs to GitHub-hosted runners: set `CD_RUNS_ON` and run `install.sh --force` once.
+- **Notifying (cd-kit maintainers):** the `release` workflow's `notify-downstream` job uses its own App (cd-kit repository variable `DOWNSTREAM_APP_CLIENT_ID`, secret `DOWNSTREAM_APP_PRIVATE_KEY`, Contents write) and reaches every account it is installed on. It masks owner and repository names in its public log. Unset, it is skipped and repositories update at their daily run.
+
 ## Install
 
 From the root of the consuming repository:
@@ -317,6 +356,7 @@ Then:
 | `--catch-up` | off | also write hourly `cd-catch-up.yml` (see below); event-driven `cd-catch-up-event.yml` is copied from `templates/` |
 | `--notify` | off | also write `cd-notify.yml` (see below) |
 | `--force` | | overwrite an existing `cd.yml` (use to upgrade) |
+| `--update` | | re-render the installed files with their own ref, branch and options; implies `--force`, sets no variables (used by `cd-kit-update.yml`) |
 | `--dry-run` | | print instead of writing |
 
 Private repo on your own self-hosted runners, targeting their labels:
@@ -477,7 +517,7 @@ The picker runs on `self-hosted-labels`, never on a hosted runner (hosted jobs r
 
 ## Releasing
 
-Either push a `vX.Y.Z` tag, or run the `release` workflow from `main` (Actions → release → Run workflow) with the version; the latter tags the current `main` commit. The workflow publishes a GitHub release and moves the `vX` tag to it, so callers on `@vX` pick it up.
+Either push a `vX.Y.Z` tag, or run the `release` workflow from `main` (Actions → release → Run workflow) with the version; the latter tags the current `main` commit. The workflow publishes a GitHub release and moves the `vX` tag to it, so callers on `@vX` pick it up, then notifies the repositories that run `cd-kit-update.yml` (see Updates).
 
 ## Development
 
