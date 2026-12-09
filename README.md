@@ -535,7 +535,7 @@ The picker runs on `self-hosted-labels`, never on a hosted runner (hosted jobs r
 
 ## Releasing
 
-Either push a `vX.Y.Z` tag, or run the `release` workflow from `main` (Actions → release → Run workflow) with the version; the latter tags the current `main` commit. The workflow publishes a GitHub release and moves the `vX` tag to it, so callers on `@vX` pick it up, then notifies the repositories that run `cd-kit-update.yml` (see Updates).
+First merge a pull request that moves the entries under `## Unreleased` in `CHANGELOG.md` to a `## vX.Y.Z (date)` heading. Then either push a `vX.Y.Z` tag, or run the `release` workflow from `main` (Actions → release → Run workflow) with the version; the latter tags the current `main` commit. The workflow refuses a version without its CHANGELOG section (or with entries still under Unreleased), publishes a GitHub release with that section as its notes, and moves the `vX` tag to it, so callers on `@vX` pick it up, then notifies the repositories that run `cd-kit-update.yml` (see Updates).
 
 ## Development
 
