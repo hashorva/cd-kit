@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.5.4 (2026-12-09)
+
 - Added: the deploy ships what CI built and checked, without building again, when the repository variable `CD_BUILD_OUTPUT` lists the paths the deploy reads (for Astro on Cloudflare `dist .wrangler/deploy`). `build-artifact-path` now takes several paths, hidden folders included, packed with `tar` (upload-artifact dropped dot-folders and stripped the common parent). Unset keeps the build in the deploy.
 
 ## v0.5.3 (2026-12-09)
