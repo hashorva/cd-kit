@@ -94,6 +94,15 @@ assert jobs["ci"]["with"]["build-artifact-path"] == "${{ github.event_name != 'p
 for name in ("deploy", "release"):
     assert jobs[name]["with"]["build-artifact-path"] == "${{ vars.CD_BUILD_OUTPUT }}", name
 PY
+check "EmDash migrations: restore point and migrate before the deploy, check after" python3 -I - "$root/.github/workflows/deploy-cloudflare.yml" <<'PY'
+import sys, yaml
+steps = [s.get("name") for s in yaml.safe_load(open(sys.argv[1]))["jobs"]["deploy"]["steps"]]
+migrate = steps.index("EmDash restore point and migrations")
+check = steps.index("EmDash migrations check")
+for deploy in ("Deploy with the deploy:ci script", "Deploy with wrangler"):
+    assert migrate < steps.index(deploy) < check, deploy
+assert steps.index("Unpack CI's build") < migrate
+PY
 check "the self-test deploys CI's build, like the template" python3 -I - "$root/.github/workflows/self-test.yml" <<'PY'
 import sys, yaml
 jobs = yaml.safe_load(open(sys.argv[1]))["jobs"]
@@ -213,6 +222,21 @@ out=$(bash "$installer" --ref v0 --target "$(new_repo)" --build-output 'build ou
 check "--build-output sets the given paths" grep -qxF '# repository variable CD_BUILD_OUTPUT=build out/.meta' <<<"$out"
 expect_err "--build-output refuses paths outside the working directory" bash "$installer" --ref v0 --target "$(new_repo)" --build-output '../dist' --dry-run
 expect_err "--build-output refuses absolute paths" bash "$installer" --ref v0 --target "$(new_repo)" --build-output '/dist' --dry-run
+emdash=$(new_repo); echo '{"name":"t","dependencies":{"astro":"7.4.14","@astrojs/cloudflare":"14.4.10","emdash":"1.7.0"}}' > "$emdash/package.json"
+printf '{\n\t"d1_databases": [{ "binding": "DB", "database_name": "site", "database_id": "851e290e-f64f-48f0-8f1f-577b9be0d7f4" }]\n}\n' > "$emdash/wrangler.jsonc"
+out=$(bash "$installer" --ref v0 --target "$emdash" --dry-run 2>&1)
+check "EmDash: the migration manifest travels with CI's build" grep -qxF '# repository variable CD_BUILD_OUTPUT=dist .wrangler/deploy .emdash' <<<"$out"
+check "EmDash: D1_DATABASE_ID from the wrangler config's database_id" grep -qxF '# repository variable D1_DATABASE_ID=851e290e-f64f-48f0-8f1f-577b9be0d7f4' <<<"$out"
+printf '{ "d1_databases": [{ "binding": "DB", "database_name": "site" }] }\n' > "$emdash/wrangler.jsonc"
+out=$(bash "$installer" --ref v0 --target "$emdash" --dry-run 2>&1)
+check "EmDash: D1_DATABASE_ID falls back to the database name" grep -qxF '# repository variable D1_DATABASE_ID=site' <<<"$out"
+rm "$emdash/wrangler.jsonc"; printf '[[d1_databases]]\nbinding = "DB"\ndatabase_name = "site"\ndatabase_id = "abc-123"\n' > "$emdash/wrangler.toml"
+out=$(bash "$installer" --ref v0 --target "$emdash" --dry-run 2>&1)
+check "EmDash: D1_DATABASE_ID from wrangler.toml" grep -qxF '# repository variable D1_DATABASE_ID=abc-123' <<<"$out"
+out=$(bash "$installer" --ref v0 --target "$emdash" --build-output 'dist .emdash' --dry-run 2>&1)
+check "EmDash: .emdash is not added twice" grep -qxF '# repository variable CD_BUILD_OUTPUT=dist .emdash' <<<"$out"
+out=$(bash "$installer" --ref v0 --target "$astro" --dry-run 2>&1)
+check "not EmDash: no D1_DATABASE_ID" not grep -q 'D1_DATABASE_ID' <<<"$out"
 out=$(bash "$installer" --ref v0 --target "$(new_repo)" --app-client-id Iv1.test --app-key-file "$keyfile" --dry-run)
 check "dry-run names the App variable" grep -qF 'repository variable CD_APP_CLIENT_ID=Iv1.test' <<<"$out"
 check "dry-run names the App secret" grep -qF 'repository secret CD_APP_PRIVATE_KEY from' <<<"$out"

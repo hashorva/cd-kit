@@ -64,7 +64,9 @@ Options:
                            ships CI's build instead of building again. Set as the
                            repository variable CD_BUILD_OUTPUT. "-" sets none.
                            Default: detected from package.json (@astrojs/cloudflare:
-                           "dist .wrangler/deploy"), else none (the deploy builds).
+                           "dist .wrangler/deploy", plus ".emdash" with emdash),
+                           else none (the deploy builds). With emdash, also sets
+                           D1_DATABASE_ID from the wrangler config.
   --app-client-id <id>     Client ID of the organization's GitHub App (organization
                            Administration: Read-only), so deploys use the included
                            GitHub-hosted minutes first. Sets the repository variable
@@ -191,6 +193,36 @@ if [ "$update" -eq 0 ] && [ "$build_output_given" -eq 0 ] && grep -q '"@astrojs/
   info "detected Astro with @astrojs/cloudflare: the deploy ships CI's build ($build_output)"
 fi
 [ "$build_output" != "-" ] || build_output=""
+
+# EmDash: deployment-managed migrations, as EmDash's docs codify them
+# (docs.emdashcms.com/deployment/core-migrations). The build writes the
+# migration manifest to .emdash, so it travels with CI's build; the D1 database
+# comes from the wrangler config. The target fingerprint is reviewed by a person
+# (emdash migrate --status), so it is printed as the one step left.
+d1_database=""
+emdash_site=0
+if [ "$update" -eq 0 ] && grep -q '"emdash"' "$target/$working_directory/package.json" 2>/dev/null; then
+  emdash_site=1
+  case " $build_output " in
+    "  " | *" .emdash "*) ;;
+    *) build_output="$build_output .emdash"; info "detected EmDash: the migration manifest travels with CI's build (.emdash)" ;;
+  esac
+  for f in wrangler.jsonc wrangler.json wrangler.toml; do
+    wf="$target/$working_directory/$f"
+    [ -f "$wf" ] || continue
+    ids=$(grep -oE 'database_id"?[[:space:]]*[:=][[:space:]]*"[^"]+"' "$wf" | sed -E 's/.*"([^"]+)"$/\1/' || true)
+    names=$(grep -oE 'database_name"?[[:space:]]*[:=][[:space:]]*"[^"]+"' "$wf" | sed -E 's/.*"([^"]+)"$/\1/' || true)
+    if [ -n "$ids" ] && [ "$(printf '%s\n' "$ids" | wc -l | tr -d ' ')" -eq 1 ]; then d1_database=$ids
+    elif [ -n "$names" ] && [ "$(printf '%s\n' "$names" | wc -l | tr -d ' ')" -eq 1 ]; then d1_database=$names
+    fi
+    break
+  done
+  if [ -n "$d1_database" ]; then
+    info "detected EmDash's D1 database: $d1_database (repository variable D1_DATABASE_ID)"
+  else
+    info "warning: EmDash site, but no single D1 database in the wrangler config; set the repository variable D1_DATABASE_ID yourself"
+  fi
+fi
 for p in $build_output; do
   case $p in
     /* | *..* | *[!A-Za-z0-9._/-]*) die "invalid --build-output path: $p (relative to the working directory, no '..')" ;;
@@ -338,6 +370,10 @@ if [ -n "$app_client_id" ]; then
   variables="${variables:+$variables
 }CD_APP_CLIENT_ID=$app_client_id"
 fi
+if [ -n "$d1_database" ]; then
+  variables="${variables:+$variables
+}D1_DATABASE_ID=$d1_database"
+fi
 
 repo_name() {
   command -v gh >/dev/null 2>&1 || return 0
@@ -400,4 +436,14 @@ cd-kit: next steps
      "Require deployments to succeed".
   3. Commit .github/workflows/ and open a pull request.
 EOF
+  if [ "$emdash_site" -eq 1 ]; then
+    cat >&2 <<EOF
+  4. EmDash migrations run in the deploy, before the new code gets traffic. Give
+     CLOUDFLARE_API_TOKEN "D1 Edit", build once, review the target with
+       npx emdash migrate --status --account-id <account> --d1 ${d1_database:-<database>}
+     and set the fingerprint it prints:
+       gh variable set EMDASH_TARGET_FINGERPRINT --body '<fingerprint>'
+     Until it is set, the deploy warns and EmDash migrates on the first request.
+EOF
+  fi
 fi
