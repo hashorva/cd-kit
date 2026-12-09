@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed: Dependabot auto-merge retries succeed when the pull request is `UNSTABLE` only because an earlier auto-merge run failed on the same commit: after `enablePullRequestAutoMerge` returns unstable status, the workflow merges directly with a merge commit when every required check is green (#30).
+
 ## v0.2.1 (2026-12-09)
 
 - Fixed: Dependabot auto-merge `auto-merge` job grants `contents: write` and `pull-requests: write` in the reusable workflow and caller template so `enablePullRequestAutoMerge` succeeds (#27).
