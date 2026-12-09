@@ -360,7 +360,7 @@ Enables GitHub auto-merge with a **merge commit** for Dependabot pull requests w
 
 Merges completed via `GITHUB_TOKEN` do not trigger `push` workflows on the base branch. Copy `templates/cd-catch-up-event.yml` for event-driven catch-up after Dependabot merges, or `install.sh --catch-up` for hourly `templates/cd-catch-up.yml`.
 
-Copy `templates/dependabot-auto-merge.yml` into your repository (it is not installed by `install.sh`). Replace `__CD_KIT_REF__`, `__RUNS_ON__`, `__BASE_BRANCH__`, and `__MAJOR_OK_GROUPS__` (comma-separated dev-tooling groups allowed to semver-major auto-merge, or leave empty for none). Use the same `__RUNS_ON__` value as `cd.yml` (for example `"ubuntu-latest"` or `["self-hosted","your-label"]`); it applies to the metadata job and the reusable `runs-on` input. The template runs `dependabot/fetch-metadata` on `pull_request` (where it has PR context), then calls this reusable workflow.
+Copy `templates/dependabot-auto-merge.yml` into your repository (it is not installed by `install.sh`). Replace `__CD_KIT_REF__`, `__RUNS_ON__`, `__BASE_BRANCH__`, and `__MAJOR_OK_GROUPS__` (comma-separated dev-tooling groups allowed to semver-major auto-merge, or leave empty for none). Use the same `__RUNS_ON__` value as `cd.yml` (for example `"ubuntu-latest"` or `["self-hosted","your-label"]`); it applies to the metadata job and the reusable `runs-on` input. The metadata job needs `contents: read` and `pull-requests: read` for `dependabot/fetch-metadata`. The template runs that action on `pull_request` (where it has PR context), then calls this reusable workflow.
 
 | Input | Default | |
 | --- | --- | --- |

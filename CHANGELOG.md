@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: `templates/dependabot-auto-merge.yml` metadata job grants `pull-requests: read` so `dependabot/fetch-metadata` can list pull request commits.
 - Fixed: `catch-up.yml` and `templates/cd-catch-up-event.yml` install Node 24 via `actions/setup-node` before running `scripts/catch-up.mjs`, so self-hosted runners without Node on `PATH` work (#23).
 
 ## v0.2.0 (2026-12-09)
