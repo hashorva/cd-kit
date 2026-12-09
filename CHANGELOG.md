@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed: a `deploy:ci` script could not reach its own private repository: the checkout keeps no credentials. During that step only, it now gets `GH_TOKEN` (read-only) and git uses it for the repository, so `git fetch origin main` works; install and build still never see a token.
+- Added: end-to-end self-test. `self-test.yml` runs `ci.yml` and `deploy-cloudflare.yml` on GitHub, called as `templates/cd.yml` calls them, against `tests/fixtures/app` on the `cd-kit-self-test` environment, and fails unless every input (variables, named secrets, `CD_DEPLOY_SECRETS`, `GH_TOKEN`, git access) arrives.
 - Fixed: `cd.yml` passed no secrets to `deploy-cloudflare.yml` and `post-deploy.yml`, and a reusable workflow called without a `secrets:` block gets none, not even its environment's. The `deploy`, `release` and `migrate` jobs now name `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` (and `CD_DEPLOY_SECRETS` for deploys); GitHub fills them from the `production` environment. Re-install (`cd-kit update` does it) to get the fix.
 - Fixed: the `deploy:ci` script got no environment secrets (inside a reusable workflow GitHub resolves an environment secret only when the workflow names it). It now gets `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, and the keys of the environment secret `CD_DEPLOY_SECRETS`, a JSON object for the script's other secrets; each value is masked.
 - Added: repository and organization variables (never secrets) are environment variables for lint, typecheck, test and build in `ci.yml` and for the build in `deploy-cloudflare.yml`, so values a build bakes in (e.g. `PUBLIC_*`) need no extra wiring. Names GitHub reserves are skipped.

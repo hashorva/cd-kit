@@ -360,6 +360,8 @@ assert "toJSON(secrets)" not in str(hook["env"])
 assert hook["env"]["CD_CLOUDFLARE_API_TOKEN"] == "${{ secrets.CLOUDFLARE_API_TOKEN }}"
 assert hook["env"]["CD_DEPLOY_SECRETS"] == "${{ secrets.CD_DEPLOY_SECRETS }}"
 assert "::add-mask::" in hook["run"]
+assert hook["env"]["GH_TOKEN"] == "${{ github.token }}"
+assert "trap 'git config --local --unset-all" in hook["run"]
 assert hook["run"].rstrip().endswith('"$PM" run deploy:ci')
 PY
 
@@ -383,6 +385,13 @@ for name in ("deploy", "release", "migrate"):
     assert s["CLOUDFLARE_ACCOUNT_ID"] == "${{ secrets.CLOUDFLARE_ACCOUNT_ID }}", name
 for name in ("deploy", "release"):
     assert jobs[name]["secrets"]["CD_DEPLOY_SECRETS"] == "${{ secrets.CD_DEPLOY_SECRETS }}", name
+PY2
+
+check "the end-to-end self-test calls the deploy with the template's secrets" python3 -I - "$root/templates/cd.yml" "$root/.github/workflows/self-test.yml" <<'PY2'
+import sys, yaml
+template = yaml.safe_load(open(sys.argv[1]))["jobs"]["deploy"]["secrets"]
+selftest = yaml.safe_load(open(sys.argv[2]))["jobs"]["e2e-deploy"]["secrets"]
+assert template == selftest, (template, selftest)
 PY2
 
 [ "$fails" -eq 0 ] || { echo "$fails test(s) failed"; exit 1; }

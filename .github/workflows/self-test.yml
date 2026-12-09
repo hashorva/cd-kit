@@ -1,5 +1,8 @@
-# Checks cd-kit itself: lints workflows and the installer, then installs
-# into a scratch repo and lints the generated caller workflow.
+# Checks cd-kit itself: lints workflows and the installer, installs into a
+# scratch repo and lints the generated caller workflow, then runs ci.yml and
+# deploy-cloudflare.yml end to end on GitHub against tests/fixtures/app, called
+# the way templates/cd.yml calls them, so what GitHub really passes (secrets,
+# variables, token, git access) is checked before any repository relies on it.
 name: self-test
 
 on:
@@ -63,3 +66,24 @@ jobs:
           ./actionlint "$tmp/.github/workflows/cd.yml"
           bash install.sh --ref v0 --target "$tmp" --force --notify
           ./actionlint "$tmp/.github/workflows/cd-notify.yml"
+
+  # End to end, as GitHub runs it. Same-repository only: a fork's pull request
+  # gets no environment secrets. The cd-kit-self-test environment holds fake
+  # values; tests/fixtures/app/check.mjs fails if any of them does not arrive.
+  e2e-ci:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    uses: ./.github/workflows/ci.yml
+    with:
+      working-directory: tests/fixtures/app
+
+  e2e-deploy:
+    needs: e2e-ci
+    uses: ./.github/workflows/deploy-cloudflare.yml
+    with:
+      working-directory: tests/fixtures/app
+      environment: cd-kit-self-test
+    # Must match the deploy job of templates/cd.yml (tests/install.sh checks it).
+    secrets:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CD_DEPLOY_SECRETS: ${{ secrets.CD_DEPLOY_SECRETS }}
