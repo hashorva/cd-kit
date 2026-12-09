@@ -4,10 +4,14 @@
 # Extension point: when package.json has a "deploy:ci" script, it runs instead
 # of the plain wrangler command, so a repository with its own deploy steps
 # (content sync, gradual rollout, smoke test, rollback) keeps them in its own
-# scripts and still uses this workflow. The script gets every secret of the
-# job's environment and every repository variable as environment variables,
-# plus DEPLOY_REF and DEPLOY_SHA. A non-zero exit fails the deploy; write what
-# happened to $GITHUB_STEP_SUMMARY.
+# scripts and still uses this workflow. The script gets the repository
+# variables, CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID, and every key of the
+# environment secret CD_DEPLOY_SECRETS (a JSON object, e.g.
+# {"CMS_TOKEN": "..."}) as environment variables, plus DEPLOY_REF and
+# DEPLOY_SHA. GitHub resolves an environment secret inside a reusable workflow
+# only when it is named here, which is why extra secrets travel in that one
+# JSON secret. A non-zero exit fails the deploy; write what happened to
+# $GITHUB_STEP_SUMMARY.
 #
 # Repository variables reach the build (and the deploy:ci script) as
 # environment variables, as in ci.yml.
@@ -80,6 +84,11 @@ on:
         required: false
       CLOUDFLARE_ACCOUNT_ID:
         description: Optional. Defaults to the secret on the GitHub Environment.
+        required: false
+      CD_DEPLOY_SECRETS:
+        description: >-
+          Optional JSON object of extra secrets for a deploy:ci script, e.g.
+          {"CMS_TOKEN": "..."}. Defaults to the secret on the GitHub Environment.
         required: false
     outputs:
       deployment-url:
@@ -239,20 +248,37 @@ jobs:
         if: steps.tip.outputs.stale == 'false' && steps.hook.outputs.script == 'true'
         env:
           PM: ${{ steps.pm.outputs.name }}
-          CD_SECRETS: ${{ toJSON(secrets) }}
+          # Named one by one: inside a reusable workflow GitHub resolves an
+          # environment secret only when the workflow names it (toJSON(secrets)
+          # holds none of them).
+          CD_CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CD_CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CD_DEPLOY_SECRETS: ${{ secrets.CD_DEPLOY_SECRETS }}
           DEPLOY_REF: ${{ github.ref_name }}
           DEPLOY_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          # The environment's secrets, on top of the repository variables already
-          # exported, so a secret wins a name clash. Values travel base64-encoded so
-          # newlines (PEM keys) survive.
-          to_env='to_entries[] | select(.key | test("^[A-Za-z_][A-Za-z0-9_]*$")) | select(.key | ascii_downcase != "github_token") | "\(.key)\t\(.value | tostring | @base64)"'
-          while IFS=$'\t' read -r key value; do
-            [ -n "$key" ] || continue
-            export "$key=$(printf '%s' "$value" | base64 -d)"
-          done < <(printf '%s' "$CD_SECRETS" | jq -r "$to_env")
-          unset CD_SECRETS
+          # Secrets on top of the repository variables already exported, so a secret
+          # wins a name clash; an empty secret leaves a variable of the same name.
+          [ -z "$CD_CLOUDFLARE_API_TOKEN" ] || export CLOUDFLARE_API_TOKEN="$CD_CLOUDFLARE_API_TOKEN"
+          [ -z "$CD_CLOUDFLARE_ACCOUNT_ID" ] || export CLOUDFLARE_ACCOUNT_ID="$CD_CLOUDFLARE_ACCOUNT_ID"
+          if [ -n "$CD_DEPLOY_SECRETS" ]; then
+            printf '%s' "$CD_DEPLOY_SECRETS" | jq -e 'type == "object"' >/dev/null \
+              || { echo "::error::CD_DEPLOY_SECRETS must be a JSON object, e.g. {\"CMS_TOKEN\": \"...\"}"; exit 1; }
+            # Values travel base64-encoded so newlines (PEM keys) survive; each value
+            # is masked on its own, since only the whole JSON string is masked.
+            to_env='to_entries[] | select(.key | test("^[A-Za-z_][A-Za-z0-9_]*$")) | "\(.key)\t\(.value | tostring | @base64)"'
+            while IFS=$'\t' read -r key value; do
+              [ -n "$key" ] || continue
+              value=$(printf '%s' "$value" | base64 -d)
+              while IFS= read -r line; do
+                [ -z "$line" ] || echo "::add-mask::$line"
+              done <<<"$value"
+              export "$key=$value"
+            done < <(printf '%s' "$CD_DEPLOY_SECRETS" | jq -r "$to_env")
+            echo "Secrets from CD_DEPLOY_SECRETS: $(printf '%s' "$CD_DEPLOY_SECRETS" | jq -r 'keys | join(" ")')"
+          fi
+          unset CD_CLOUDFLARE_API_TOKEN CD_CLOUDFLARE_ACCOUNT_ID CD_DEPLOY_SECRETS
           "$PM" run deploy:ci
 
       - name: Deploy with wrangler
