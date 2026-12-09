@@ -39,6 +39,8 @@ jobs:
     with:
       runs-on: ${{ github.event.repository.visibility != 'public' && vars.CD_RUNS_ON || '"ubuntu-latest"' }}
       working-directory: ${{ vars.CD_WORKING_DIRECTORY || '.' }}
+      # The deploy ships what CI built and checked; pull requests deploy nothing.
+      build-artifact-path: ${{ github.event_name != 'pull_request' && vars.CD_BUILD_OUTPUT || '' }}
 
   pick:
     if: github.event_name != 'pull_request' && github.event.repository.visibility != 'public' && vars.CD_RUNS_ON != '' && vars.CD_DEPLOY_ENABLED != 'false'
@@ -74,6 +76,7 @@ jobs:
       working-directory: ${{ vars.CD_WORKING_DIRECTORY || '.' }}
       environment: production
       production-branch: __BRANCH__
+      build-artifact-path: ${{ vars.CD_BUILD_OUTPUT }}
     # Named here so GitHub fills them from the production environment inside the
     # reusable workflow; without a secrets block it gets none, environment ones included.
     secrets:
@@ -89,6 +92,7 @@ jobs:
       runs-on: ${{ needs.pick.outputs.runs-on || (github.event.repository.visibility != 'public' && vars.CD_RUNS_ON || '"ubuntu-latest"') }}
       working-directory: ${{ vars.CD_WORKING_DIRECTORY || '.' }}
       environment: production
+      build-artifact-path: ${{ vars.CD_BUILD_OUTPUT }}
     # Named here so GitHub fills them from the production environment inside the
     # reusable workflow; without a secrets block it gets none, environment ones included.
     secrets:

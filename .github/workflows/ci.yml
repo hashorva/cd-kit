@@ -46,7 +46,11 @@ on:
         type: string
         default: ""
       build-artifact-path:
-        description: Path (relative to working-directory) uploaded as the "build" artifact for a later deploy job. Empty uploads nothing.
+        description: >-
+          Paths the deploy needs from the build, relative to working-directory and
+          separated by spaces or newlines (hidden folders included, e.g.
+          "dist .wrangler/deploy"). Packed into the "build" artifact so the deploy
+          ships what CI checked. Empty uploads nothing.
         type: string
         default: ""
     outputs:
@@ -185,11 +189,26 @@ jobs:
           fi
 
 
+      # tar keeps exact paths and hidden folders (upload-artifact drops dot-folders
+      # and strips the common parent), so the deploy unpacks the build where it was.
+      - name: Pack build output
+        if: inputs.build-artifact-path != ''
+        env:
+          PATHS: ${{ inputs.build-artifact-path }}
+        run: |
+          read -r -d '' -a paths <<<"$PATHS" || true
+          for p in "${paths[@]}"; do
+            case $p in /* | *..*) echo "::error::build-artifact-path: '$p' must be relative to working-directory, without '..'"; exit 1 ;; esac
+            [[ -e "$p" ]] || { echo "::error::build-artifact-path: '$p' does not exist after the build"; exit 1; }
+          done
+          tar -czf "$RUNNER_TEMP/build.tgz" -- "${paths[@]}"
+          echo "Packed ${paths[*]} ($(du -h "$RUNNER_TEMP/build.tgz" | cut -f1))"
+
       - name: Upload build artifact
         if: inputs.build-artifact-path != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: build
-          path: ${{ inputs.working-directory }}/${{ inputs.build-artifact-path }}
+          path: ${{ runner.temp }}/build.tgz
           if-no-files-found: error
           retention-days: 7

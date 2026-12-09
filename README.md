@@ -23,7 +23,7 @@ cd-kit is a standard, not a menu. Every repository that uses it is built, checke
 1. **Workflows come from cd-kit.** The repository holds only the caller files from `templates/`, pinned to `@v0`. Repositories differ only in inputs and repository variables, never in copied workflow logic. A need the kit does not cover is added to cd-kit, not to one repository. Improvements flow both ways: a better workflow found in one repository goes up into cd-kit as a pull request, is tested there and released, and the release opens an update pull request in every repository that uses cd-kit (see Updates).
 2. **Everything it needs moves with it.** A transfer keeps a repository's files, repository variables, environments with their secrets, and rulesets. Use nothing else:
    - Deploy secrets (`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`) on the `production` environment (and `preview`, if the repository has one), never as repository secrets.
-   - Settings in repository variables: `CD_RUNS_ON`, `CD_WORKING_DIRECTORY`, `CD_DEPLOY_ENABLED`, `CD_MIGRATE_COMMAND`, `CD_APP_CLIENT_ID`; the App key in the repository secret `CD_APP_PRIVATE_KEY`.
+   - Settings in repository variables: `CD_RUNS_ON`, `CD_WORKING_DIRECTORY`, `CD_BUILD_OUTPUT`, `CD_DEPLOY_ENABLED`, `CD_MIGRATE_COMMAND`, `CD_APP_CLIENT_ID`; the App key in the repository secret `CD_APP_PRIVATE_KEY`.
    - Branch rules as repository rulesets: the production branch requires the `gate` check.
    - No organization-level secrets or variables, no personal access tokens and no runners registered on the repository. None of them move with a transfer.
 3. **Runners by label only.** Private repositories run on the owner's self-hosted labels, served by an ephemeral pool that registers one runner per job. Any owner can connect the same pool, so no runner is tied to one repository. Public repositories run on GitHub-hosted runners. Deploys use the owner's included hosted minutes first and then the self-hosted labels: `cd.yml` asks `pick-runner.yml`, in parallel with CI.
@@ -54,7 +54,7 @@ flowchart TD
     direction TB
     detect("Detect package manager from lockfile<br/>npm · pnpm · yarn · bun") --> install("Install with frozen lockfile")
     install --> phases("lint → typecheck → test → build<br/>each runs only if its script exists")
-    phases -.-> artifact("build artifact<br/>(if build-artifact-path is set)")
+    phases -.-> artifact("build artifact: the CD_BUILD_OUTPUT paths, packed<br/>(not on pull requests)")
   end
 
   phases --> gate{"gate (always runs):<br/>did CI succeed?"}
@@ -72,8 +72,8 @@ flowchart TD
     dinstall("environment: production, one deploy queue<br/>(secrets come from the environment)") --> tip{"run on main and<br/>no longer its tip?"}
     tip -- yes --> aside(["stands aside, deploys nothing"])
     tip -- "no (or a tag)" --> setup("Detect package manager and install")
-    setup --> reuse{"build-artifact-path set?"}
-    reuse -- yes --> download("Download build artifact")
+    setup --> reuse{"CD_BUILD_OUTPUT set?"}
+    reuse -- yes --> download("Unpack CI's build<br/>(no second build)")
     reuse -- no --> rebuild("Build")
     download --> hook{"deploy:ci script<br/>in package.json?"}
     rebuild --> hook
@@ -341,6 +341,7 @@ This writes `.github/workflows/cd.yml`, which runs CI on every pull request and 
 
 - `CD_RUNS_ON`: runner labels as JSON, such as `["self-hosted","linux"]`. Unset means GitHub-hosted runners. Public repositories always use GitHub-hosted runners, whatever the variable says, on every event that carries the repository (scheduled runs do not, so never set it on a public repository).
 - `CD_WORKING_DIRECTORY`: the directory holding `package.json`. Unset means the repository root.
+- `CD_BUILD_OUTPUT`: every path the deploy reads from the build, relative to `CD_WORKING_DIRECTORY`, separated by spaces. Set, the deploy ships exactly what CI built and checked, and does not build again. Unset, the deploy builds again. List hidden folders too: Astro with `@astrojs/cloudflare` needs `dist .wrangler/deploy`, because `.wrangler/deploy/config.json` points wrangler at the built `dist/server/wrangler.json`; without it wrangler would bundle the source entry instead. A Worker that wrangler bundles from source at deploy time has nothing to list. Leave it unset if the build reads variables of the `production` Environment (CI cannot see them), or puts native binaries in the output (CI and the deploy may run on different machines).
 
 Then:
 
@@ -392,7 +393,7 @@ Detects the package manager from the lockfile (npm, pnpm, yarn, bun), installs w
 | `working-directory` | `.` | |
 | `node-version` / `node-version-file` | `24` / | the file wins when set |
 | `lint-command`, `typecheck-command`, `test-command`, `build-command` | | override a phase; `-` skips it |
-| `build-artifact-path` | | upload this path as the `build` artifact |
+| `build-artifact-path` | | paths the deploy needs from the build (spaces or newlines, hidden folders included), packed with `tar` into the `build` artifact; a missing path fails CI |
 
 ### `deploy-cloudflare.yml`
 
@@ -406,7 +407,7 @@ Installs, builds (or downloads the `build` artifact from `ci.yml`) and runs wran
 | `wrangler-command` | `deploy` | e.g. `versions upload` for a preview |
 | `wrangler-version` | | defaults to the project's wrangler |
 | `build-command` | | as in `ci.yml` |
-| `build-artifact-path` | | reuse the CI build instead of rebuilding |
+| `build-artifact-path` | | the same paths: unpack CI's `build` artifact into the working directory and skip the build |
 | `production-branch` | | branch whose tip deploys; empty never stands aside (use it for tags) |
 
 Secrets: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `CD_DEPLOY_SECRETS`. Keep them on the GitHub Environment and have the caller name them (`CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}`, as `cd.yml` does): inside the job GitHub then fills them from the environment. A caller with no `secrets:` block passes none, environment secrets included. Outputs: `deployment-url` (wrangler only), `deployed`.

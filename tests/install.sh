@@ -87,6 +87,19 @@ for name in ("deploy", "release"):
     assert job["with"]["runs-on"].startswith("${{ needs.pick.outputs.runs-on || ("), name
 assert "needs" not in jobs["pick"]
 PY
+check "the deploy ships CI's build: CD_BUILD_OUTPUT feeds ci (not pull requests), deploy and release" python3 -I - "$wf" <<'PY'
+import sys, yaml
+jobs = yaml.safe_load(open(sys.argv[1]))["jobs"]
+assert jobs["ci"]["with"]["build-artifact-path"] == "${{ github.event_name != 'pull_request' && vars.CD_BUILD_OUTPUT || '' }}"
+for name in ("deploy", "release"):
+    assert jobs[name]["with"]["build-artifact-path"] == "${{ vars.CD_BUILD_OUTPUT }}", name
+PY
+check "the self-test deploys CI's build, like the template" python3 -I - "$root/.github/workflows/self-test.yml" <<'PY'
+import sys, yaml
+jobs = yaml.safe_load(open(sys.argv[1]))["jobs"]
+paths = jobs["e2e-ci"]["with"]["build-artifact-path"]
+assert paths and jobs["e2e-deploy"]["with"]["build-artifact-path"] == paths
+PY
 check "no catch-up file by default" test ! -e "$repo/.github/workflows/cd-catch-up.yml"
 check "no keep-prs-current file by default" test ! -e "$repo/.github/workflows/cd-keep-prs-current.yml"
 check "writes cd-kit-update.yml by default" test -f "$repo/.github/workflows/cd-kit-update.yml"
