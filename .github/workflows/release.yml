@@ -79,18 +79,19 @@ jobs:
           TAG: ${{ steps.version.outputs.tag }}
         run: gh release create "$TAG" --verify-tag --generate-notes
 
-  # Tell every repository that runs cd-kit-update.yml about the release, so each
-  # opens its update pull request now instead of at its daily run. Uses a GitHub
-  # App (repository variable DOWNSTREAM_APP_CLIENT_ID, secret
-  # DOWNSTREAM_APP_PRIVATE_KEY) with Contents write, and reaches every account it
-  # is installed on. Owner and repository names are masked: this log is public.
+  # Start cd-kit-update.yml in every repository that has it, so each opens its
+  # update pull request now instead of at its daily run. Uses a GitHub App
+  # (repository variable DOWNSTREAM_APP_CLIENT_ID, secret
+  # DOWNSTREAM_APP_PRIVATE_KEY) with only Actions: Read and write: it can start
+  # workflows, not change code. It reaches every account it is installed on.
+  # Owner and repository names are masked: this log is public.
   notify-downstream:
     needs: release
     if: vars.DOWNSTREAM_APP_CLIENT_ID != ''
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Send cd-kit-release to downstream repositories
+      - name: Start cd-kit update in downstream repositories
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           CLIENT_ID: ${{ vars.DOWNSTREAM_APP_CLIENT_ID }}
@@ -124,9 +125,9 @@ jobs:
                 for (const r of list.repositories) {
                   core.setSecret(r.full_name);
                   if (r.archived) continue;
-                  const file = await api(token, 'token', 'GET', `/repos/${r.full_name}/contents/.github/workflows/cd-kit-update.yml`);
-                  if (!file) continue;
-                  await api(token, 'token', 'POST', `/repos/${r.full_name}/dispatches`, { event_type: 'cd-kit-release', client_payload: { version: process.env.TAG } });
+                  const wf = await api(token, 'token', 'GET', `/repos/${r.full_name}/actions/workflows/cd-kit-update.yml`);
+                  if (!wf || wf.state !== 'active') continue;
+                  await api(token, 'token', 'POST', `/repos/${r.full_name}/actions/workflows/cd-kit-update.yml/dispatches`, { ref: r.default_branch });
                   notified++;
                 }
                 if (list.repositories.length < 100) break;

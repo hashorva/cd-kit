@@ -1,8 +1,9 @@
 # Installed by cd-kit (https://github.com/hashorva/cd-kit) at __CD_KIT_REF__.
 # Identical in every repository: do not edit. Keeps the cd-kit files in
-# .github/workflows current: when cd-kit publishes a release it sends this
-# repository a `cd-kit-release` event, and this workflow opens (or updates) one
-# pull request with the new files. A daily run catches anything missed.
+# .github/workflows current: when cd-kit publishes a release it starts this
+# workflow (through cd-kit's notify App, if installed on this account), which
+# opens (or updates) one pull request with the new files. A daily run catches
+# anything missed.
 #
 # Needs a GitHub App with Contents, Pull requests and Workflows write, through
 # the repository variable CD_APP_CLIENT_ID and the repository secret
@@ -11,8 +12,6 @@
 name: cd-kit update
 
 on:
-  repository_dispatch:
-    types: [cd-kit-release]
   schedule:
     - cron: "23 4 * * *"
   workflow_dispatch:
