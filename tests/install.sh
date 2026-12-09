@@ -84,6 +84,15 @@ for name in ("deploy", "release"):
 assert "needs" not in jobs["pick"]
 PY
 check "no catch-up file by default" test ! -e "$repo/.github/workflows/cd-catch-up.yml"
+check "writes cd-kit-update.yml by default" test -f "$repo/.github/workflows/cd-kit-update.yml"
+upd="$repo/.github/workflows/cd-kit-update.yml"
+check "update listens for the cd-kit-release event" grep -qF 'types: [cd-kit-release]' "$upd"
+check "update calls the reusable update workflow at the ref" grep -qF 'hashorva/cd-kit/.github/workflows/update.yml@v0' "$upd"
+check "update passes only the App key as a secret" python3 -I - "$upd" <<'PY'
+import sys, yaml
+job = yaml.safe_load(open(sys.argv[1]))["jobs"]["update"]
+assert set(job["secrets"]) == {"APP_PRIVATE_KEY"}, job["secrets"]
+PY
 
 expect_err "refuses to overwrite without --force" bash "$installer" --ref v0 --target "$repo"
 expect_ok "overwrites with --force" bash "$installer" --ref v0.1.0 --target "$repo" --force
@@ -307,6 +316,25 @@ expect_ok "--runs-on overrides --runner auto" \
   bash "$installer" --ref v0 --runner auto --runs-on '"ubuntu-24.04"' --target "$repo"
 out=$(bash "$installer" --ref v0 --runner auto --runs-on '"ubuntu-24.04"' --target "$(new_repo)" --dry-run)
 check "--runs-on wins over auto" grep -qF 'CD_RUNS_ON="ubuntu-24.04"' <<<"$out"
+
+# --update: keeps the installed settings, adds missing files, sets no variables.
+repo=$(new_repo)
+bash "$installer" --ref v0.1.0 --target "$repo" --branch release --notify >/dev/null 2>&1
+rm "$repo/.github/workflows/cd-kit-update.yml"
+printf '# stale\n' >> "$repo/.github/workflows/cd.yml"
+out=$(bash "$installer" --update --target "$repo" --working-directory app 2>&1)
+check "--update keeps the pinned ref" grep -qF 'cd-kit/.github/workflows/ci.yml@v0.1.0' "$repo/.github/workflows/cd.yml"
+check "--update keeps the production branch" grep -qF 'branches: [release]' "$repo/.github/workflows/cd.yml"
+check "--update keeps the optional files" grep -qF 'notify-failure.yml@v0.1.0' "$repo/.github/workflows/cd-notify.yml"
+check "--update overwrites changed files" not grep -qF '# stale' "$repo/.github/workflows/cd.yml"
+check "--update adds files that are new in cd-kit" test -f "$repo/.github/workflows/cd-kit-update.yml"
+check "--update sets no variables" not grep -q 'repository variable' <<<"$out"
+check "--update adds no catch-up file that was not there" test ! -e "$repo/.github/workflows/cd-catch-up.yml"
+expect_err "--update needs an installed cd.yml" bash "$installer" --update --target "$(new_repo)"
+repo=$(new_repo)
+mkdir -p "$repo/.github/workflows"
+printf '# Installed by cd-kit (https://github.com/hashorva/cd-kit) at v0.\njobs:\n  ci:\n    with:\n      runs-on: \x27["self-hosted","x"]\x27\n' > "$repo/.github/workflows/cd.yml"
+expect_err "--update refuses a cd.yml with runner labels written in" bash "$installer" --update --target "$repo"
 
 [ "$fails" -eq 0 ] || { echo "$fails test(s) failed"; exit 1; }
 echo "all tests passed"

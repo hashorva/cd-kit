@@ -1,0 +1,120 @@
+# Reusable: bring the cd-kit files of the calling repository up to date and
+# open one pull request with the change. Called by templates/cd-kit-update.yml.
+#
+# Renders with install.sh --update from the cd-kit release `ref`: it reads the
+# pinned ref, the production branch and the optional files from the installed
+# files, overwrites only the files install.sh manages, and sets no variables.
+# Files copied by hand (dependabot-auto-merge.yml, cd-catch-up-event.yml) are
+# left alone. Pushes and the pull request use the GitHub App token: unlike
+# GITHUB_TOKEN it may change workflow files, and its pull request runs CI.
+name: update
+
+on:
+  workflow_call:
+    inputs:
+      runs-on:
+        description: JSON runs-on value for the job.
+        type: string
+        default: '"ubuntu-latest"'
+      app-client-id:
+        description: Client ID of a GitHub App with Contents, Pull requests and Workflows write on this repository. Empty means report only.
+        type: string
+        default: ""
+      ref:
+        description: cd-kit release whose install.sh renders the files.
+        type: string
+        default: v0
+    secrets:
+      APP_PRIVATE_KEY:
+        description: Private key of the app-client-id App.
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  update:
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 10
+    steps:
+      - name: No GitHub App
+        if: inputs.app-client-id == ''
+        run: |
+          echo "::notice::cd-kit update skipped: set the repository variable CD_APP_CLIENT_ID and the secret CD_APP_PRIVATE_KEY (a GitHub App with Contents, Pull requests and Workflows write) to get update pull requests."
+
+      - name: Sign in as the GitHub App
+        id: app
+        if: inputs.app-client-id != ''
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ inputs.app-client-id }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-workflows: write
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.app.outputs.token != ''
+        with:
+          token: ${{ steps.app.outputs.token }}
+
+      - name: Render the cd-kit files
+        if: steps.app.outputs.token != ''
+        env:
+          REF: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://raw.githubusercontent.com/hashorva/cd-kit/$REF/install.sh" -o "$RUNNER_TEMP/install.sh"
+          bash "$RUNNER_TEMP/install.sh" --update --target .
+
+      - name: Commit the change
+        id: commit
+        if: steps.app.outputs.token != ''
+        env:
+          REF: ${{ inputs.ref }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          set -euo pipefail
+          if [ -z "$(git status --porcelain -- .github/workflows)" ]; then
+            echo "::notice::cd-kit files are up to date"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          bot_id=$(curl -fsS -H "Accept: application/vnd.github+json" "https://api.github.com/users/${APP_SLUG}%5Bbot%5D" | jq -r .id)
+          git config user.name "${APP_SLUG}[bot]"
+          git config user.email "${bot_id}+${APP_SLUG}[bot]@users.noreply.github.com"
+          git switch -c cd-kit/update
+          git add .github/workflows
+          git commit -q -m "ci: update cd-kit files ($REF)"
+          git push -q -f origin cd-kit/update
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Open or update the pull request
+        if: steps.commit.outputs.changed == 'true'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          REF: ${{ inputs.ref }}
+        with:
+          github-token: ${{ steps.app.outputs.token }}
+          script: |
+            const { owner, repo } = context.repo;
+            const head = 'cd-kit/update';
+            const open = await github.rest.pulls.list({ owner, repo, state: 'open', head: `${owner}:${head}` });
+            if (open.data.length > 0) {
+              core.notice(`updated pull request #${open.data[0].number}`);
+              return;
+            }
+            const base = context.payload.repository?.default_branch
+              || (await github.rest.repos.get({ owner, repo })).data.default_branch;
+            const pr = await github.rest.pulls.create({
+              owner, repo, head, base,
+              title: 'ci: update cd-kit files',
+              body: [
+                `The cd-kit files in \`.github/workflows\` re-rendered from cd-kit \`${process.env.REF}\`.`,
+                '',
+                'Opened by the `cd-kit update` workflow. Review the diff and the checks, then merge.',
+                'What changed in cd-kit: https://github.com/hashorva/cd-kit/blob/main/CHANGELOG.md',
+              ].join('\n'),
+            });
+            core.notice(`opened pull request #${pr.data.number}`);

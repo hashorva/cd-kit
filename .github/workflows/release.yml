@@ -28,6 +28,8 @@ jobs:
   release:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -76,3 +78,58 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.version.outputs.tag }}
         run: gh release create "$TAG" --verify-tag --generate-notes
+
+  # Tell every repository that runs cd-kit-update.yml about the release, so each
+  # opens its update pull request now instead of at its daily run. Uses a GitHub
+  # App (repository variable DOWNSTREAM_APP_CLIENT_ID, secret
+  # DOWNSTREAM_APP_PRIVATE_KEY) with Contents write, and reaches every account it
+  # is installed on. Owner and repository names are masked: this log is public.
+  notify-downstream:
+    needs: release
+    if: vars.DOWNSTREAM_APP_CLIENT_ID != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Send cd-kit-release to downstream repositories
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          CLIENT_ID: ${{ vars.DOWNSTREAM_APP_CLIENT_ID }}
+          PRIVATE_KEY: ${{ secrets.DOWNSTREAM_APP_PRIVATE_KEY }}
+          TAG: ${{ needs.release.outputs.tag }}
+        with:
+          script: |
+            const crypto = require('node:crypto');
+            if (!process.env.PRIVATE_KEY) return core.setFailed('DOWNSTREAM_APP_PRIVATE_KEY is not set');
+            const b64 = (v) => Buffer.from(v).toString('base64url');
+            const now = Math.floor(Date.now() / 1000);
+            const unsigned = `${b64(JSON.stringify({ alg: 'RS256', typ: 'JWT' }))}.${b64(JSON.stringify({ iat: now - 60, exp: now + 540, iss: process.env.CLIENT_ID }))}`;
+            const jwt = `${unsigned}.${crypto.createSign('RSA-SHA256').update(unsigned).sign(process.env.PRIVATE_KEY, 'base64url')}`;
+            const api = async (token, scheme, method, path, body) => {
+              const res = await fetch(`https://api.github.com${path}`, {
+                method,
+                headers: { Authorization: `${scheme} ${token}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' },
+                body: body ? JSON.stringify(body) : undefined,
+              });
+              if (res.status === 404) return null;
+              if (!res.ok) throw new Error(`${method} ${res.status}`);
+              return res.status === 204 ? {} : res.json();
+            };
+            let accounts = 0, notified = 0;
+            for (const inst of await api(jwt, 'Bearer', 'GET', '/app/installations?per_page=100')) {
+              core.setSecret(inst.account.login);
+              accounts++;
+              const { token } = await api(jwt, 'Bearer', 'POST', `/app/installations/${inst.id}/access_tokens`);
+              for (let page = 1; ; page++) {
+                const list = await api(token, 'token', 'GET', `/installation/repositories?per_page=100&page=${page}`);
+                for (const r of list.repositories) {
+                  core.setSecret(r.full_name);
+                  if (r.archived) continue;
+                  const file = await api(token, 'token', 'GET', `/repos/${r.full_name}/contents/.github/workflows/cd-kit-update.yml`);
+                  if (!file) continue;
+                  await api(token, 'token', 'POST', `/repos/${r.full_name}/dispatches`, { event_type: 'cd-kit-release', client_payload: { version: process.env.TAG } });
+                  notified++;
+                }
+                if (list.repositories.length < 100) break;
+              }
+            }
+            core.notice(`${process.env.TAG}: notified ${notified} repositories on ${accounts} accounts`);
