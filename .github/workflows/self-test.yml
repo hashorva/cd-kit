@@ -23,7 +23,7 @@ jobs:
           persist-credentials: false
 
       - name: shellcheck
-        run: shellcheck install.sh tests/*.sh
+        run: shellcheck install.sh tests/*.sh scripts/*.sh
 
       - name: Install actionlint
         # Release binary, verified against the sha256 in the release's
@@ -57,6 +57,9 @@ jobs:
 
       - name: catch-up tests
         run: bash tests/catch-up.sh
+
+      - name: release-notes tests
+        run: bash tests/release-notes.sh
 
       - name: Lint generated caller workflow
         run: |

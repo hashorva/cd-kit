@@ -52,6 +52,13 @@ jobs:
           [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Version must look like v1.2.3, got '$tag'"; exit 1; }
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
+      # Every release has its CHANGELOG section, and nothing is left under
+      # Unreleased: the release notes come from that section.
+      - name: Check the changelog
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: bash scripts/release-notes.sh "$TAG" > "$RUNNER_TEMP/release-notes.md"
+
       - name: Create tag
         if: github.event_name == 'workflow_dispatch'
         env:
@@ -77,7 +84,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.version.outputs.tag }}
-        run: gh release create "$TAG" --verify-tag --generate-notes
+        run: gh release create "$TAG" --verify-tag --notes-file "$RUNNER_TEMP/release-notes.md"
 
   # Start cd-kit-update.yml in every repository that has it, so each opens its
   # update pull request now instead of at its daily run. Uses a GitHub App

@@ -2,18 +2,38 @@
 
 ## Unreleased
 
+## v0.5.3 (2026-12-09)
+
 - Fixed: a `deploy:ci` script could not reach its own private repository: the checkout keeps no credentials. During that step only, it now gets `GH_TOKEN` (read-only) and git uses it for the repository, so `git fetch origin main` works; install and build still never see a token.
 - Added: end-to-end self-test. `self-test.yml` runs `ci.yml` and `deploy-cloudflare.yml` on GitHub, called as `templates/cd.yml` calls them, against `tests/fixtures/app` on the `cd-kit-self-test` environment, and fails unless every input (variables, named secrets, `CD_DEPLOY_SECRETS`, `GH_TOKEN`, git access) arrives.
+
+## v0.5.2 (2026-12-09)
+
 - Fixed: `cd.yml` passed no secrets to `deploy-cloudflare.yml` and `post-deploy.yml`, and a reusable workflow called without a `secrets:` block gets none, not even its environment's. The `deploy`, `release` and `migrate` jobs now name `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` (and `CD_DEPLOY_SECRETS` for deploys); GitHub fills them from the `production` environment. Re-install (`cd-kit update` does it) to get the fix.
+
+## v0.5.1 (2026-12-09)
+
 - Fixed: the `deploy:ci` script got no environment secrets (inside a reusable workflow GitHub resolves an environment secret only when the workflow names it). It now gets `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, and the keys of the environment secret `CD_DEPLOY_SECRETS`, a JSON object for the script's other secrets; each value is masked.
+
+## v0.5.0 (2026-12-09)
+
 - Added: repository and organization variables (never secrets) are environment variables for lint, typecheck, test and build in `ci.yml` and for the build in `deploy-cloudflare.yml`, so values a build bakes in (e.g. `PUBLIC_*`) need no extra wiring. Names GitHub reserves are skipped.
 - Added: `deploy-cloudflare.yml` runs the repository's `deploy:ci` script instead of wrangler when `package.json` has one, with the environment's secrets and the repository variables as environment variables (plus `DEPLOY_REF`, `DEPLOY_SHA`). A repository with its own deploy steps keeps them in its scripts and uses the standard workflow.
 - Added: `keep-prs-current.yml` signs in with a GitHub App (`app-client-id`, secret `APP_PRIVATE_KEY`) and takes `runs-on`; the `token` PAT becomes optional. `install.sh --keep-prs-current` writes the standard caller `cd-keep-prs-current.yml`, which `--update` keeps current.
+
+## v0.4.1 (2026-12-09)
+
 - Changed: the release notifies downstream repositories by starting their `cd-kit-update.yml` (`workflow_dispatch`) instead of sending a `cd-kit-release` event, so the notify App needs only Actions: Read and write, not Contents write. `cd-kit-update.yml` no longer listens for `repository_dispatch`.
+
+## v0.4.0 (2026-12-09)
+
 - Added: automatic updates downstream. `install.sh` also writes `cd-kit-update.yml`, which re-renders the cd-kit files (`install.sh --update`: same ref, branch and optional files, no variables) and opens one pull request, using the repository's GitHub App (`CD_APP_CLIENT_ID`, `CD_APP_PRIVATE_KEY`; Contents, Pull requests and Workflows write). It runs on a `cd-kit-release` event, which the `release` workflow sends to every repository its notification App can reach (`DOWNSTREAM_APP_CLIENT_ID`, `DOWNSTREAM_APP_PRIVATE_KEY`; names masked in the public log), and daily as a fallback. Install once with `--force` to get the file.
 - Added: `cd.yml` deploys on the owner's included GitHub-hosted minutes first, then on `CD_RUNS_ON`: a `pick` job (`pick-runner.yml`) runs in parallel with CI in private repositories with `CD_RUNS_ON`, and `deploy` and `release` run where it says. Credentials: variable `CD_APP_CLIENT_ID` and secret `CD_APP_PRIVATE_KEY` (an organization's GitHub App), or secret `BILLING_READ_TOKEN` (personal account); without either the deploy stays on `CD_RUNS_ON`. `install.sh --app-client-id ... --app-key-file ...` sets both, never printing the key. Re-run with `--force` to update an installed `cd.yml`.
-- Added: `pick-runner.yml` signs in with an organization's GitHub App (`app-client-id` input, `APP_PRIVATE_KEY` secret, organization Administration read) instead of a personal access token; `BILLING_READ_TOKEN` still works for personal accounts. The README example runs the picker in parallel with the checks and feeds only the deploy.
 - Changed: caller templates are the same in every repository. Runner labels come from the repository variable `CD_RUNS_ON` and the working directory from `CD_WORKING_DIRECTORY`; public repositories always run on GitHub-hosted runners. `install.sh` sets those variables with `gh` instead of writing them into the files (`--runs-on`, `--runner`, `--working-directory` keep working), and prints the `gh variable set` command when it cannot. Files installed before keep working; re-run with `--force` to switch.
+
+## v0.3.0 (2026-12-09)
+
+- Added: `pick-runner.yml` signs in with an organization's GitHub App (`app-client-id` input, `APP_PRIVATE_KEY` secret, organization Administration read) instead of a personal access token; `BILLING_READ_TOKEN` still works for personal accounts. The README example runs the picker in parallel with the checks and feeds only the deploy.
 - Fixed: Dependabot auto-merge retries succeed when the pull request is `UNSTABLE` only because an earlier auto-merge run failed on the same commit: after `enablePullRequestAutoMerge` returns unstable status, the workflow merges directly with a merge commit when every required check is green (#30).
 - Changed: Dependabot auto-merge direct-merge fallback passes the head commit `sha` read alongside required-check verification to `pulls.merge`, and fails without retry when GitHub responds HTTP 409 (`Head branch was modified`) (#30).
 
