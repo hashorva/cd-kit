@@ -8,7 +8,7 @@ This repository is public. Public repositories stay on GitHub-hosted runners. Pr
 
 ## The standard
 
-cd-kit is the standard for every purrfect-labs product repository. Every product is built, checked and deployed the same way, and any repository can move to another GitHub owner (a user or another organization) by a plain transfer, with no change to its files or settings. A repository follows the standard when all of this holds:
+cd-kit is the standard for Zamir's product repositories. Today that is every repository under `hashorva/*`. A `purrfect-labs` GitHub organization is planned and does not exist yet; when it is created, the product repositories move there and the standard moves with them. Every product is built, checked and deployed the same way, and any repository can move to another GitHub owner (a user or an organization) by a plain transfer, with no change to its files or settings. A repository follows the standard when all of this holds:
 
 1. **Workflows come from cd-kit.** The repository holds only the caller files from `templates/`, pinned to `@v0`. A product differs only in inputs and repository variables, never in copied workflow logic. A need the kit does not cover is added to cd-kit, not to one product.
 2. **Everything it needs moves with it.** A transfer keeps a repository's files, repository variables, environments with their secrets, and rulesets. Nothing else is used:
@@ -16,7 +16,7 @@ cd-kit is the standard for every purrfect-labs product repository. Every product
    - Settings live in repository variables: `CD_DEPLOY_ENABLED`, `CD_MIGRATE_COMMAND`, runner labels.
    - Branch rules are repository rulesets: `main` requires the `gate` check.
    - No organization-level secrets or variables, no personal access tokens, no runners registered on the repository.
-3. **Runners by label only.** Private repositories run on `["self-hosted", "mini-vm"]`, an ephemeral pool that serves every owner connected to it. Public repositories run on GitHub-hosted runners.
+3. **Runners by label only.** Today, private repositories run on `["self-hosted", "mini-vm"]` (the Mac mini). After the planned move to the `purrfect-labs` organization, CI and deploys for private repositories run on GitHub-hosted runners. Public repositories always run on GitHub-hosted runners.
 4. **Cloudflare by token.** Deploys go through `deploy-cloudflare.yml` with a Cloudflare account API token named `<repository>-<environment>`, not through a Cloudflare Git connection, so Cloudflare does not depend on where the repository lives.
 
 Known gaps, to be replaced: `keep-prs-current.yml` (`token`) and `pick-runner.yml` (`BILLING_READ_TOKEN`) still need personal access tokens, and `install.sh --runner auto` looks for runners registered on the repository.
