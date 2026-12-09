@@ -6,9 +6,9 @@ It packages versioned GitHub Actions reusable workflows and an installer that ad
 
 This repository is public. Public repositories stay on GitHub-hosted runners. Private repositories may pass their own self-hosted runner labels through a `runs-on` input.
 
-## The method
+## If it hurts, do it more often
 
-cd-kit is a way to get every change to production as fast and as safely as possible. It comes from daily practice and from Valentina Servile's book *Continuous Deployment* (O'Reilly, 2024).
+Deploying hurts when it is rare and big. Done for every small change, it becomes routine. cd-kit is a way to get every change to production as fast and as safely as possible. It comes from daily practice and from Valentina Servile's book *Continuous Deployment* (O'Reilly, 2024), which builds on Jez Humble and David Farley's *Continuous Delivery* (2010) and Martin Fowler's "Frequency Reduces Difficulty", where the idea comes from.
 
 - **One small change per pull request, ideally one commit.** A small change is quick to review, quick to test and cheap to roll back.
 - **Every merge to the production branch deploys to production**, with no manual step, so that branch is always deployable.
