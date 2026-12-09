@@ -69,6 +69,20 @@ doc = yaml.safe_load(open(sys.argv[1]))
 perms = doc["jobs"]["metadata"]["permissions"]
 assert perms.get("pull-requests") == "read", perms
 PY
+check "reusable auto-merge job contents and pull-requests write" python3 -I - "$wf" <<'PY'
+import sys, yaml
+doc = yaml.safe_load(open(sys.argv[1]))
+perms = doc["jobs"]["auto-merge"]["permissions"]
+assert perms.get("contents") == "write", perms
+assert perms.get("pull-requests") == "write", perms
+PY
+check "template auto-merge job contents and pull-requests write" python3 -I - "$tpl" <<'PY'
+import sys, yaml
+doc = yaml.safe_load(open(sys.argv[1]))
+perms = doc["jobs"]["auto-merge"]["permissions"]
+assert perms.get("contents") == "write", perms
+assert perms.get("pull-requests") == "write", perms
+PY
 check "template does not use pull_request_target" not grep -q pull_request_target "$wf" "$tpl"
 check "template job if Dependabot" grep -q "dependabot\[bot\]" "$tpl"
 check "docs mention cd-catch-up" grep -q 'cd-catch-up' "$wf"

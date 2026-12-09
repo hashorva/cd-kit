@@ -39,7 +39,7 @@ jobs:
     needs: metadata
     if: github.event.pull_request.user.login == 'dependabot[bot]'
     permissions:
-      contents: read
+      contents: write
       pull-requests: write
     uses: hashorva/cd-kit/.github/workflows/dependabot-auto-merge.yml@__CD_KIT_REF__
     with:
