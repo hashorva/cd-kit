@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added: repository and organization variables (never secrets) are environment variables for lint, typecheck, test and build in `ci.yml` and for the build in `deploy-cloudflare.yml`, so values a build bakes in (e.g. `PUBLIC_*`) need no extra wiring. Names GitHub reserves are skipped.
 - Added: `deploy-cloudflare.yml` runs the repository's `deploy:ci` script instead of wrangler when `package.json` has one, with the environment's secrets and the repository variables as environment variables (plus `DEPLOY_REF`, `DEPLOY_SHA`). A repository with its own deploy steps keeps them in its scripts and uses the standard workflow.
 - Added: `keep-prs-current.yml` signs in with a GitHub App (`app-client-id`, secret `APP_PRIVATE_KEY`) and takes `runs-on`; the `token` PAT becomes optional. `install.sh --keep-prs-current` writes the standard caller `cd-keep-prs-current.yml`, which `--update` keeps current.
 - Changed: the release notifies downstream repositories by starting their `cd-kit-update.yml` (`workflow_dispatch`) instead of sending a `cd-kit-release` event, so the notify App needs only Actions: Read and write, not Contents write. `cd-kit-update.yml` no longer listens for `repository_dispatch`.

@@ -411,7 +411,7 @@ Installs, builds (or downloads the `build` artifact from `ci.yml`) and runs wran
 
 Secrets: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, read from the job's GitHub Environment (optional to pass). Outputs: `deployment-url` (wrangler only), `deployed`.
 
-**Extension point, `deploy:ci`.** A repository whose deploy needs more than one wrangler command (a content sync, a gradual rollout, a smoke test with rollback) puts those steps in a `deploy:ci` script in `package.json`. The workflow runs it instead of wrangler, after install and build, with every secret of the job's environment and every repository variable as environment variables (a secret wins a name clash; `GITHUB_TOKEN` is not passed), plus `DEPLOY_REF` and `DEPLOY_SHA`. A non-zero exit fails the deploy, and `cd-notify.yml` opens the issue; write the details to `$GITHUB_STEP_SUMMARY`. The deploy logic stays in the repository's scripts, the workflow stays the standard one.
+**Extension point, `deploy:ci`.** A repository whose deploy needs more than one wrangler command (a content sync, a gradual rollout, a smoke test with rollback) puts those steps in a `deploy:ci` script in `package.json`. The workflow runs it instead of wrangler, after install and build, with every secret of the job's environment and every repository variable as environment variables (a secret wins a name clash; `GITHUB_TOKEN` is not passed), plus `DEPLOY_REF` and `DEPLOY_SHA`. Repository variables reach the build step too, as in `ci.yml`. A non-zero exit fails the deploy, and `cd-notify.yml` opens the issue; write the details to `$GITHUB_STEP_SUMMARY`. The deploy logic stays in the repository's scripts, the workflow stays the standard one.
 
 ### `post-deploy.yml`
 
