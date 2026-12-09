@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added: `pick-runner.yml` signs in with an organization's GitHub App (`app-client-id` input, `APP_PRIVATE_KEY` secret, organization Administration read) instead of a personal access token; `BILLING_READ_TOKEN` still works for personal accounts. The README example runs the picker in parallel with the checks and feeds only the deploy.
 - Fixed: Dependabot auto-merge retries succeed when the pull request is `UNSTABLE` only because an earlier auto-merge run failed on the same commit: after `enablePullRequestAutoMerge` returns unstable status, the workflow merges directly with a merge commit when every required check is green (#30).
 - Changed: Dependabot auto-merge direct-merge fallback passes the head commit `sha` read alongside required-check verification to `pulls.merge`, and fails without retry when GitHub responds HTTP 409 (`Head branch was modified`) (#30).
 

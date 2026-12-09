@@ -3,8 +3,10 @@
 #
 #   pick:
 #     uses: hashorva/cd-kit/.github/workflows/pick-runner.yml@v0
+#     with:
+#       app-client-id: ${{ vars.AUTOMATION_APP_CLIENT_ID }}
 #     secrets:
-#       BILLING_READ_TOKEN: ${{ secrets.BILLING_READ_TOKEN }}
+#       APP_PRIVATE_KEY: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY }}
 #   ci:
 #     needs: pick
 #     uses: hashorva/cd-kit/.github/workflows/ci.yml@v0
@@ -16,6 +18,17 @@
 # otherwise `self-hosted-labels`. It falls back to self-hosted when the secret
 # is missing, an API call fails, or usage cannot be read clearly. It never
 # outputs self-hosted labels for a public repository.
+#
+# Credentials, either one:
+#   - an organization's GitHub App (app-client-id + APP_PRIVATE_KEY), installed
+#     on the organization with organization Administration: Read-only. It never
+#     expires and is tied to no person. Organizations only: an App cannot read
+#     a personal account's billing.
+#   - BILLING_READ_TOKEN, a fine-grained personal access token with Plan (read),
+#     for a personal account.
+#
+# Run the picker in parallel with the checks (no `needs:` on it), and let only
+# the deploy job need it: the answer is ready before the checks finish.
 #
 # The picker job itself runs on `self-hosted-labels`, never on a GitHub-hosted
 # runner: hosted jobs round up to a minute, and with a $0 budget a hosted
@@ -37,6 +50,10 @@ on:
         description: Use hosted runners while more than this many included minutes remain.
         type: number
         default: 200
+      app-client-id:
+        description: Client ID of a GitHub App installed on the organization (Administration read). Empty means use BILLING_READ_TOKEN.
+        type: string
+        default: ""
       included-minutes:
         description: >-
           Included Actions minutes per month. 0 (default) infers it from the
@@ -44,8 +61,11 @@ on:
         type: number
         default: 0
     secrets:
+      APP_PRIVATE_KEY:
+        description: Private key of the app-client-id App.
+        required: false
       BILLING_READ_TOKEN:
-        description: Fine-grained personal access token with Plan (read). Missing means self-hosted.
+        description: Fine-grained personal access token with Plan (read), for a personal account. Missing (and no App) means self-hosted.
         required: false
     outputs:
       runs-on:
@@ -66,6 +86,18 @@ jobs:
       runs-on: ${{ steps.final.outputs.runs-on }}
       reason: ${{ steps.final.outputs.reason }}
     steps:
+      # A failure here (no key, App not installed) only leaves the token empty;
+      # the next step then answers self-hosted with the reason.
+      - name: Sign in as the GitHub App
+        id: app
+        if: inputs.app-client-id != ''
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ inputs.app-client-id }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          permission-organization-administration: read
+
       - name: Read remaining included minutes
         id: pick
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
@@ -75,6 +107,7 @@ jobs:
           THRESHOLD: ${{ inputs.threshold }}
           INCLUDED: ${{ inputs.included-minutes }}
           BILLING_TOKEN: ${{ secrets.BILLING_READ_TOKEN }}
+          APP_TOKEN: ${{ steps.app.outputs.token }}
         with:
           script: |
             const self = process.env.SELF_HOSTED;
@@ -100,8 +133,9 @@ jobs:
             if (isPublic) return pick(hosted, 'public or unknown visibility: never self-hosted');
 
             try {
-              const token = process.env.BILLING_TOKEN;
-              if (!token) return pick(self, 'BILLING_READ_TOKEN is not set');
+              const appToken = process.env.APP_TOKEN;
+              const token = appToken || process.env.BILLING_TOKEN;
+              if (!token) return pick(self, 'no billing credential (GitHub App or BILLING_READ_TOKEN)');
               const api = getOctokit(token);
               const owner = context.repo.owner;
               const now = new Date();
@@ -109,6 +143,9 @@ jobs:
 
               const acct = (await api.request('GET /users/{username}', { username: owner })).data;
               let plan, summary;
+              if (acct.type === 'User' && appToken) {
+                return pick(self, "a GitHub App cannot read a personal account's billing: use BILLING_READ_TOKEN");
+              }
               if (acct.type === 'User') {
                 const me = (await api.request('GET /user')).data;
                 if (me.login.toLowerCase() !== owner.toLowerCase()) {

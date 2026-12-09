@@ -34,7 +34,7 @@ A repository that still carries its own workflows, repository secrets or registe
 Known gaps in cd-kit, to be replaced:
 
 - Runner labels, the production branch and the working directory are written into the caller files at install time, so caller files differ between repositories. They should come from repository variables.
-- `keep-prs-current.yml` (`token`) and `pick-runner.yml` (`BILLING_READ_TOKEN`) still need personal access tokens.
+- `keep-prs-current.yml` (`token`) still needs a personal access token. `pick-runner.yml` needs one only on a personal account; an organization uses its GitHub App.
 - `install.sh --runner auto` looks for runners registered on the repository.
 
 ## How it works
@@ -117,7 +117,7 @@ flowchart LR
   subgraph pick ["pick-runner.yml (opt-in, runs on self-hosted)"]
     direction TB
     pub{"repository public<br/>or unknown?"} -- yes --> hosted1(["hosted runner"])
-    pub -- no --> token{"BILLING_READ_TOKEN set<br/>and usage readable?"}
+    pub -- no --> token{"GitHub App or BILLING_READ_TOKEN<br/>and usage readable?"}
     token -- no --> selfh1(["self-hosted runner"])
     token -- yes --> left{"included minutes left<br/>> threshold?"}
     left -- yes --> hosted2(["hosted runner"])
@@ -434,16 +434,18 @@ jobs:
 
 ### `pick-runner.yml`
 
-For **private** repos: spend the included GitHub-hosted minutes first, then fall back to self-hosted. Opt in by calling it and passing its output to the other workflows; the installed template keeps a static `runs-on`.
+For **private** repos: spend the included GitHub-hosted minutes first, then fall back to self-hosted. Meant for short jobs such as deploys: checks stay on self-hosted runners. Opt in by calling it with no `needs:`, so it runs in parallel with the checks, and pass its output to the deploy only; the installed template keeps a static `runs-on`.
 
 ```yaml
   pick:
     uses: hashorva/cd-kit/.github/workflows/pick-runner.yml@v0
+    with:
+      app-client-id: ${{ vars.AUTOMATION_APP_CLIENT_ID }}
     secrets:
-      BILLING_READ_TOKEN: ${{ secrets.BILLING_READ_TOKEN }}
-  ci:
-    needs: pick
-    uses: hashorva/cd-kit/.github/workflows/ci.yml@v0
+      APP_PRIVATE_KEY: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY }}
+  deploy:
+    needs: [ci, pick]
+    uses: hashorva/cd-kit/.github/workflows/deploy-cloudflare.yml@v0
     with:
       runs-on: ${{ needs.pick.outputs.runs-on }}
 ```
@@ -453,9 +455,15 @@ For **private** repos: spend the included GitHub-hosted minutes first, then fall
 | `self-hosted-labels` | `'["self-hosted"]'` | runs the picker itself and is the fallback |
 | `hosted-labels` | `'"ubuntu-latest"'` | used while minutes remain |
 | `threshold` | `200` | hosted while more than this many included minutes remain |
+| `app-client-id` | `""` | Client ID of the organization's GitHub App; empty means `BILLING_READ_TOKEN` |
 | `included-minutes` | `0` | monthly included minutes; 0 infers them from the plan (free 2000, pro/team 3000, enterprise 50000) |
 
-Secret `BILLING_READ_TOKEN`: a fine-grained personal access token with Plan: read, which you create. The picker runs on `self-hosted-labels`, never on a hosted runner (hosted jobs round up to a minute, and with a $0 budget a hosted picker cannot start). It falls back to self-hosted when the secret is missing, an API call fails or usage is unclear, and never outputs self-hosted labels for a public repo. Billing data lags by minutes to hours and is read per calendar month, so keep the threshold generous. Also set the Actions budget to $0 with stop-usage on (owner setting), so hosted minutes can never be billed. Keep `gate` and other required checks on a static runner that cannot disappear, such as your self-hosted labels.
+Credentials, one of:
+
+- **Organization:** a GitHub App installed on the organization with organization **Administration: Read-only**, its Client ID in `app-client-id` and its private key in secret `APP_PRIVATE_KEY` (both repository-level, so they move with the repository). It never expires and is tied to no person.
+- **Personal account:** secret `BILLING_READ_TOKEN`, a fine-grained personal access token with Plan: read, which you create. An App cannot read a personal account's billing.
+
+The picker runs on `self-hosted-labels`, never on a hosted runner (hosted jobs round up to a minute, and with a $0 budget a hosted picker cannot start). It falls back to self-hosted when no credential is set, an API call fails or usage is unclear, and never outputs self-hosted labels for a public repo. Billing data lags by minutes to hours and is read per calendar month, so keep the threshold generous. Also set the Actions budget to $0 with stop-usage on (owner setting), so hosted minutes can never be billed. Keep `gate` and other required checks on a static runner that cannot disappear, such as your self-hosted labels.
 
 ## Releasing
 
