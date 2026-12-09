@@ -8,18 +8,24 @@ This repository is public. Public repositories stay on GitHub-hosted runners. Pr
 
 ## The standard
 
-cd-kit is the standard for Zamir's product repositories. Today that is every repository under `hashorva/*`. A `purrfect-labs` GitHub organization is planned and does not exist yet; when it is created, the product repositories move there and the standard moves with them. Every product is built, checked and deployed the same way, and any repository can move to another GitHub owner (a user or an organization) by a plain transfer, with no change to its files or settings. A repository follows the standard when all of this holds:
+cd-kit is a standard, not a menu. Every repository that uses it is built, checked and deployed the same way, and stays **portable**: it can move from a personal account to an organization, back again, or to another organization with a plain GitHub transfer, and keep working with no change to its files or settings. A repository follows the standard when all of this holds:
 
-1. **Workflows come from cd-kit.** The repository holds only the caller files from `templates/`, pinned to `@v0`. A product differs only in inputs and repository variables, never in copied workflow logic. A need the kit does not cover is added to cd-kit, not to one product.
-2. **Everything it needs moves with it.** A transfer keeps a repository's files, repository variables, environments with their secrets, and rulesets. Nothing else is used:
-   - Deploy secrets (`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`) live on the `production` environment (and `preview`, if the product has one), never as repository secrets.
-   - Settings live in repository variables: `CD_DEPLOY_ENABLED`, `CD_MIGRATE_COMMAND`, runner labels.
-   - Branch rules are repository rulesets: `main` requires the `gate` check.
-   - No organization-level secrets or variables, no personal access tokens, no runners registered on the repository.
-3. **Runners by label only.** Today, private repositories run on `["self-hosted", "mini-vm"]` (the Mac mini). After the planned move to the `purrfect-labs` organization, CI and deploys for private repositories run on GitHub-hosted runners. Public repositories always run on GitHub-hosted runners.
-4. **Cloudflare by token.** Deploys go through `deploy-cloudflare.yml` with a Cloudflare account API token named `<repository>-<environment>`, not through a Cloudflare Git connection, so Cloudflare does not depend on where the repository lives.
+1. **Workflows come from cd-kit.** The repository holds only the caller files from `templates/`, pinned to `@v0`. Repositories differ only in inputs and repository variables, never in copied workflow logic. A need the kit does not cover is added to cd-kit, not to one repository.
+2. **Everything it needs moves with it.** A transfer keeps a repository's files, repository variables, environments with their secrets, and rulesets. Use nothing else:
+   - Deploy secrets (`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`) on the `production` environment (and `preview`, if the repository has one), never as repository secrets.
+   - Settings in repository variables, such as `CD_DEPLOY_ENABLED` and `CD_MIGRATE_COMMAND`.
+   - Branch rules as repository rulesets: the production branch requires the `gate` check.
+   - No organization-level secrets or variables, no personal access tokens and no runners registered on the repository. None of them move with a transfer.
+3. **Runners by label only.** Private repositories run on the owner's self-hosted labels, served by an ephemeral pool that registers one runner per job. Any owner can connect the same pool, so no runner is tied to one repository. Public repositories run on GitHub-hosted runners. Where the plan includes hosted minutes, short jobs such as deploys can use them first (`pick-runner.yml`).
+4. **Cloudflare by token.** Deploys go through `deploy-cloudflare.yml` with a Cloudflare account API token, one per repository and environment, named `<repository>-<environment>`. No Cloudflare Git connection: it is installed per GitHub owner and breaks on a transfer.
 
-Known gaps, to be replaced: `keep-prs-current.yml` (`token`) and `pick-runner.yml` (`BILLING_READ_TOKEN`) still need personal access tokens, and `install.sh --runner auto` looks for runners registered on the repository.
+A repository that still carries its own workflows, repository secrets or registered runners does not follow the standard yet. Move it piece by piece; each piece above is independent.
+
+Known gaps in cd-kit, to be replaced:
+
+- Runner labels, the production branch and the working directory are written into the caller files at install time, so caller files differ between repositories. They should come from repository variables.
+- `keep-prs-current.yml` (`token`) and `pick-runner.yml` (`BILLING_READ_TOKEN`) still need personal access tokens.
+- `install.sh --runner auto` looks for runners registered on the repository.
 
 ## How it works
 
