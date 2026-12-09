@@ -155,7 +155,7 @@ flowchart LR
     direction TB
     policy("inline policy gate<br/>(bash in workflow, no checkout)") --> allow{"merge?"}
     allow -- no --> refuse(["refuse, exit 0"])
-    allow -- yes --> enable("enablePullRequestAutoMerge<br/>or direct merge when unstable<br/>but required checks green")
+    allow -- yes --> enable("enablePullRequestAutoMerge<br/>or direct merge at checked<br/>head sha when unstable")
   end
 
   call --> policy
@@ -356,7 +356,7 @@ Inputs: `branch` (`main`), `workflow` (`cd.yml`, used when `workflows` is empty)
 
 ### `dependabot-auto-merge.yml`
 
-Enables GitHub auto-merge with a **merge commit** for Dependabot pull requests when policy allows: patch and minor updates in any dependency group; semver-major updates only for groups listed in `major-ok-groups`. The job runs only when `author` is `dependabot[bot]`; policy is **inline bash** in the reusable workflow (no checkout of the PR or cd-kit). Required branch checks and Dependabot's release cooldown still gate the merge. The `auto-merge` job uses `GITHUB_TOKEN` with `contents: write` and `pull-requests: write` (`enablePullRequestAutoMerge` requires both); workflow-level permissions stay `contents: read`. If `enablePullRequestAutoMerge` rejects the pull request for **unstable status** (for example a stale failed run of this same job on the commit) but every **required** check on the head commit is green, the step merges the pull request directly with a merge commit instead of failing again.
+Enables GitHub auto-merge with a **merge commit** for Dependabot pull requests when policy allows: patch and minor updates in any dependency group; semver-major updates only for groups listed in `major-ok-groups`. The job runs only when `author` is `dependabot[bot]`; policy is **inline bash** in the reusable workflow (no checkout of the PR or cd-kit). Required branch checks and Dependabot's release cooldown still gate the merge. The `auto-merge` job uses `GITHUB_TOKEN` with `contents: write` and `pull-requests: write` (`enablePullRequestAutoMerge` requires both); workflow-level permissions stay `contents: read`. If `enablePullRequestAutoMerge` rejects the pull request for **unstable status** (for example a stale failed run of this same job on the commit) but every **required** check on the head commit is green, the step merges the pull request directly with a merge commit at the head `sha` read in that same check query (fails clearly, without retry, if the head moves with HTTP 409).
 
 Merges completed via `GITHUB_TOKEN` do not trigger `push` workflows on the base branch. Copy `templates/cd-catch-up-event.yml` for event-driven catch-up after Dependabot merges, or `install.sh --catch-up` for hourly `templates/cd-catch-up.yml`.
 

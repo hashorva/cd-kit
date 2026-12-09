@@ -63,6 +63,8 @@ check "merge method MERGE via graphql" grep -q 'mergeMethod: "MERGE"' "$wf"
 check "tolerates already enabled auto-merge" grep -q 'already.*auto merge' "$wf"
 check "recovers unstable status when required checks pass" grep -q 'unstable status' "$wf"
 check "direct merge fallback uses merge method" grep -q 'merge_method: "merge"' "$wf"
+check "direct merge pins checked head sha" grep -q 'sha: headSha' "$wf"
+check "direct merge handles head branch modified" grep -q 'head branch was modified' "$wf"
 
 python3 -I - "$wf" "$work/enable.mjs" <<'PY'
 import re, sys, yaml
@@ -118,10 +120,12 @@ const {
   isUnstableStatus,
   requiredCheckNodes,
   requiredCheckPasses,
+  mergePullRequestDirectly,
   enableDependabotAutoMerge,
 } = api;
 
 const PR = { owner: "o", repo: "r", number: 42 };
+const HEAD_SHA = "abc123deadbeef4567890123456789012345678";
 
 test("unstable GraphQL error is recognised from mocked message", () => {
   const err = new Error("GraphqlResponseError: Pull request is in unstable status");
@@ -178,6 +182,7 @@ test("unstable enable falls back to direct merge when required checks are green"
               nodes: [
                 {
                   commit: {
+                    oid: HEAD_SHA,
                     statusCheckRollup: {
                       contexts: {
                         nodes: [
@@ -223,7 +228,33 @@ test("unstable enable falls back to direct merge when required checks are green"
   assert.equal(graphqlCalls.length, 2);
   assert.equal(mergeCalls.length, 1);
   assert.equal(mergeCalls[0].pull_number, PR.number);
+  assert.equal(mergeCalls[0].sha, HEAD_SHA);
   assert.ok(logs.some(([, m]) => /merging directly/i.test(m)));
+});
+
+test("direct merge fails clearly when head moves (HTTP 409)", async () => {
+  const logs = [];
+  const core = {
+    info: (m) => logs.push(["info", m]),
+    warning: (m) => logs.push(["warning", m]),
+    error: (m) => logs.push(["error", m]),
+  };
+  const error = new Error("Head branch was modified. Review and try again.");
+  error.status = 409;
+  const github = {
+    rest: {
+      pulls: {
+        merge: async () => {
+          throw error;
+        },
+      },
+    },
+  };
+  await assert.rejects(
+    () => mergePullRequestDirectly(github, core, PR, HEAD_SHA),
+    /head moved after required checks were verified/,
+  );
+  assert.ok(logs.some(([, m]) => /head moved/i.test(m)));
 });
 
 test("unstable enable still fails when a required check is red", async () => {

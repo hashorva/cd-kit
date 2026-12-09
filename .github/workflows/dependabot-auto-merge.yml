@@ -196,7 +196,17 @@ jobs:
               return false;
             }
 
-            async function requiredChecksPass(gh, pr) {
+            function isHeadBranchModified(error) {
+              const status = error?.status ?? error?.response?.status;
+              if (status !== 409) {
+                return false;
+              }
+              return errorMessages(error).some((message) =>
+                /head branch was modified/i.test(message),
+              );
+            }
+
+            async function headCommitRequiredChecks(gh, pr) {
               const { repository } = await gh.graphql(
                 `query($owner: String!, $repo: String!, $number: Int!) {
                   repository(owner: $owner, name: $repo) {
@@ -204,6 +214,7 @@ jobs:
                       commits(last: 1) {
                         nodes {
                           commit {
+                            oid
                             statusCheckRollup {
                               contexts(first: 100) {
                                 nodes {
@@ -228,28 +239,40 @@ jobs:
                 }`,
                 { owner: pr.owner, repo: pr.repo, number: pr.number },
               );
-              const rollup =
-                repository?.pullRequest?.commits?.nodes?.[0]?.commit
-                  ?.statusCheckRollup;
+              const commit =
+                repository?.pullRequest?.commits?.nodes?.[0]?.commit;
+              const rollup = commit?.statusCheckRollup;
               const required = requiredCheckNodes(rollup);
+              const headSha = commit?.oid ?? null;
               if (required.length === 0) {
-                return false;
+                return { pass: false, headSha };
               }
-              return required.every(requiredCheckPasses);
+              return {
+                pass: required.every(requiredCheckPasses),
+                headSha,
+              };
             }
 
-            async function mergePullRequestDirectly(gh, coreApi, pr) {
+            async function mergePullRequestDirectly(gh, coreApi, pr, headSha) {
               try {
                 await gh.rest.pulls.merge({
                   owner: pr.owner,
                   repo: pr.repo,
                   pull_number: pr.number,
                   merge_method: "merge",
+                  sha: headSha,
                 });
                 coreApi.info(
-                  `Merged PR #${pr.number} directly (merge commit); required checks are green`,
+                  `Merged PR #${pr.number} at ${headSha} directly (merge commit); required checks are green`,
                 );
               } catch (error) {
+                if (isHeadBranchModified(error)) {
+                  const moved = new Error(
+                    "Direct merge refused: the pull request head moved after required checks were verified. Re-run this workflow.",
+                  );
+                  coreApi.error(moved.message);
+                  throw moved;
+                }
                 const messages = errorMessages(error);
                 if (
                   messages.some((message) =>
@@ -296,12 +319,18 @@ jobs:
                   return "already-enabled";
                 }
                 if (isUnstableStatus(messages)) {
-                  if (await requiredChecksPass(gh, pr)) {
+                  const head = await headCommitRequiredChecks(gh, pr);
+                  if (head.pass && head.headSha) {
                     coreApi.warning(
                       "Auto-merge rejected unstable status; required checks are green — merging directly",
                     );
-                    await mergePullRequestDirectly(gh, coreApi, pr);
+                    await mergePullRequestDirectly(gh, coreApi, pr, head.headSha);
                     return "merged-directly";
+                  }
+                  if (head.pass && !head.headSha) {
+                    coreApi.error(
+                      "Required checks are green but the head commit oid is missing; not merging",
+                    );
                   }
                   coreApi.error(
                     "Pull request is unstable and required checks are not all green; not merging",
@@ -317,7 +346,8 @@ jobs:
               isUnstableStatus,
               requiredCheckNodes,
               requiredCheckPasses,
-              requiredChecksPass,
+              isHeadBranchModified,
+              headCommitRequiredChecks,
               mergePullRequestDirectly,
               enableDependabotAutoMerge,
             };

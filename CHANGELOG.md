@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Fixed: Dependabot auto-merge retries succeed when the pull request is `UNSTABLE` only because an earlier auto-merge run failed on the same commit: after `enablePullRequestAutoMerge` returns unstable status, the workflow merges directly with a merge commit when every required check is green (#30).
+- Changed: Dependabot auto-merge direct-merge fallback passes the head commit `sha` read alongside required-check verification to `pulls.merge`, and fails without retry when GitHub responds HTTP 409 (`Head branch was modified`) (#30).
 
 ## v0.2.1 (2026-12-09)
 
