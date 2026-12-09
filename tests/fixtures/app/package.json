@@ -1,0 +1,13 @@
+{
+  "name": "cd-kit-self-test-app",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Sample project for cd-kit's end-to-end self-test: each script checks what cd-kit hands it.",
+  "scripts": {
+    "lint": "node check.mjs lint",
+    "typecheck": "node check.mjs typecheck",
+    "test": "node check.mjs test",
+    "build": "node check.mjs build",
+    "deploy:ci": "node check.mjs deploy"
+  }
+}
