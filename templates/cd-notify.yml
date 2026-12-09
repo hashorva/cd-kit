@@ -25,7 +25,7 @@ jobs:
       issues: write
     uses: hashorva/cd-kit/.github/workflows/notify-failure.yml@__CD_KIT_REF__
     with:
-      runs-on: '__RUNS_ON__'
+      runs-on: ${{ github.event.repository.visibility != 'public' && vars.CD_RUNS_ON || '"ubuntu-latest"' }}
       workflow-name: ${{ github.event.workflow_run.name }}
       conclusion: ${{ github.event.workflow_run.conclusion }}
       run-id: ${{ github.event.workflow_run.id }}

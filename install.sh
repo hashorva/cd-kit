@@ -33,7 +33,9 @@ Usage: install.sh --ref <tag> [options]
 
 Writes .github/workflows/cd.yml into the target repository. The workflow
 calls cd-kit's reusable workflows pinned to <tag>. Its gate job is the one
-required-check name for branch rulesets.
+required-check name for branch rulesets. The file is the same in every
+repository: runner labels and the working directory are repository variables
+(CD_RUNS_ON, CD_WORKING_DIRECTORY), which the installer sets with gh.
 
 Options:
   --ref <tag>              cd-kit release tag to pin (required), e.g. v0 or v0.1.0
@@ -50,6 +52,7 @@ Options:
                            Self-hosted runners are refused for public repos.
   --branch <name>          Branch that deploys to production (default: main)
   --working-directory <d>  Directory holding package.json (default: .)
+                           Set as the repository variable CD_WORKING_DIRECTORY.
   --catch-up               Also write cd-catch-up.yml, an hourly job that starts
                            listed workflows for a branch tip no run picked up
                            (e.g. a merge made with GITHUB_TOKEN). Edit the
@@ -60,7 +63,7 @@ Options:
                            streak of the listed workflows and closes it on recovery.
                            Off by default.
   --force                  Overwrite existing workflow files
-  --dry-run                Print the files instead of writing them
+  --dry-run                Print the files and variables instead of writing them
   -h, --help               Show this help
 EOF
 }
@@ -224,9 +227,7 @@ render() {
   local out
   out=$(load_template "$1")
   out=${out//__CD_KIT_REF__/$ref}
-  out=${out//__RUNS_ON__/$runs_on}
   out=${out//__BRANCH__/$branch}
-  out=${out//__WORKING_DIRECTORY__/$working_directory}
   printf '%s\n' "$out"
 }
 
@@ -247,8 +248,47 @@ for name in $templates; do
   fi
   mkdir -p "$dest_dir"
   printf '%s\n' "$content" > "$dest"
-  info "wrote $dest (cd-kit@$ref, runs-on $runs_on)"
+  info "wrote $dest (cd-kit@$ref)"
 done
+
+# --- repository variables --------------------------------------------------
+# The caller files are identical in every repository; what differs lives in
+# repository variables, which move with the repository on a transfer.
+
+variables=""
+[ "$runs_on" = "$GITHUB_RUNS_ON" ] || variables="CD_RUNS_ON=$runs_on"
+if [ "$working_directory" != "." ]; then
+  variables="${variables:+$variables
+}CD_WORKING_DIRECTORY=$working_directory"
+fi
+
+set_variables() {
+  local repo="" line name value failed=0
+  [ -n "$variables" ] || return 0
+  if [ "$dry_run" -eq 1 ]; then
+    printf '%s\n' "$variables" | while IFS= read -r line; do
+      printf '# repository variable %s\n' "$line"
+    done
+    return 0
+  fi
+  if command -v gh >/dev/null 2>&1; then
+    repo=$( (cd "$target" && gh repo view --json nameWithOwner -q .nameWithOwner) 2>/dev/null || true)
+  fi
+  while IFS= read -r line; do
+    name=${line%%=*}; value=${line#*=}
+    if [ -n "$repo" ] && gh variable set "$name" --body "$value" -R "$repo" >/dev/null 2>&1; then
+      info "set repository variable $name=$value on $repo"
+    else
+      failed=1
+      info "warning: could not set repository variable $name; set it yourself:"
+      info "  gh variable set $name --body '$value'"
+    fi
+  done <<EOF2
+$variables
+EOF2
+  [ "$failed" -eq 0 ] || info "  until then, jobs run on GitHub-hosted runners from the repository root"
+}
+set_variables
 
 if [ "$dry_run" -ne 1 ]; then
   cat >&2 <<EOF

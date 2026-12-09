@@ -6,8 +6,8 @@
 # branch. Copy templates/cd-catch-up-event.yml for event-driven catch-up after
 # Dependabot PR CI, or install.sh --catch-up for hourly templates/cd-catch-up.yml.
 #
-# Set __RUNS_ON__ to the same JSON as cd.yml (e.g. "ubuntu-latest" or
-# ["self-hosted","your-label"]); it applies to both jobs below.
+# Both jobs run where cd.yml runs: the repository variable CD_RUNS_ON (JSON,
+# private repositories only), else GitHub-hosted runners.
 name: Dependabot auto-merge
 
 on: pull_request
@@ -22,7 +22,7 @@ concurrency:
 jobs:
   metadata:
     if: github.event.pull_request.user.login == 'dependabot[bot]'
-    runs-on: __RUNS_ON__
+    runs-on: ${{ fromJSON(github.event.repository.visibility != 'public' && vars.CD_RUNS_ON || '"ubuntu-latest"') }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -43,7 +43,7 @@ jobs:
       pull-requests: write
     uses: hashorva/cd-kit/.github/workflows/dependabot-auto-merge.yml@__CD_KIT_REF__
     with:
-      runs-on: '__RUNS_ON__'
+      runs-on: ${{ github.event.repository.visibility != 'public' && vars.CD_RUNS_ON || '"ubuntu-latest"' }}
       major-ok-groups: __MAJOR_OK_GROUPS__
       base-branch: __BASE_BRANCH__
       author: ${{ github.event.pull_request.user.login }}

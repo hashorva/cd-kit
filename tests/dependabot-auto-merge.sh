@@ -310,7 +310,7 @@ else
   pass "enable auto-merge behavioural tests"
 fi
 check "template triggers on pull_request" grep -q '^on: pull_request' "$tpl"
-check "template metadata uses __RUNS_ON__" grep -q 'runs-on: __RUNS_ON__' "$tpl"
+check "template metadata reads CD_RUNS_ON, hosted for public repos" grep -qF "runs-on: \${{ fromJSON(github.event.repository.visibility != 'public' && vars.CD_RUNS_ON || '\"ubuntu-latest\"') }}" "$tpl"
 check "template metadata job pull-requests read" python3 -I - "$tpl" <<'PY'
 import sys, yaml
 doc = yaml.safe_load(open(sys.argv[1]))
