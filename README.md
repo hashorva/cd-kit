@@ -75,13 +75,17 @@ flowchart TD
     setup --> reuse{"build-artifact-path set?"}
     reuse -- yes --> download("Download build artifact")
     reuse -- no --> rebuild("Build")
-    download --> wrangler("wrangler deploy")
-    rebuild --> wrangler
+    download --> hook{"deploy:ci script<br/>in package.json?"}
+    rebuild --> hook
+    hook -- no --> wrangler("wrangler deploy")
+    hook -- yes --> script("npm run deploy:ci<br/>with the environment's<br/>secrets and variables")
   end
 
   artifact -.-> download
   wrangler --> workers("Cloudflare Workers")
+  script --> workers
   wrangler --> migrate{"CD_MIGRATE_COMMAND set?"}
+  script --> migrate
   migrate -- yes --> post("post-deploy.yml: run the command<br/>same environment, its own queue")
   migrate -- no --> end_(["done"])
 
@@ -93,8 +97,8 @@ flowchart TD
   classDef refused fill:#ffe4e6,stroke:#ec003f,color:#8b0836
   class pr_event,push_main,push_tag,dispatch_event,done,held,aside,end_,hostedrun,labelrun event
   class detect,install,phases,artifact ci
-  class dinstall,setup,download,rebuild,wrangler,post deploy
-  class gate,which,hold,where,tip,reuse,migrate decision
+  class dinstall,setup,download,rebuild,wrangler,script,post deploy
+  class gate,which,hold,where,tip,reuse,hook,migrate decision
   class workers target
   class blocked refused
 ```
@@ -392,7 +396,7 @@ Detects the package manager from the lockfile (npm, pnpm, yarn, bun), installs w
 
 ### `deploy-cloudflare.yml`
 
-Installs, builds (or downloads the `build` artifact from `ci.yml`) and runs wrangler. One deploy per GitHub environment at a time, queued and never cancelled. With `production-branch` set, a run that is no longer the tip of that branch stands aside before installing, so overlapping deploys cannot clobber each other.
+Installs, builds (or downloads the `build` artifact from `ci.yml`) and runs wrangler, or the repository's own `deploy:ci` script when `package.json` has one. One deploy per GitHub environment at a time, queued and never cancelled. With `production-branch` set, a run that is no longer the tip of that branch stands aside before installing, so overlapping deploys cannot clobber each other.
 
 | Input | Default | |
 | --- | --- | --- |
@@ -405,7 +409,9 @@ Installs, builds (or downloads the `build` artifact from `ci.yml`) and runs wran
 | `build-artifact-path` | | reuse the CI build instead of rebuilding |
 | `production-branch` | | branch whose tip deploys; empty never stands aside (use it for tags) |
 
-Secrets: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, read from the job's GitHub Environment (optional to pass). Outputs: `deployment-url`, `deployed`.
+Secrets: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, read from the job's GitHub Environment (optional to pass). Outputs: `deployment-url` (wrangler only), `deployed`.
+
+**Extension point, `deploy:ci`.** A repository whose deploy needs more than one wrangler command (a content sync, a gradual rollout, a smoke test with rollback) puts those steps in a `deploy:ci` script in `package.json`. The workflow runs it instead of wrangler, after install and build, with every secret of the job's environment and every repository variable as environment variables (a secret wins a name clash; `GITHUB_TOKEN` is not passed), plus `DEPLOY_REF` and `DEPLOY_SHA`. A non-zero exit fails the deploy, and `cd-notify.yml` opens the issue; write the details to `$GITHUB_STEP_SUMMARY`. The deploy logic stays in the repository's scripts, the workflow stays the standard one.
 
 ### `post-deploy.yml`
 

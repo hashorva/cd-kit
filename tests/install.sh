@@ -336,5 +336,16 @@ mkdir -p "$repo/.github/workflows"
 printf '# Installed by cd-kit (https://github.com/hashorva/cd-kit) at v0.\njobs:\n  ci:\n    with:\n      runs-on: \x27["self-hosted","x"]\x27\n' > "$repo/.github/workflows/cd.yml"
 expect_err "--update refuses a cd.yml with runner labels written in" bash "$installer" --update --target "$repo"
 
+check "deploy runs a deploy:ci script instead of wrangler, without GITHUB_TOKEN" python3 -I - "$root/.github/workflows/deploy-cloudflare.yml" <<'PY'
+import sys, yaml
+steps = yaml.safe_load(open(sys.argv[1]))["jobs"]["deploy"]["steps"]
+by = {s.get("name"): s for s in steps}
+hook = by["Deploy with the deploy:ci script"]
+assert "steps.hook.outputs.script == 'true'" in hook["if"]
+assert "steps.hook.outputs.script != 'true'" in by["Deploy with wrangler"]["if"]
+assert 'ascii_downcase != "github_token"' in hook["run"]
+assert hook["run"].rstrip().endswith('"$PM" run deploy:ci')
+PY
+
 [ "$fails" -eq 0 ] || { echo "$fails test(s) failed"; exit 1; }
 echo "all tests passed"
