@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added: dark deploy, the standard deploy for a Worker with a public URL. With the repository variable `CD_SMOKE_URL` set (installer: `--smoke-url`), the deploy uploads the new version with no traffic, smokes it through the real hostname with a version override (every `CD_SMOKE_PATHS` path in parallel, then an optional `smoke:deploy` script), promotes it unless the branch moved on, and watches the 5xx share (`CLOUDFLARE_ZONE_ID`), rolling back past the thresholds. A site too quiet to judge skips the watch at once. Merged from the copies proven in purrfectbuild and finduck, which can drop theirs. The Worker sends `X-Worker-Version` from a `version_metadata` binding.
+
 ## v0.5.6 (2026-12-09)
 
 - Added: EmDash sites get EmDash's deployment-managed migrations in the deploy, as EmDash documents them: a D1 Time Travel restore point (printed), `emdash migrate` before the new code gets traffic, `emdash migrate --check` after. On when `emdash` is a dependency and the repository variables `D1_DATABASE_ID` and `EMDASH_TARGET_FINGERPRINT` are set; otherwise the deploy warns and nothing changes. The installer detects EmDash: it adds `.emdash` (the build's migration manifest) to `CD_BUILD_OUTPUT` and sets `D1_DATABASE_ID` from the wrangler config.
