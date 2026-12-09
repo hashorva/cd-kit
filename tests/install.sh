@@ -86,7 +86,7 @@ PY
 check "no catch-up file by default" test ! -e "$repo/.github/workflows/cd-catch-up.yml"
 check "writes cd-kit-update.yml by default" test -f "$repo/.github/workflows/cd-kit-update.yml"
 upd="$repo/.github/workflows/cd-kit-update.yml"
-check "update listens for the cd-kit-release event" grep -qF 'types: [cd-kit-release]' "$upd"
+check "update can be started by cd-kit's notify App (workflow_dispatch)" grep -qE '^  workflow_dispatch:' "$upd"
 check "update calls the reusable update workflow at the ref" grep -qF 'hashorva/cd-kit/.github/workflows/update.yml@v0' "$upd"
 check "update passes only the App key as a secret" python3 -I - "$upd" <<'PY'
 import sys, yaml

@@ -289,15 +289,15 @@ flowchart LR
 
 ## Updates
 
-`install.sh` also writes `cd-kit-update.yml`. When cd-kit publishes a release, its `release` workflow sends a `cd-kit-release` event to every repository that has this file and where cd-kit's notification App is installed; the file then re-renders the cd-kit files with `install.sh --update` and opens one pull request (or updates the open one). The repository's own CI checks the new files in that pull request before anyone merges it. A daily run catches a release whose event did not arrive, so repositories that cd-kit cannot notify (on accounts without that App) are updated within a day.
+`install.sh` also writes `cd-kit-update.yml`. When cd-kit publishes a release, its `release` workflow starts this file in every repository where cd-kit's notify App is installed; it then re-renders the cd-kit files with `install.sh --update` and opens one pull request (or updates the open one). The repository's own CI checks the new files in that pull request before anyone merges it. A daily run catches a release whose event did not arrive, so repositories that cd-kit cannot notify (on accounts without that App) are updated within a day.
 
 ```mermaid
 %%{init: {"theme": "base", "themeVariables": {"fontFamily": "ui-sans-serif, system-ui, sans-serif", "lineColor": "#62748e", "primaryTextColor": "#0f172b", "edgeLabelBackground": "#f1f5f9", "clusterBkg": "#f8fafc", "clusterBorder": "#cad5e2", "titleColor": "#314158"}}}%%
 flowchart LR
   found(["better workflow found<br/>in one repository"]) --> up("pull request to cd-kit:<br/>tests and a scratch install")
   up --> rel("release vX.Y.Z<br/>moves vX")
-  rel --> notify{"notification App<br/>installed on the account?"}
-  notify -- yes --> event("cd-kit-release event<br/>to each repository with<br/>cd-kit-update.yml")
+  rel --> notify{"cd-kit notify App<br/>installed on the account?"}
+  notify -- yes --> event("starts cd-kit-update.yml<br/>in each repository<br/>that has it")
   notify -- no --> daily("daily run")
   event --> upd
   daily --> upd
@@ -323,7 +323,7 @@ flowchart LR
 
 - **In each repository:** the repository variable `CD_APP_CLIENT_ID` and secret `CD_APP_PRIVATE_KEY`, a GitHub App with Contents, Pull requests and Workflows write (`GITHUB_TOKEN` cannot change workflow files). The same App can serve `pick-runner.yml` if it also has organization Administration: Read-only. `install.sh --app-client-id ... --app-key-file ...` sets both.
 - **What it changes:** only the files `install.sh` writes (`cd.yml`, `cd-kit-update.yml`, and `cd-catch-up.yml` and `cd-notify.yml` if present), keeping the pinned ref, the production branch and the optional files. It sets no variables. It refuses a `cd.yml` from before repository variables whose runner labels are written in, since re-rendering it would move jobs to GitHub-hosted runners: set `CD_RUNS_ON` and run `install.sh --force` once.
-- **Notifying (cd-kit maintainers):** the `release` workflow's `notify-downstream` job uses its own App (cd-kit repository variable `DOWNSTREAM_APP_CLIENT_ID`, secret `DOWNSTREAM_APP_PRIVATE_KEY`, Contents write) and reaches every account it is installed on. It masks owner and repository names in its public log. Unset, it is skipped and repositories update at their daily run.
+- **Notifying:** the `release` workflow's `notify-downstream` job uses cd-kit's notify App (cd-kit repository variable `DOWNSTREAM_APP_CLIENT_ID`, secret `DOWNSTREAM_APP_PRIVATE_KEY`), which has only Actions: Read and write: it can start workflows, not change code. It reaches every account it is installed on, so any account that uses cd-kit can install it to get updates at release time. It masks owner and repository names in its public log. Unset, it is skipped and repositories update at their daily run.
 
 ## Install
 
