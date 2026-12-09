@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: `cd.yml` passed no secrets to `deploy-cloudflare.yml` and `post-deploy.yml`, and a reusable workflow called without a `secrets:` block gets none, not even its environment's. The `deploy`, `release` and `migrate` jobs now name `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` (and `CD_DEPLOY_SECRETS` for deploys); GitHub fills them from the `production` environment. Re-install (`cd-kit update` does it) to get the fix.
 - Fixed: the `deploy:ci` script got no environment secrets (inside a reusable workflow GitHub resolves an environment secret only when the workflow names it). It now gets `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, and the keys of the environment secret `CD_DEPLOY_SECRETS`, a JSON object for the script's other secrets; each value is masked.
 - Added: repository and organization variables (never secrets) are environment variables for lint, typecheck, test and build in `ci.yml` and for the build in `deploy-cloudflare.yml`, so values a build bakes in (e.g. `PUBLIC_*`) need no extra wiring. Names GitHub reserves are skipped.
 - Added: `deploy-cloudflare.yml` runs the repository's `deploy:ci` script instead of wrangler when `package.json` has one, with the environment's secrets and the repository variables as environment variables (plus `DEPLOY_REF`, `DEPLOY_SHA`). A repository with its own deploy steps keeps them in its scripts and uses the standard workflow.
