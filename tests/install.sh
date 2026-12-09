@@ -84,6 +84,7 @@ for name in ("deploy", "release"):
 assert "needs" not in jobs["pick"]
 PY
 check "no catch-up file by default" test ! -e "$repo/.github/workflows/cd-catch-up.yml"
+check "no keep-prs-current file by default" test ! -e "$repo/.github/workflows/cd-keep-prs-current.yml"
 check "writes cd-kit-update.yml by default" test -f "$repo/.github/workflows/cd-kit-update.yml"
 upd="$repo/.github/workflows/cd-kit-update.yml"
 check "update can be started by cd-kit's notify App (workflow_dispatch)" grep -qE '^  workflow_dispatch:' "$upd"
@@ -123,6 +124,14 @@ expect_ok "allows custom self-hosted labels on private repo" \
 check "caller file is identical whatever the labels" \
   cmp -s "$repo/.github/workflows/cd.yml" "$base_wf"
 
+repo=$(new_repo)
+expect_ok "--keep-prs-current writes cd-keep-prs-current.yml" bash "$installer" --ref v0 --target "$repo" --force --keep-prs-current
+kp="$repo/.github/workflows/cd-keep-prs-current.yml"
+check "keep-prs-current runs on push to the production branch" grep -q 'branches: \[main\]' "$kp"
+check "keep-prs-current signs in with the repository App only" grep -qF "APP_PRIVATE_KEY: \${{ secrets.CD_APP_PRIVATE_KEY }}" "$kp"
+check "keep-prs-current has no placeholders left" not grep -q '__[A-Z_]*__' "$kp"
+check "--update keeps keep-prs-current" bash "$installer" --update --target "$repo"
+check "keep-prs-current still there after --update" test -f "$kp"
 repo=$(new_repo)
 expect_ok "--catch-up writes cd-catch-up.yml" bash "$installer" --ref v0 --target "$repo" --catch-up
 cu="$repo/.github/workflows/cd-catch-up.yml"

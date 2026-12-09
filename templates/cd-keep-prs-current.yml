@@ -1,0 +1,27 @@
+# Installed by cd-kit (https://github.com/hashorva/cd-kit) at __CD_KIT_REF__.
+# Identical in every repository: do not edit. After each push to __BRANCH__,
+# merges __BRANCH__ into open agent pull requests (cursor/, claude/, codex/
+# branches) with a merge commit; a conflicting one gets the needs-merge label.
+#
+# Uses the repository's GitHub App (variable CD_APP_CLIENT_ID, secret
+# CD_APP_PRIVATE_KEY) with Contents, Pull requests, Issues and Workflows write:
+# GITHUB_TOKEN cannot update a branch that changes workflow files, and its
+# pushes would not start CI on the pull request. Without the App it only
+# reports a notice.
+name: Keep PRs current
+
+on:
+  push:
+    branches: [__BRANCH__]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  update:
+    uses: hashorva/cd-kit/.github/workflows/keep-prs-current.yml@__CD_KIT_REF__
+    with:
+      runs-on: ${{ github.event.repository.visibility != 'public' && vars.CD_RUNS_ON || '"ubuntu-latest"' }}
+      app-client-id: ${{ vars.CD_APP_CLIENT_ID }}
+    secrets:
+      APP_PRIVATE_KEY: ${{ secrets.CD_APP_PRIVATE_KEY }}

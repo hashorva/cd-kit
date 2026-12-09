@@ -461,17 +461,22 @@ Copy `templates/dependabot-auto-merge.yml` into your repository (it is not insta
 
 ### `keep-prs-current.yml`
 
-After each push to the base branch, brings open agent PRs up to date with GitHub's merge-commit update-branch API (no rebase, no force-push). A PR that conflicts gets the `needs-merge` label (created if missing) and one comment asking for a manual merge commit; the label is removed once the PR is current again. Draft PRs, fork PRs and branches outside `branch-prefixes` are left alone. It runs on a GitHub-hosted runner and needs only `gh` and `jq`.
+After each push to the base branch, brings open agent PRs up to date with GitHub's merge-commit update-branch API (no rebase, no force-push). A PR that conflicts gets the `needs-merge` label (created if missing) and one comment asking for a manual merge commit; the label is removed once the PR is current again. Draft PRs, fork PRs and branches outside `branch-prefixes` are left alone. It needs only `gh` and `jq`.
+
+`install.sh --keep-prs-current` writes the standard caller, `cd-keep-prs-current.yml`: it runs on `CD_RUNS_ON` in a private repository and signs in with the repository's GitHub App (`CD_APP_CLIENT_ID`, `CD_APP_PRIVATE_KEY`), which also needs Issues write here. `cd-kit-update.yml` keeps it current like the other files.
 
 | Input | Default | |
 | --- | --- | --- |
 | `branch-prefixes` | `cursor/,claude/,codex/` | comma-separated head-branch prefixes to update |
+| `runs-on` | `"ubuntu-latest"` | JSON runner spec |
+| `app-client-id` | | GitHub App with Contents, Pull requests, Workflows and Issues write; preferred |
 
 | Secret | | |
 | --- | --- | --- |
-| `token` | required | fine-grained PAT, see below. An empty value skips the run with a notice |
+| `APP_PRIVATE_KEY` | with `app-client-id` | the App's private key |
+| `token` | optional | fine-grained PAT, see below, used when no App is given. With neither, the run is skipped with a notice |
 
-**Token.** Create a fine-grained personal access token scoped to the caller repository only, with **Contents**, **Pull requests**, **Workflows** and **Issues** read and write, plus **Metadata** read (granted automatically). `GITHUB_TOKEN` is not enough: it cannot push a branch update that changes workflow files (that needs the Workflows permission, which `GITHUB_TOKEN` cannot hold), and the script uses the `/labels` and `/issues` endpoints for the label and comment. Store it as a repository secret and pass it as `token`.
+**Token (without an App).** Create a fine-grained personal access token scoped to the caller repository only, with **Contents**, **Pull requests**, **Workflows** and **Issues** read and write, plus **Metadata** read (granted automatically). `GITHUB_TOKEN` is not enough: it cannot push a branch update that changes workflow files (that needs the Workflows permission, which `GITHUB_TOKEN` cannot hold), and the script uses the `/labels` and `/issues` endpoints for the label and comment. Store it as a repository secret and pass it as `token`.
 
 ```yaml
 # .github/workflows/keep-prs-current.yml
