@@ -63,6 +63,12 @@ check "merge method MERGE via graphql" grep -q 'mergeMethod: "MERGE"' "$wf"
 check "tolerates already enabled auto-merge" grep -q 'already.*auto merge' "$wf"
 check "template triggers on pull_request" grep -q '^on: pull_request' "$tpl"
 check "template metadata uses __RUNS_ON__" grep -q 'runs-on: __RUNS_ON__' "$tpl"
+check "template metadata job pull-requests read" python3 -I - "$tpl" <<'PY'
+import sys, yaml
+doc = yaml.safe_load(open(sys.argv[1]))
+perms = doc["jobs"]["metadata"]["permissions"]
+assert perms.get("pull-requests") == "read", perms
+PY
 check "template does not use pull_request_target" not grep -q pull_request_target "$wf" "$tpl"
 check "template job if Dependabot" grep -q "dependabot\[bot\]" "$tpl"
 check "docs mention cd-catch-up" grep -q 'cd-catch-up' "$wf"
