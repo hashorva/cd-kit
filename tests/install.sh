@@ -202,6 +202,17 @@ check "& survives in the variable" grep -qF 'CD_RUNS_ON=["a&b"]' <<<"$out"
 
 keyfile=$(mktemp)
 echo "not-a-real-key-for-tests" > "$keyfile"
+astro=$(new_repo); echo '{"name":"t","dependencies":{"astro":"7.4.14","@astrojs/cloudflare":"14.4.10"}}' > "$astro/package.json"
+out=$(bash "$installer" --ref v0 --target "$astro" --dry-run 2>&1)
+check "Astro on Cloudflare: the deploy ships CI's build, hidden folder included" grep -qxF '# repository variable CD_BUILD_OUTPUT=dist .wrangler/deploy' <<<"$out"
+out=$(bash "$installer" --ref v0 --target "$(new_repo)" --dry-run 2>&1)
+check "an undetected project sets no CD_BUILD_OUTPUT (the deploy builds)" not grep -q "repository variable CD_BUILD_OUTPUT" <<<"$out"
+out=$(bash "$installer" --ref v0 --target "$astro" --build-output - --dry-run 2>&1)
+check "--build-output - sets none, even when detected" not grep -q 'repository variable CD_BUILD_OUTPUT' <<<"$out"
+out=$(bash "$installer" --ref v0 --target "$(new_repo)" --build-output 'build out/.meta' --dry-run 2>&1)
+check "--build-output sets the given paths" grep -qxF '# repository variable CD_BUILD_OUTPUT=build out/.meta' <<<"$out"
+expect_err "--build-output refuses paths outside the working directory" bash "$installer" --ref v0 --target "$(new_repo)" --build-output '../dist' --dry-run
+expect_err "--build-output refuses absolute paths" bash "$installer" --ref v0 --target "$(new_repo)" --build-output '/dist' --dry-run
 out=$(bash "$installer" --ref v0 --target "$(new_repo)" --app-client-id Iv1.test --app-key-file "$keyfile" --dry-run)
 check "dry-run names the App variable" grep -qF 'repository variable CD_APP_CLIENT_ID=Iv1.test' <<<"$out"
 check "dry-run names the App secret" grep -qF 'repository secret CD_APP_PRIVATE_KEY from' <<<"$out"

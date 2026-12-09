@@ -341,7 +341,7 @@ This writes `.github/workflows/cd.yml`, which runs CI on every pull request and 
 
 - `CD_RUNS_ON`: runner labels as JSON, such as `["self-hosted","linux"]`. Unset means GitHub-hosted runners. Public repositories always use GitHub-hosted runners, whatever the variable says, on every event that carries the repository (scheduled runs do not, so never set it on a public repository).
 - `CD_WORKING_DIRECTORY`: the directory holding `package.json`. Unset means the repository root.
-- `CD_BUILD_OUTPUT`: every path the deploy reads from the build, relative to `CD_WORKING_DIRECTORY`, separated by spaces. Set, the deploy ships exactly what CI built and checked, and does not build again. Unset, the deploy builds again. List hidden folders too: Astro with `@astrojs/cloudflare` needs `dist .wrangler/deploy`, because `.wrangler/deploy/config.json` points wrangler at the built `dist/server/wrangler.json`; without it wrangler would bundle the source entry instead. A Worker that wrangler bundles from source at deploy time has nothing to list. Leave it unset if the build reads variables of the `production` Environment (CI cannot see them), or puts native binaries in the output (CI and the deploy may run on different machines).
+- `CD_BUILD_OUTPUT`: every path the deploy reads from the build, relative to `CD_WORKING_DIRECTORY`, separated by spaces. Set, the deploy ships exactly what CI built and checked, and does not build again. Unset, the deploy builds again. The installer detects it (see `--build-output`). List hidden folders too: Astro with `@astrojs/cloudflare` needs `dist .wrangler/deploy`, because `.wrangler/deploy/config.json` points wrangler at the built `dist/server/wrangler.json`; without it wrangler would bundle the source entry instead. A Worker that wrangler bundles from source at deploy time has nothing to list. Leave it unset if the build reads variables of the `production` Environment (CI cannot see them), or puts native binaries in the output (CI and the deploy may run on different machines).
 
 Then:
 
@@ -359,6 +359,7 @@ Then:
 | `--visibility public\|private` | detected with `gh` | self-hosted runners are refused for public repos |
 | `--branch <name>` | `main` | branch that deploys to production |
 | `--working-directory <dir>` | `.` | directory holding `package.json`; set as `CD_WORKING_DIRECTORY` |
+| `--build-output <paths>` | detected | what the deploy reads from the build; set as `CD_BUILD_OUTPUT`. Detected: `@astrojs/cloudflare` in `package.json` gives `dist .wrangler/deploy`; anything else sets none (the deploy builds). `-` sets none |
 | `--app-client-id <id>` | | the organization's GitHub App (organization Administration: Read-only), so deploys use hosted minutes first; set as `CD_APP_CLIENT_ID`. Needs `--app-key-file` |
 | `--app-key-file <path>` | | the App's private key, stored as the repository secret `CD_APP_PRIVATE_KEY` (never printed) |
 | `--catch-up` | off | also write hourly `cd-catch-up.yml` (see below); event-driven `cd-catch-up-event.yml` is copied from `templates/` |

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added: the installer sets `CD_BUILD_OUTPUT` itself. `@astrojs/cloudflare` in `package.json` gives `dist .wrangler/deploy`, so a new Astro-on-Cloudflare repository ships CI's build from its first deploy. Other projects set none (the deploy builds), or pass `--build-output <paths>`.
+
 ## v0.5.4 (2026-12-09)
 
 - Added: the deploy ships what CI built and checked, without building again, when the repository variable `CD_BUILD_OUTPUT` lists the paths the deploy reads (for Astro on Cloudflare `dist .wrangler/deploy`). `build-artifact-path` now takes several paths, hidden folders included, packed with `tar` (upload-artifact dropped dot-folders and stripped the common parent). Unset keeps the build in the deploy.
