@@ -75,17 +75,21 @@ flowchart TD
     setup --> reuse{"CD_BUILD_OUTPUT set?"}
     reuse -- yes --> download("Unpack CI's build<br/>(no second build)")
     reuse -- no --> rebuild("Build")
-    download --> hook{"deploy:ci script<br/>in package.json?"}
-    rebuild --> hook
+    download --> emdash{"EmDash site with D1_DATABASE_ID and<br/>EMDASH_TARGET_FINGERPRINT?"}
+    rebuild --> emdash
+    emdash -- yes --> emmigrate("D1 restore point, then<br/>emdash migrate")
+    emdash -- no --> hook
+    emmigrate --> hook{"deploy:ci script<br/>in package.json?"}
     hook -- no --> wrangler("wrangler deploy")
     hook -- yes --> script("npm run deploy:ci<br/>with the variables and<br/>CD_DEPLOY_SECRETS")
+    wrangler --> emcheck("emdash migrate --check<br/>(EmDash sites)")
+    script --> emcheck
   end
 
   artifact -.-> download
   wrangler --> workers("Cloudflare Workers")
   script --> workers
-  wrangler --> migrate{"CD_MIGRATE_COMMAND set?"}
-  script --> migrate
+  emcheck --> migrate{"CD_MIGRATE_COMMAND set?"}
   migrate -- yes --> post("post-deploy.yml: run the command<br/>same environment, its own queue")
   migrate -- no --> end_(["done"])
 
@@ -97,8 +101,8 @@ flowchart TD
   classDef refused fill:#ffe4e6,stroke:#ec003f,color:#8b0836
   class pr_event,push_main,push_tag,dispatch_event,done,held,aside,end_,hostedrun,labelrun event
   class detect,install,phases,artifact ci
-  class dinstall,setup,download,rebuild,wrangler,script,post deploy
-  class gate,which,hold,where,tip,reuse,hook,migrate decision
+  class dinstall,setup,download,rebuild,wrangler,script,post,emmigrate,emcheck deploy
+  class gate,which,hold,where,tip,reuse,hook,migrate,emdash decision
   class workers target
   class blocked refused
 ```
@@ -341,7 +345,8 @@ This writes `.github/workflows/cd.yml`, which runs CI on every pull request and 
 
 - `CD_RUNS_ON`: runner labels as JSON, such as `["self-hosted","linux"]`. Unset means GitHub-hosted runners. Public repositories always use GitHub-hosted runners, whatever the variable says, on every event that carries the repository (scheduled runs do not, so never set it on a public repository).
 - `CD_WORKING_DIRECTORY`: the directory holding `package.json`. Unset means the repository root.
-- `CD_BUILD_OUTPUT`: every path the deploy reads from the build, relative to `CD_WORKING_DIRECTORY`, separated by spaces. Set, the deploy ships exactly what CI built and checked, and does not build again. Unset, the deploy builds again. The installer detects it (see `--build-output`). List hidden folders too: Astro with `@astrojs/cloudflare` needs `dist .wrangler/deploy`, because `.wrangler/deploy/config.json` points wrangler at the built `dist/server/wrangler.json`; without it wrangler would bundle the source entry instead. A Worker that wrangler bundles from source at deploy time has nothing to list. Leave it unset if the build reads variables of the `production` Environment (CI cannot see them), or puts native binaries in the output (CI and the deploy may run on different machines).
+- `CD_BUILD_OUTPUT`: every path the deploy reads from the build, relative to `CD_WORKING_DIRECTORY`, separated by spaces. Set, the deploy ships exactly what CI built and checked, and does not build again. Unset, the deploy builds again. The installer detects it (see `--build-output`). List hidden folders too: Astro with `@astrojs/cloudflare` needs `dist .wrangler/deploy`, because `.wrangler/deploy/config.json` points wrangler at the built `dist/server/wrangler.json`; without it wrangler would bundle the source entry instead. An EmDash site adds `.emdash`: the build writes the migration manifest there, and the deploy migrates with it. A Worker that wrangler bundles from source at deploy time has nothing to list. Leave it unset if the build reads variables of the `production` Environment (CI cannot see them), or puts native binaries in the output (CI and the deploy may run on different machines).
+- `D1_DATABASE_ID` and `EMDASH_TARGET_FINGERPRINT`: EmDash sites only, see [EmDash sites](#emdash-sites).
 
 Then:
 
@@ -359,7 +364,7 @@ Then:
 | `--visibility public\|private` | detected with `gh` | self-hosted runners are refused for public repos |
 | `--branch <name>` | `main` | branch that deploys to production |
 | `--working-directory <dir>` | `.` | directory holding `package.json`; set as `CD_WORKING_DIRECTORY` |
-| `--build-output <paths>` | detected | what the deploy reads from the build; set as `CD_BUILD_OUTPUT`. Detected: `@astrojs/cloudflare` in `package.json` gives `dist .wrangler/deploy`; anything else sets none (the deploy builds). `-` sets none |
+| `--build-output <paths>` | detected | what the deploy reads from the build; set as `CD_BUILD_OUTPUT`. Detected: `@astrojs/cloudflare` in `package.json` gives `dist .wrangler/deploy`, plus `.emdash` with `emdash`; anything else sets none (the deploy builds). `-` sets none. With `emdash`, the installer also sets `D1_DATABASE_ID` from the wrangler config |
 | `--app-client-id <id>` | | the organization's GitHub App (organization Administration: Read-only), so deploys use hosted minutes first; set as `CD_APP_CLIENT_ID`. Needs `--app-key-file` |
 | `--app-key-file <path>` | | the App's private key, stored as the repository secret `CD_APP_PRIVATE_KEY` (never printed) |
 | `--catch-up` | off | also write hourly `cd-catch-up.yml` (see below); event-driven `cd-catch-up-event.yml` is copied from `templates/` |
@@ -414,6 +419,13 @@ Installs, builds (or downloads the `build` artifact from `ci.yml`) and runs wran
 Secrets: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `CD_DEPLOY_SECRETS`. Keep them on the GitHub Environment and have the caller name them (`CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}`, as `cd.yml` does): inside the job GitHub then fills them from the environment. A caller with no `secrets:` block passes none, environment secrets included. Outputs: `deployment-url` (wrangler only), `deployed`.
 
 **Extension point, `deploy:ci`.** A repository whose deploy needs more than one wrangler command (a content sync, a gradual rollout, a smoke test with rollback) puts those steps in a `deploy:ci` script in `package.json`. The workflow runs it instead of wrangler, after install and build, with the repository variables, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` and every key of the environment secret `CD_DEPLOY_SECRETS` as environment variables (a secret wins a name clash; `GITHUB_TOKEN` is not passed), plus `DEPLOY_REF`, `DEPLOY_SHA` and `GH_TOKEN`, a read-only token for the repository that git also uses during the step (so `git fetch origin main` works in a private repository; install and build never see it). `CD_DEPLOY_SECRETS` is one JSON object holding the script's other secrets, e.g. `{"CMS_TOKEN": "..."}`: inside a reusable workflow GitHub resolves an environment secret only when the workflow names it, so a script's own secret names cannot be found otherwise. Each value is masked in the log. Repository variables reach the build step too, as in `ci.yml`. A non-zero exit fails the deploy, and `cd-notify.yml` opens the issue; write the details to `$GITHUB_STEP_SUMMARY`. The deploy logic stays in the repository's scripts, the workflow stays the standard one.
+
+**EmDash sites.** <a id="emdash-sites"></a>The deploy runs EmDash's [deployment-managed migrations](https://docs.emdashcms.com/deployment/core-migrations/) the way EmDash documents them: `emdash migrate` before the new code gets traffic, `emdash migrate --check` after. Core migrations only go forward, and deploying the previous code does not undo them, so a D1 [Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/) bookmark is printed first (in the log and the run summary), ready for `wrangler d1 time-travel restore <database> --bookmark=<bookmark>`. Restoring is a person's decision. It runs when `emdash` is a dependency and two repository variables are set:
+
+- `D1_DATABASE_ID`: the database's UUID or name. The installer reads it from the wrangler config.
+- `EMDASH_TARGET_FINGERPRINT`: build once, run `npx emdash migrate --status --account-id <account> --d1 <database>`, check the account and database it shows, and set the fingerprint it prints. EmDash refuses to migrate when the target no longer matches it.
+
+`CLOUDFLARE_API_TOKEN` needs D1 Edit. With either variable missing, the deploy warns and EmDash keeps migrating on the first request. In EmDash, content and schema live in D1 and are edited in the admin; the seed file is for first setup and local work only. Nothing in the deploy copies content.
 
 ### `post-deploy.yml`
 
@@ -571,6 +583,7 @@ Cloudflare and tooling:
 
 - [Cloudflare Workers: GitHub Actions](https://developers.cloudflare.com/workers/ci-cd/external-cicd/github-actions/): API token and account ID secrets.
 - [Wrangler commands](https://developers.cloudflare.com/workers/wrangler/commands/): `deploy`, `versions upload`, `--env`.
+- [EmDash core migrations](https://docs.emdashcms.com/deployment/core-migrations/): `emdash migrate` before the deploy, `--check` after, the target fingerprint. [D1 Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/): the restore point.
 - [Corepack](https://nodejs.org/api/corepack.html): pnpm and yarn versions from `packageManager`.
 - [actionlint](https://github.com/rhysd/actionlint) and [ShellCheck](https://www.shellcheck.net/): the self-test linters.
 - [Mermaid flowcharts on GitHub](https://docs.github.com/en/get-started/writing-on-github/working-with-advanced-formatting/creating-diagrams): how the diagrams above render.

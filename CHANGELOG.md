@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added: EmDash sites get EmDash's deployment-managed migrations in the deploy, as EmDash documents them: a D1 Time Travel restore point (printed), `emdash migrate` before the new code gets traffic, `emdash migrate --check` after. On when `emdash` is a dependency and the repository variables `D1_DATABASE_ID` and `EMDASH_TARGET_FINGERPRINT` are set; otherwise the deploy warns and nothing changes. The installer detects EmDash: it adds `.emdash` (the build's migration manifest) to `CD_BUILD_OUTPUT` and sets `D1_DATABASE_ID` from the wrangler config.
+
 ## v0.5.5 (2026-12-09)
 
 - Added: the installer sets `CD_BUILD_OUTPUT` itself. `@astrojs/cloudflare` in `package.json` gives `dist .wrangler/deploy`, so a new Astro-on-Cloudflare repository ships CI's build from its first deploy. Other projects set none (the deploy builds), or pass `--build-output <paths>`.
