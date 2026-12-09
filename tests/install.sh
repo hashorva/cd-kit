@@ -225,7 +225,7 @@ GH
     fail "auto warns when no runner is online"
   fi
 
-  fixture "$fx" "online:foo-ci" "online:mini-vm"
+  fixture "$fx" "online:foo-ci" "online:bar-ci"
   expect_err "auto refuses several label sets" auto PRIVATE "$fx" --target "$(new_repo)"
 
   fixture "$fx" "online:a*b"
