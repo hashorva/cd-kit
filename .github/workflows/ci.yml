@@ -114,6 +114,22 @@ jobs:
             bun)  bun install --frozen-lockfile ;;
           esac
 
+      # Repository and organization variables (never secrets) reach every later
+      # step, e.g. PUBLIC_* values a static build bakes in. Names GitHub reserves
+      # are skipped; a random delimiter keeps values from adding lines of their own.
+      - name: Repository variables as environment variables
+        env:
+          CD_VARS: ${{ toJSON(vars) }}
+        run: |
+          set -euo pipefail
+          eof="CD_KIT_$(od -An -tx1 -N12 /dev/urandom | tr -d ' \n')"
+          printf '%s' "$CD_VARS" | jq -r --arg eof "$eof" '
+            to_entries[]
+            | select(.key | test("^[A-Za-z_][A-Za-z0-9_]*$"))
+            | select(.key | test("^(GITHUB_|RUNNER_|ACTIONS_)|^NODE_OPTIONS$"; "i") | not)
+            | "\(.key)<<\($eof)\n\(.value | tostring)\n\($eof)"' >> "$GITHUB_ENV"
+          echo "Exported: $(printf '%s' "$CD_VARS" | jq -r 'keys | join(" ")')"
+
       - name: Lint
         env: { PM: "${{ steps.pm.outputs.name }}", SCRIPT: lint, CMD: "${{ inputs.lint-command }}" }
         run: |

@@ -356,5 +356,16 @@ assert 'ascii_downcase != "github_token"' in hook["run"]
 assert hook["run"].rstrip().endswith('"$PM" run deploy:ci')
 PY
 
+check "repository variables reach the CI scripts and the deploy build" python3 -I - "$root/.github/workflows/ci.yml" "$root/.github/workflows/deploy-cloudflare.yml" <<'PY'
+import sys, yaml
+for path, before in ((sys.argv[1], "Lint"), (sys.argv[2], "Download build artifact")):
+    jobs = yaml.safe_load(open(path))["jobs"]
+    steps = next(iter(jobs.values()))["steps"]
+    names = [s.get("name") for s in steps]
+    i = names.index("Repository variables as environment variables")
+    assert names[i + 1] == before, (path, names[i + 1])
+    assert "secrets" not in str(steps[i]["env"]), path
+PY
+
 [ "$fails" -eq 0 ] || { echo "$fails test(s) failed"; exit 1; }
 echo "all tests passed"
