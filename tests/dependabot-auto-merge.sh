@@ -61,6 +61,223 @@ check "policy inline (no checkout)" not grep -q 'actions/checkout@' "$wf"
 check "no setup-node" not grep -q 'setup-node@' "$wf"
 check "merge method MERGE via graphql" grep -q 'mergeMethod: "MERGE"' "$wf"
 check "tolerates already enabled auto-merge" grep -q 'already.*auto merge' "$wf"
+check "recovers unstable status when required checks pass" grep -q 'unstable status' "$wf"
+check "direct merge fallback uses merge method" grep -q 'merge_method: "merge"' "$wf"
+
+python3 -I - "$wf" "$work/enable.mjs" <<'PY'
+import re, sys, yaml
+doc = yaml.safe_load(open(sys.argv[1]))
+script = doc["jobs"]["auto-merge"]["steps"][1]["with"]["script"]
+script = re.sub(
+    r"const pullRequestId = \$\{\{.*?\}\};",
+    'const pullRequestId = "PR_id";',
+    script,
+    count=1,
+)
+script = re.sub(
+    r"const prNumber = Number\(\$\{\{.*?\}\}\);",
+    "const prNumber = 42;",
+    script,
+    count=1,
+)
+script = re.sub(
+    r"const owner = context\.repo\.owner;",
+    'const owner = "o";',
+    script,
+    count=1,
+)
+script = re.sub(
+    r"const repo = context\.repo\.repo;",
+    'const repo = "r";',
+    script,
+    count=1,
+)
+open(sys.argv[2], "w").write(script)
+PY
+
+cat > "$work/run-enable-tests.mjs" <<'TESTS'
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+
+const dir = dirname(fileURLToPath(import.meta.url));
+const extracted = readFileSync(join(dir, "enable.mjs"), "utf8");
+let api;
+globalThis.__cdKitExtractDependabotAutoMerge = (exports) => {
+  api = exports;
+};
+// eslint-disable-next-line no-new-func
+new Function(extracted)();
+if (!api) {
+  throw new Error("exports not registered");
+}
+
+const {
+  isUnstableStatus,
+  requiredCheckNodes,
+  requiredCheckPasses,
+  enableDependabotAutoMerge,
+} = api;
+
+const PR = { owner: "o", repo: "r", number: 42 };
+
+test("unstable GraphQL error is recognised from mocked message", () => {
+  const err = new Error("GraphqlResponseError: Pull request is in unstable status");
+  assert.equal(
+    isUnstableStatus([err.message]),
+    true,
+  );
+});
+
+test("required rollup helpers ignore optional failures", () => {
+  const rollup = {
+    contexts: {
+      nodes: [
+        {
+          __typename: "CheckRun",
+          isRequired: true,
+          status: "COMPLETED",
+          conclusion: "SUCCESS",
+        },
+        {
+          __typename: "CheckRun",
+          isRequired: false,
+          status: "COMPLETED",
+          conclusion: "FAILURE",
+        },
+      ],
+    },
+  };
+  assert.equal(requiredCheckNodes(rollup).length, 1);
+  assert.equal(requiredCheckPasses(requiredCheckNodes(rollup)[0]), true);
+});
+
+test("unstable enable falls back to direct merge when required checks are green", async () => {
+  const logs = [];
+  const core = {
+    info: (m) => logs.push(["info", m]),
+    warning: (m) => logs.push(["warning", m]),
+    error: (m) => logs.push(["error", m]),
+  };
+  const graphqlCalls = [];
+  const mergeCalls = [];
+  const github = {
+    graphql: async (query, vars) => {
+      graphqlCalls.push({ query, vars });
+      if (/enablePullRequestAutoMerge/.test(query)) {
+        const error = new Error("Pull request is in unstable status");
+        error.errors = [{ message: "Pull request is in unstable status" }];
+        throw error;
+      }
+      return {
+        repository: {
+          pullRequest: {
+            commits: {
+              nodes: [
+                {
+                  commit: {
+                    statusCheckRollup: {
+                      contexts: {
+                        nodes: [
+                          {
+                            __typename: "CheckRun",
+                            isRequired: true,
+                            status: "COMPLETED",
+                            conclusion: "SUCCESS",
+                          },
+                          {
+                            __typename: "CheckRun",
+                            isRequired: false,
+                            status: "COMPLETED",
+                            conclusion: "FAILURE",
+                          },
+                        ],
+                      },
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        },
+      };
+    },
+    rest: {
+      pulls: {
+        merge: async (opts) => {
+          mergeCalls.push(opts);
+        },
+      },
+    },
+  };
+
+  const outcome = await enableDependabotAutoMerge(github, core, {
+    pullRequestId: "PR_1",
+    prNumber: PR.number,
+    owner: PR.owner,
+    repo: PR.repo,
+  });
+  assert.equal(outcome, "merged-directly");
+  assert.equal(graphqlCalls.length, 2);
+  assert.equal(mergeCalls.length, 1);
+  assert.equal(mergeCalls[0].pull_number, PR.number);
+  assert.ok(logs.some(([, m]) => /merging directly/i.test(m)));
+});
+
+test("unstable enable still fails when a required check is red", async () => {
+  const github = {
+    graphql: async (query) => {
+      if (/enablePullRequestAutoMerge/.test(query)) {
+        throw new Error("Pull request is in unstable status");
+      }
+      return {
+        repository: {
+          pullRequest: {
+            commits: {
+              nodes: [
+                {
+                  commit: {
+                    statusCheckRollup: {
+                      contexts: {
+                        nodes: [
+                          {
+                            __typename: "CheckRun",
+                            isRequired: true,
+                            status: "COMPLETED",
+                            conclusion: "FAILURE",
+                          },
+                        ],
+                      },
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        },
+      };
+    },
+    rest: { pulls: { merge: async () => assert.fail("must not merge") } },
+  };
+  await assert.rejects(
+    () =>
+      enableDependabotAutoMerge(github, { info() {}, warning() {}, error() {} }, {
+        pullRequestId: "PR_1",
+        prNumber: PR.number,
+        owner: PR.owner,
+        repo: PR.repo,
+      }),
+  );
+});
+TESTS
+
+if ! node --test "$work/run-enable-tests.mjs"; then
+  fail "enable auto-merge behavioural tests"
+else
+  pass "enable auto-merge behavioural tests"
+fi
 check "template triggers on pull_request" grep -q '^on: pull_request' "$tpl"
 check "template metadata uses __RUNS_ON__" grep -q 'runs-on: __RUNS_ON__' "$tpl"
 check "template metadata job pull-requests read" python3 -I - "$tpl" <<'PY'

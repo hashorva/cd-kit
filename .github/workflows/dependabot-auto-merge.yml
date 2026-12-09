@@ -153,34 +153,182 @@ jobs:
           github-token: ${{ github.token }}
           script: |
             const pullRequestId = ${{ toJSON(inputs.pull-request-id) }};
-            try {
-              await github.graphql(
-                `mutation($pullRequestId: ID!, $mergeMethod: PullRequestMergeMethod!) {
-                  enablePullRequestAutoMerge(
-                    input: { pullRequestId: $pullRequestId, mergeMethod: $mergeMethod }
-                  ) {
-                    pullRequest { number }
-                  }
-                }`,
-                { pullRequestId, mergeMethod: "MERGE" },
-              );
-              core.info(
-                `Auto-merge enabled (merge commit) for PR #${{ inputs.pr-number }}`,
-              );
-            } catch (error) {
-              const messages = [
+            const prNumber = Number(${{ toJSON(inputs.pr-number) }});
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+
+            function errorMessages(error) {
+              return [
                 error instanceof Error ? error.message : String(error),
                 ...(Array.isArray(error?.errors)
                   ? error.errors.map((entry) => entry?.message ?? "")
                   : []),
-              ];
-              if (
-                messages.some((message) =>
-                  /auto merge.*already|already.*auto merge/i.test(message),
-                )
-              ) {
-                core.info("Auto-merge is already enabled for this pull request");
-                return;
+              ].filter(Boolean);
+            }
+
+            function isAlreadyEnabled(messages) {
+              return messages.some((message) =>
+                /auto merge.*already|already.*auto merge/i.test(message),
+              );
+            }
+
+            function isUnstableStatus(messages) {
+              return messages.some((message) =>
+                /unstable status/i.test(message),
+              );
+            }
+
+            function requiredCheckNodes(rollup) {
+              const nodes = rollup?.contexts?.nodes ?? [];
+              return nodes.filter((node) => node?.isRequired === true);
+            }
+
+            function requiredCheckPasses(node) {
+              if (node.__typename === "CheckRun") {
+                return (
+                  node.status === "COMPLETED" &&
+                  (node.conclusion === "SUCCESS" || node.conclusion === "NEUTRAL")
+                );
               }
-              throw error;
+              if (node.__typename === "StatusContext") {
+                return node.state === "SUCCESS";
+              }
+              return false;
+            }
+
+            async function requiredChecksPass(gh, pr) {
+              const { repository } = await gh.graphql(
+                `query($owner: String!, $repo: String!, $number: Int!) {
+                  repository(owner: $owner, name: $repo) {
+                    pullRequest(number: $number) {
+                      commits(last: 1) {
+                        nodes {
+                          commit {
+                            statusCheckRollup {
+                              contexts(first: 100) {
+                                nodes {
+                                  __typename
+                                  ... on CheckRun {
+                                    isRequired(pullRequestNumber: $number)
+                                    status
+                                    conclusion
+                                  }
+                                  ... on StatusContext {
+                                    isRequired(pullRequestNumber: $number)
+                                    state
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }`,
+                { owner: pr.owner, repo: pr.repo, number: pr.number },
+              );
+              const rollup =
+                repository?.pullRequest?.commits?.nodes?.[0]?.commit
+                  ?.statusCheckRollup;
+              const required = requiredCheckNodes(rollup);
+              if (required.length === 0) {
+                return false;
+              }
+              return required.every(requiredCheckPasses);
+            }
+
+            async function mergePullRequestDirectly(gh, coreApi, pr) {
+              try {
+                await gh.rest.pulls.merge({
+                  owner: pr.owner,
+                  repo: pr.repo,
+                  pull_number: pr.number,
+                  merge_method: "merge",
+                });
+                coreApi.info(
+                  `Merged PR #${pr.number} directly (merge commit); required checks are green`,
+                );
+              } catch (error) {
+                const messages = errorMessages(error);
+                if (
+                  messages.some((message) =>
+                    /(?:pull request|pr).*(?:already|was) merged|no commits between/i.test(
+                      message,
+                    ),
+                  )
+                ) {
+                  coreApi.info(`PR #${pr.number} is already merged`);
+                  return;
+                }
+                throw error;
+              }
+            }
+
+            async function enableDependabotAutoMerge(gh, coreApi, options) {
+              const pr = {
+                owner: options.owner,
+                repo: options.repo,
+                number: options.prNumber,
+              };
+              try {
+                await gh.graphql(
+                  `mutation($pullRequestId: ID!, $mergeMethod: PullRequestMergeMethod!) {
+                    enablePullRequestAutoMerge(
+                      input: { pullRequestId: $pullRequestId, mergeMethod: $mergeMethod }
+                    ) {
+                      pullRequest { number }
+                    }
+                  }`,
+                  {
+                    pullRequestId: options.pullRequestId,
+                    mergeMethod: "MERGE",
+                  },
+                );
+                coreApi.info(
+                  `Auto-merge enabled (merge commit) for PR #${pr.number}`,
+                );
+                return "enabled";
+              } catch (error) {
+                const messages = errorMessages(error);
+                if (isAlreadyEnabled(messages)) {
+                  coreApi.info("Auto-merge is already enabled for this pull request");
+                  return "already-enabled";
+                }
+                if (isUnstableStatus(messages)) {
+                  if (await requiredChecksPass(gh, pr)) {
+                    coreApi.warning(
+                      "Auto-merge rejected unstable status; required checks are green — merging directly",
+                    );
+                    await mergePullRequestDirectly(gh, coreApi, pr);
+                    return "merged-directly";
+                  }
+                  coreApi.error(
+                    "Pull request is unstable and required checks are not all green; not merging",
+                  );
+                }
+                throw error;
+              }
+            }
+
+            const exportsForTests = {
+              errorMessages,
+              isAlreadyEnabled,
+              isUnstableStatus,
+              requiredCheckNodes,
+              requiredCheckPasses,
+              requiredChecksPass,
+              mergePullRequestDirectly,
+              enableDependabotAutoMerge,
+            };
+
+            if (typeof globalThis.__cdKitExtractDependabotAutoMerge === "function") {
+              globalThis.__cdKitExtractDependabotAutoMerge(exportsForTests);
+            } else {
+              return enableDependabotAutoMerge(github, core, {
+                pullRequestId,
+                prNumber,
+                owner,
+                repo,
+              });
             }
