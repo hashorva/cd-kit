@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added: the deploy ships what CI built and checked, without building again, when the repository variable `CD_BUILD_OUTPUT` lists the paths the deploy reads (for Astro on Cloudflare `dist .wrangler/deploy`). `build-artifact-path` now takes several paths, hidden folders included, packed with `tar` (upload-artifact dropped dot-folders and stripped the common parent). Unset keeps the build in the deploy.
+
 ## v0.5.3 (2026-12-09)
 
 - Fixed: a `deploy:ci` script could not reach its own private repository: the checkout keeps no credentials. During that step only, it now gets `GH_TOKEN` (read-only) and git uses it for the repository, so `git fetch origin main` works; install and build still never see a token.

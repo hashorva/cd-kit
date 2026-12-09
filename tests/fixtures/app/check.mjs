@@ -3,7 +3,7 @@
 // project needs, the way GitHub actually runs the reusable workflows. The values
 // are fake and public (cd-kit-self-test environment and repository variables).
 import { execFileSync } from "node:child_process";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 
 const stage = process.argv[2];
 const failures = [];
@@ -16,7 +16,26 @@ const git = (...args) => execFileSync("git", args, { encoding: "utf8", stdio: ["
 // Every stage: repository variables reach the scripts (ci.yml and the deploy build).
 check(process.env.CD_SELF_TEST_VAR === "from-repository", "repository variable CD_SELF_TEST_VAR is an environment variable");
 
+// The build writes a normal folder and a hidden one (like Astro's dist/ and
+// .wrangler/deploy/), each stamped with the commit and the job that built them.
+const outputs = ["out/build.json", ".gen/deploy/config.json"];
+if (stage === "build") {
+	const stamp = JSON.stringify({ sha: git("rev-parse", "HEAD"), job: process.env.GITHUB_JOB });
+	for (const file of outputs) {
+		mkdirSync(file.slice(0, file.lastIndexOf("/")), { recursive: true });
+		writeFileSync(file, stamp);
+	}
+	check(true, `wrote ${outputs.join(" and ")} in job ${process.env.GITHUB_JOB}`);
+}
+
 if (stage === "deploy") {
+	// The deploy ships what CI built and checked: both outputs arrive from the ci job,
+	// hidden folder included, and the deploy does not build again.
+	for (const file of outputs) {
+		const stamp = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
+		check(stamp.sha === git("rev-parse", "HEAD") && stamp.job === "ci", `${file} is CI's build of this commit (got ${JSON.stringify(stamp)})`);
+	}
+
 	// Environment secrets, named by the caller as templates/cd.yml names them.
 	check(process.env.CLOUDFLARE_API_TOKEN === "self-test-not-a-real-token", "CLOUDFLARE_API_TOKEN from the environment");
 	check(process.env.SELF_TEST_SECRET === "line one\nline two", "CD_DEPLOY_SECRETS keys become variables (multi-line kept)");

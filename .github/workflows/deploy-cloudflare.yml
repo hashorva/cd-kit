@@ -69,7 +69,10 @@ on:
         type: string
         default: ""
       build-artifact-path:
-        description: Download the "build" artifact from ci.yml into this path (relative to working-directory) instead of building again.
+        description: >-
+          The same paths as ci.yml's build-artifact-path. Non-empty: unpack the
+          "build" artifact from ci.yml into working-directory and skip the build,
+          so the deploy ships what CI checked. Empty: build here.
         type: string
         default: ""
       production-branch:
@@ -217,7 +220,17 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: build
-          path: ${{ inputs.working-directory }}/${{ inputs.build-artifact-path }}
+          path: ${{ runner.temp }}/cd-build
+
+      - name: Unpack CI's build
+        if: steps.tip.outputs.stale == 'false' && inputs.build-artifact-path != ''
+        env:
+          PATHS: ${{ inputs.build-artifact-path }}
+        run: |
+          read -r -d '' -a paths <<<"$PATHS" || true
+          rm -rf -- "${paths[@]}"
+          tar -xzf "$RUNNER_TEMP/cd-build/build.tgz"
+          echo "Unpacked CI's build: ${paths[*]}"
 
       - name: Build
         if: steps.tip.outputs.stale == 'false' && inputs.build-artifact-path == ''

@@ -78,6 +78,7 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       working-directory: tests/fixtures/app
+      build-artifact-path: out .gen/deploy
 
   e2e-deploy:
     needs: e2e-ci
@@ -85,6 +86,7 @@ jobs:
     with:
       working-directory: tests/fixtures/app
       environment: cd-kit-self-test
+      build-artifact-path: out .gen/deploy
     # Must match the deploy job of templates/cd.yml (tests/install.sh checks it).
     secrets:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
