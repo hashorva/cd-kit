@@ -6,6 +6,16 @@ It packages versioned GitHub Actions reusable workflows and an installer that ad
 
 This repository is public. Public repositories stay on GitHub-hosted runners. Private repositories may pass their own self-hosted runner labels through a `runs-on` input.
 
+## The method
+
+cd-kit is a way to get every change to production as fast and as safely as possible. It comes from daily practice and from Valentina Servile's book *Continuous Deployment* (O'Reilly, 2024).
+
+- **One small change per pull request, ideally one commit.** A small change is quick to review, quick to test and cheap to roll back.
+- **Every merge to the production branch deploys to production**, with no manual step, so that branch is always deployable.
+- **Deploying is not releasing.** Unfinished work ships hidden behind a feature flag and is switched on separately.
+- **The pipeline is the only way to production, and it is fast.** CI runs on every push, and `gate` is the one required check.
+- **Roll back by deploying an older tag.** Database changes expand first and contract later, so a rollback never breaks the data.
+
 ## The standard
 
 cd-kit is a standard, not a menu. Every repository that uses it is built, checked and deployed the same way, and stays **portable**: it can move from a personal account to an organization, back again, or to another organization with a plain GitHub transfer, and keep working with no change to its files or settings. A repository follows the standard when all of this holds:
