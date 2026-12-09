@@ -60,8 +60,29 @@ check "gate runs on the same runs-on variable" \
   grep -qF "runs-on: \${{ fromJSON(github.event.repository.visibility != 'public' && vars.CD_RUNS_ON" "$wf"
 check "deploys on vX.Y.Z tags too" grep -qF 'tags: ["v[0-9]+.[0-9]+.[0-9]+"]' "$wf"
 check "deploy can be held with CD_DEPLOY_ENABLED" grep -qF "vars.CD_DEPLOY_ENABLED != 'false'" "$wf"
-check "no repo-level secrets passed (environment-only)" not grep -q '^ *secrets:' "$wf"
-check "default template does not call pick-runner" not grep -q pick-runner "$wf"
+check "only the picker gets repo-level secrets (deploy secrets stay on the environment)" python3 -I - "$wf" <<'PY'
+import sys, yaml
+jobs = yaml.safe_load(open(sys.argv[1]))["jobs"]
+with_secrets = {name for name, job in jobs.items() if "secrets" in job}
+assert with_secrets == {"pick"}, with_secrets
+assert set(jobs["pick"]["secrets"]) == {"APP_PRIVATE_KEY", "BILLING_READ_TOKEN"}
+PY
+check "picker skips pull requests, public repos and repos without CD_RUNS_ON" python3 -I - "$wf" <<'PY'
+import sys, yaml
+cond = yaml.safe_load(open(sys.argv[1]))["jobs"]["pick"]["if"]
+for part in ("github.event_name != 'pull_request'", "visibility != 'public'", "vars.CD_RUNS_ON != ''"):
+    assert part in cond, part
+PY
+check "deploy and release run where the picker says, CD_RUNS_ON otherwise" python3 -I - "$wf" <<'PY'
+import sys, yaml
+jobs = yaml.safe_load(open(sys.argv[1]))["jobs"]
+for name in ("deploy", "release"):
+    job = jobs[name]
+    assert job["needs"] == ["gate", "pick"], name
+    assert "needs.gate.result == 'success'" in job["if"], name
+    assert job["with"]["runs-on"].startswith("${{ needs.pick.outputs.runs-on || ("), name
+assert "needs" not in jobs["pick"]
+PY
 check "no catch-up file by default" test ! -e "$repo/.github/workflows/cd-catch-up.yml"
 
 expect_err "refuses to overwrite without --force" bash "$installer" --ref v0 --target "$repo"
@@ -144,6 +165,16 @@ fi
 out=$(bash "$installer" --ref v0 --target "$(new_repo)" --runs-on '["a&b"]' --visibility private --dry-run)
 check "& survives in the variable" grep -qF 'CD_RUNS_ON=["a&b"]' <<<"$out"
 
+keyfile=$(mktemp)
+echo "not-a-real-key-for-tests" > "$keyfile"
+out=$(bash "$installer" --ref v0 --target "$(new_repo)" --app-client-id Iv1.test --app-key-file "$keyfile" --dry-run)
+check "dry-run names the App variable" grep -qF 'repository variable CD_APP_CLIENT_ID=Iv1.test' <<<"$out"
+check "dry-run names the App secret" grep -qF 'repository secret CD_APP_PRIVATE_KEY from' <<<"$out"
+check "dry-run never prints the key" not grep -qF not-a-real-key <<<"$out"
+expect_err "--app-client-id needs --app-key-file" bash "$installer" --ref v0 --target "$(new_repo)" --app-client-id Iv1.test
+expect_err "--app-key-file must be readable" \
+  bash "$installer" --ref v0 --target "$(new_repo)" --app-client-id Iv1.test --app-key-file /nonexistent.pem
+
 # --runner auto, against a stand-in gh. The stand-in applies the installer's
 # real --jq filter to a fixture with jq, so the filter itself is tested too.
 if command -v jq >/dev/null 2>&1; then
@@ -160,6 +191,9 @@ case "$1" in
   variable)
     [ -n "${FAKE_GH_LOG:-}" ] || exit 1
     echo "$*" >> "$FAKE_GH_LOG" ;;
+  secret)
+    [ -n "${FAKE_GH_LOG:-}" ] || exit 1
+    echo "$* stdin=$(cat)" >> "$FAKE_GH_LOG" ;;
   api)
     [ "${FAKE_GH_API_FAIL:-0}" != 1 ] || exit 1
     [ "$2" = "repos/$FAKE_GH_REPO/actions/runners" ] || exit 1
@@ -257,6 +291,13 @@ GH
     env FAKE_GH_API_FAIL=1 PATH="$fakebin:$PATH" FAKE_GH_REPO=acme/app FAKE_GH_VISIBILITY=PRIVATE \
     FAKE_GH_RUNNERS="$fx" bash "$installer" --ref v0 --runner auto --target "$(new_repo)"
   expect_err "auto refuses when visibility is unknown" auto "" "$fx" --target "$(new_repo)"
+
+  : > "$ghlog"
+  PATH="$fakebin:$PATH" FAKE_GH_REPO=acme/app FAKE_GH_LOG="$ghlog" \
+    bash "$installer" --ref v0 --target "$(new_repo)" --app-client-id Iv1.test --app-key-file "$keyfile" >/dev/null 2>&1
+  check "sets the App variable" grep -qF 'variable set CD_APP_CLIENT_ID --body Iv1.test -R acme/app' "$ghlog"
+  check "sets the App key as a repository secret from the file" \
+    grep -qF 'secret set CD_APP_PRIVATE_KEY -R acme/app stdin=not-a-real-key-for-tests' "$ghlog"
 else
   echo "skip - --runner auto tests (jq not installed)"
 fi
