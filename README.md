@@ -23,10 +23,10 @@ cd-kit is a standard, not a menu. Every repository that uses it is built, checke
 1. **Workflows come from cd-kit.** The repository holds only the caller files from `templates/`, pinned to `@v0`. Repositories differ only in inputs and repository variables, never in copied workflow logic. A need the kit does not cover is added to cd-kit, not to one repository.
 2. **Everything it needs moves with it.** A transfer keeps a repository's files, repository variables, environments with their secrets, and rulesets. Use nothing else:
    - Deploy secrets (`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`) on the `production` environment (and `preview`, if the repository has one), never as repository secrets.
-   - Settings in repository variables: `CD_RUNS_ON`, `CD_WORKING_DIRECTORY`, `CD_DEPLOY_ENABLED`, `CD_MIGRATE_COMMAND`.
+   - Settings in repository variables: `CD_RUNS_ON`, `CD_WORKING_DIRECTORY`, `CD_DEPLOY_ENABLED`, `CD_MIGRATE_COMMAND`, `CD_APP_CLIENT_ID`; the App key in the repository secret `CD_APP_PRIVATE_KEY`.
    - Branch rules as repository rulesets: the production branch requires the `gate` check.
    - No organization-level secrets or variables, no personal access tokens and no runners registered on the repository. None of them move with a transfer.
-3. **Runners by label only.** Private repositories run on the owner's self-hosted labels, served by an ephemeral pool that registers one runner per job. Any owner can connect the same pool, so no runner is tied to one repository. Public repositories run on GitHub-hosted runners. Where the plan includes hosted minutes, short jobs such as deploys can use them first (`pick-runner.yml`).
+3. **Runners by label only.** Private repositories run on the owner's self-hosted labels, served by an ephemeral pool that registers one runner per job. Any owner can connect the same pool, so no runner is tied to one repository. Public repositories run on GitHub-hosted runners. Deploys use the owner's included hosted minutes first and then the self-hosted labels: `cd.yml` asks `pick-runner.yml`, in parallel with CI.
 4. **Cloudflare by token.** Deploys go through `deploy-cloudflare.yml` with a Cloudflare account API token, one per repository and environment, named `<repository>-<environment>`. No Cloudflare Git connection: it is installed per GitHub owner and breaks on a transfer.
 
 A repository that still carries its own workflows, repository secrets or registered runners does not follow the standard yet. Move it piece by piece; each piece above is independent.
@@ -39,7 +39,7 @@ Known gaps in cd-kit, to be replaced:
 
 ## How it works
 
-The installer writes one caller workflow, `cd.yml`, into the consuming repository. It calls cd-kit's reusable workflows at the pinned tag: `ci.yml` on every run, an always-running `gate` job that reports CI's result under one stable name, then `deploy-cloudflare.yml` for a push to the production branch or a `vX.Y.Z` tag. An older tag is a rollback. A deploy can be held with the repository variable `CD_DEPLOY_ENABLED=false` (unset deploys). After a successful deploy, `post-deploy.yml` runs the optional command in `CD_MIGRATE_COMMAND`.
+The installer writes one caller workflow, `cd.yml`, into the consuming repository. It calls cd-kit's reusable workflows at the pinned tag: `ci.yml` on every run, an always-running `gate` job that reports CI's result under one stable name, then `deploy-cloudflare.yml` for a push to the production branch or a `vX.Y.Z` tag. An older tag is a rollback. In a private repository with `CD_RUNS_ON`, a `pick` job runs in parallel with CI and chooses where the deploy runs: GitHub-hosted while the owner's included minutes last, then `CD_RUNS_ON` (see `pick-runner.yml` below; without a credential it answers `CD_RUNS_ON`). A deploy can be held with the repository variable `CD_DEPLOY_ENABLED=false` (unset deploys). After a successful deploy, `post-deploy.yml` runs the optional command in `CD_MIGRATE_COMMAND`.
 
 ```mermaid
 %%{init: {"theme": "base", "themeVariables": {"fontFamily": "ui-sans-serif, system-ui, sans-serif", "lineColor": "#62748e", "primaryTextColor": "#0f172b", "edgeLabelBackground": "#f1f5f9", "clusterBkg": "#f8fafc", "clusterBorder": "#cad5e2", "titleColor": "#314158"}}}%%
@@ -59,7 +59,9 @@ flowchart TD
   which -- "pull request" --> done(["CI only"])
   which -- "push or manual run on main,<br/>or a vX.Y.Z tag" --> hold{"CD_DEPLOY_ENABLED<br/>== false?"}
   hold -- yes --> held(["deploy held"])
-  hold -- "no (or unset)" --> dinstall
+  hold -- "no (or unset)" --> where{"pick (in parallel with CI):<br/>private, CD_RUNS_ON set and<br/>included minutes left?"}
+  where -- yes --> hostedrun(["deploy on GitHub-hosted"]) --> dinstall
+  where -- "no (or public, or no credential)" --> labelrun(["deploy on CD_RUNS_ON<br/>(GitHub-hosted if public)"]) --> dinstall
 
   subgraph deploy ["deploy-cloudflare.yml"]
     direction TB
@@ -85,15 +87,15 @@ flowchart TD
   classDef decision fill:#fef3c6,stroke:#e17100,color:#7b3306
   classDef target fill:#ffedd4,stroke:#f54900,color:#7e2a0c
   classDef refused fill:#ffe4e6,stroke:#ec003f,color:#8b0836
-  class trigger,done,held,aside,end_ event
+  class trigger,done,held,aside,end_,hostedrun,labelrun event
   class detect,install,phases,artifact ci
   class dinstall,setup,download,rebuild,wrangler,post deploy
-  class gate,which,hold,tip,reuse,migrate decision
+  class gate,which,hold,where,tip,reuse,migrate decision
   class workers target
   class blocked refused
 ```
 
-Merges made with `GITHUB_TOKEN` (such as Dependabot auto-merge) start no workflow on `main`. The opt-in catch-up closes that gap, and the opt-in runner picker chooses hosted or self-hosted runners for a private repository:
+Merges made with `GITHUB_TOKEN` (such as Dependabot auto-merge) start no workflow on `main`. The opt-in catch-up closes that gap, and the runner picker (built into `cd.yml`) chooses hosted or self-hosted runners for a private repository's deploy:
 
 ```mermaid
 %%{init: {"theme": "base", "themeVariables": {"fontFamily": "ui-sans-serif, system-ui, sans-serif", "lineColor": "#62748e", "primaryTextColor": "#0f172b", "edgeLabelBackground": "#f1f5f9", "clusterBkg": "#f8fafc", "clusterBorder": "#cad5e2", "titleColor": "#314158"}}}%%
@@ -114,7 +116,7 @@ flowchart LR
   end
   dispatch --> runs
 
-  subgraph pick ["pick-runner.yml (opt-in, runs on self-hosted)"]
+  subgraph pick ["pick-runner.yml (in cd.yml, runs on self-hosted)"]
     direction TB
     pub{"repository public<br/>or unknown?"} -- yes --> hosted1(["hosted runner"])
     pub -- no --> token{"GitHub App or BILLING_READ_TOKEN<br/>and usage readable?"}
@@ -310,6 +312,8 @@ Then:
 | `--visibility public\|private` | detected with `gh` | self-hosted runners are refused for public repos |
 | `--branch <name>` | `main` | branch that deploys to production |
 | `--working-directory <dir>` | `.` | directory holding `package.json`; set as `CD_WORKING_DIRECTORY` |
+| `--app-client-id <id>` | | the organization's GitHub App (organization Administration: Read-only), so deploys use hosted minutes first; set as `CD_APP_CLIENT_ID`. Needs `--app-key-file` |
+| `--app-key-file <path>` | | the App's private key, stored as the repository secret `CD_APP_PRIVATE_KEY` (never printed) |
 | `--catch-up` | off | also write hourly `cd-catch-up.yml` (see below); event-driven `cd-catch-up-event.yml` is copied from `templates/` |
 | `--notify` | off | also write `cd-notify.yml` (see below) |
 | `--force` | | overwrite an existing `cd.yml` (use to upgrade) |
@@ -439,15 +443,16 @@ jobs:
 
 ### `pick-runner.yml`
 
-For **private** repos: spend the included GitHub-hosted minutes first, then fall back to self-hosted. Meant for short jobs such as deploys: checks stay on self-hosted runners. Opt in by calling it with no `needs:`, so it runs in parallel with the checks, and pass its output to the deploy only; the installed template keeps a static `runs-on`.
+For **private** repos: spend the included GitHub-hosted minutes first, then fall back to self-hosted. Meant for short jobs such as deploys: checks stay on self-hosted runners. The installed `cd.yml` already calls it for deploys and releases, with no `needs:`, so it runs in parallel with CI; it is skipped for pull requests, public repositories and repositories without `CD_RUNS_ON`. A hand-written caller looks like this:
 
 ```yaml
   pick:
     uses: hashorva/cd-kit/.github/workflows/pick-runner.yml@v0
     with:
-      app-client-id: ${{ vars.AUTOMATION_APP_CLIENT_ID }}
+      self-hosted-labels: ${{ vars.CD_RUNS_ON }}
+      app-client-id: ${{ vars.CD_APP_CLIENT_ID }}
     secrets:
-      APP_PRIVATE_KEY: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY }}
+      APP_PRIVATE_KEY: ${{ secrets.CD_APP_PRIVATE_KEY }}
   deploy:
     needs: [ci, pick]
     uses: hashorva/cd-kit/.github/workflows/deploy-cloudflare.yml@v0

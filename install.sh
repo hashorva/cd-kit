@@ -26,6 +26,8 @@ force=0
 dry_run=0
 catch_up=0
 notify=0
+app_client_id=""
+app_key_file=""
 
 usage() {
   cat <<EOF
@@ -52,6 +54,12 @@ Options:
                            Self-hosted runners are refused for public repos.
   --branch <name>          Branch that deploys to production (default: main)
   --working-directory <d>  Directory holding package.json (default: .)
+  --app-client-id <id>     Client ID of the organization's GitHub App (organization
+                           Administration: Read-only), so deploys use the included
+                           GitHub-hosted minutes first. Sets the repository variable
+                           CD_APP_CLIENT_ID. Needs --app-key-file.
+  --app-key-file <path>    The App's private key (.pem); stored as the repository
+                           secret CD_APP_PRIVATE_KEY, never printed
                            Set as the repository variable CD_WORKING_DIRECTORY.
   --catch-up               Also write cd-catch-up.yml, an hourly job that starts
                            listed workflows for a branch tip no run picked up
@@ -82,6 +90,8 @@ while [ $# -gt 0 ]; do
     --visibility) need_arg "$@"; visibility="$2"; shift 2 ;;
     --branch) need_arg "$@"; branch="$2"; shift 2 ;;
     --working-directory) need_arg "$@"; working_directory="$2"; shift 2 ;;
+    --app-client-id) need_arg "$@"; app_client_id="$2"; shift 2 ;;
+    --app-key-file) need_arg "$@"; app_key_file="$2"; shift 2 ;;
     --catch-up) catch_up=1; shift ;;
     --notify) notify=1; shift ;;
     --force) force=1; shift ;;
@@ -94,6 +104,10 @@ done
 # --- validate inputs -------------------------------------------------------
 
 [ -n "$ref" ] || { usage >&2; die "--ref is required (pin a release tag, e.g. v0)"; }
+if [ -n "$app_client_id" ] || [ -n "$app_key_file" ]; then
+  [ -n "$app_client_id" ] && [ -n "$app_key_file" ] || die "--app-client-id and --app-key-file go together"
+  [ -r "$app_key_file" ] || die "cannot read the App key file $app_key_file"
+fi
 case "$ref" in
   main|master|HEAD) die "--ref must be a release tag, not a branch ($ref)" ;;
 esac
@@ -261,6 +275,15 @@ if [ "$working_directory" != "." ]; then
   variables="${variables:+$variables
 }CD_WORKING_DIRECTORY=$working_directory"
 fi
+if [ -n "$app_client_id" ]; then
+  variables="${variables:+$variables
+}CD_APP_CLIENT_ID=$app_client_id"
+fi
+
+repo_name() {
+  command -v gh >/dev/null 2>&1 || return 0
+  (cd "$target" && gh repo view --json nameWithOwner -q .nameWithOwner) 2>/dev/null || true
+}
 
 set_variables() {
   local repo="" line name value failed=0
@@ -271,9 +294,7 @@ set_variables() {
     done
     return 0
   fi
-  if command -v gh >/dev/null 2>&1; then
-    repo=$( (cd "$target" && gh repo view --json nameWithOwner -q .nameWithOwner) 2>/dev/null || true)
-  fi
+  repo=$(repo_name)
   while IFS= read -r line; do
     name=${line%%=*}; value=${line#*=}
     if [ -n "$repo" ] && gh variable set "$name" --body "$value" -R "$repo" >/dev/null 2>&1; then
@@ -289,6 +310,26 @@ EOF2
   [ "$failed" -eq 0 ] || info "  until then, jobs run on GitHub-hosted runners from the repository root"
 }
 set_variables
+
+# The App key is a repository secret (it moves with the repository). Its value
+# goes from the file to gh on stdin and is never printed.
+set_app_key() {
+  local repo
+  [ -n "$app_key_file" ] || return 0
+  if [ "$dry_run" -eq 1 ]; then
+    printf '# repository secret CD_APP_PRIVATE_KEY from %s\n' "$app_key_file"
+    return 0
+  fi
+  repo=$(repo_name)
+  if [ -n "$repo" ] && gh secret set CD_APP_PRIVATE_KEY -R "$repo" < "$app_key_file" >/dev/null 2>&1; then
+    info "set repository secret CD_APP_PRIVATE_KEY on $repo"
+  else
+    info "warning: could not set the repository secret CD_APP_PRIVATE_KEY; set it yourself:"
+    info "  gh secret set CD_APP_PRIVATE_KEY < '$app_key_file'"
+    info "  until then, deploys run on CD_RUNS_ON"
+  fi
+}
+set_app_key
 
 if [ "$dry_run" -ne 1 ]; then
   cat >&2 <<EOF

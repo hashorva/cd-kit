@@ -9,6 +9,12 @@
 # Deploys: pushes to __BRANCH__ and vX.Y.Z tags (an older tag is a rollback).
 # Hold deploys with the repository variable CD_DEPLOY_ENABLED=false.
 # Post-deploy command: set the repository variable CD_MIGRATE_COMMAND.
+# Hosted minutes first: in a private repository with CD_RUNS_ON, deploys run on
+# GitHub-hosted runners while the owner's included minutes last, then on
+# CD_RUNS_ON. The picker runs in parallel with CI and reads the owner's billing
+# with an organization's GitHub App (variable CD_APP_CLIENT_ID, secret
+# CD_APP_PRIVATE_KEY) or, on a personal account, the secret BILLING_READ_TOKEN.
+# Without either it answers CD_RUNS_ON, so nothing changes.
 # CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID live on the `production`
 # GitHub Environment only.
 name: cd
@@ -34,6 +40,16 @@ jobs:
       runs-on: ${{ github.event.repository.visibility != 'public' && vars.CD_RUNS_ON || '"ubuntu-latest"' }}
       working-directory: ${{ vars.CD_WORKING_DIRECTORY || '.' }}
 
+  pick:
+    if: github.event_name != 'pull_request' && github.event.repository.visibility != 'public' && vars.CD_RUNS_ON != '' && vars.CD_DEPLOY_ENABLED != 'false'
+    uses: hashorva/cd-kit/.github/workflows/pick-runner.yml@__CD_KIT_REF__
+    with:
+      self-hosted-labels: ${{ vars.CD_RUNS_ON }}
+      app-client-id: ${{ vars.CD_APP_CLIENT_ID }}
+    secrets:
+      APP_PRIVATE_KEY: ${{ secrets.CD_APP_PRIVATE_KEY }}
+      BILLING_READ_TOKEN: ${{ secrets.BILLING_READ_TOKEN }}
+
   gate:
     needs: ci
     if: always()
@@ -50,21 +66,21 @@ jobs:
           fi
 
   deploy:
-    needs: gate
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/__BRANCH__' && vars.CD_DEPLOY_ENABLED != 'false'
+    needs: [gate, pick]
+    if: always() && needs.gate.result == 'success' && github.event_name != 'pull_request' && github.ref == 'refs/heads/__BRANCH__' && vars.CD_DEPLOY_ENABLED != 'false'
     uses: hashorva/cd-kit/.github/workflows/deploy-cloudflare.yml@__CD_KIT_REF__
     with:
-      runs-on: ${{ github.event.repository.visibility != 'public' && vars.CD_RUNS_ON || '"ubuntu-latest"' }}
+      runs-on: ${{ needs.pick.outputs.runs-on || (github.event.repository.visibility != 'public' && vars.CD_RUNS_ON || '"ubuntu-latest"') }}
       working-directory: ${{ vars.CD_WORKING_DIRECTORY || '.' }}
       environment: production
       production-branch: __BRANCH__
 
   release:
-    needs: gate
-    if: github.event_name != 'pull_request' && startsWith(github.ref, 'refs/tags/v') && vars.CD_DEPLOY_ENABLED != 'false'
+    needs: [gate, pick]
+    if: always() && needs.gate.result == 'success' && github.event_name != 'pull_request' && startsWith(github.ref, 'refs/tags/v') && vars.CD_DEPLOY_ENABLED != 'false'
     uses: hashorva/cd-kit/.github/workflows/deploy-cloudflare.yml@__CD_KIT_REF__
     with:
-      runs-on: ${{ github.event.repository.visibility != 'public' && vars.CD_RUNS_ON || '"ubuntu-latest"' }}
+      runs-on: ${{ needs.pick.outputs.runs-on || (github.event.repository.visibility != 'public' && vars.CD_RUNS_ON || '"ubuntu-latest"') }}
       working-directory: ${{ vars.CD_WORKING_DIRECTORY || '.' }}
       environment: production
 
