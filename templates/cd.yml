@@ -7,7 +7,8 @@
 # listed in CD_TEST_SCRIPTS (JSON) each run in their own CI job.
 #
 # Required check for rulesets: `gate` (one stable name). CI runs on every
-# event; `gate` always runs and fails unless CI succeeded.
+# event; `gate` always runs and fails unless CI succeeded. On __BRANCH__, files that
+# a pull request run already checked, exactly as they are, are only built.
 # Deploys: pushes to __BRANCH__ and vX.Y.Z tags (an older tag is a rollback).
 # Hold deploys with the repository variable CD_DEPLOY_ENABLED=false.
 # Post-deploy command: set the repository variable CD_MIGRATE_COMMAND.
@@ -36,18 +37,32 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  checked:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/__BRANCH__'
+    permissions:
+      actions: read
+      contents: read
+    uses: hashorva/cd-kit/.github/workflows/already-checked.yml@__CD_KIT_REF__
+    with:
+      runs-on: ${{ github.event.repository.visibility != 'public' && vars.CD_RUNS_ON || '"ubuntu-latest"' }}
+
   ci:
+    needs: checked
+    if: ${{ !cancelled() }}
     uses: hashorva/cd-kit/.github/workflows/ci.yml@__CD_KIT_REF__
     with:
       runs-on: ${{ github.event.repository.visibility != 'public' && vars.CD_RUNS_ON || '"ubuntu-latest"' }}
       working-directory: ${{ vars.CD_WORKING_DIRECTORY || '.' }}
       node-version-file: ${{ vars.CD_NODE_VERSION_FILE }}
       test-scripts: ${{ vars.CD_TEST_SCRIPTS }}
+      build-only: ${{ needs.checked.outputs.checked == 'true' }}
       # The deploy ships what CI built and checked; pull requests deploy nothing.
       build-artifact-path: ${{ github.event_name != 'pull_request' && vars.CD_BUILD_OUTPUT || '' }}
 
+  # After `checked`, so the short jobs do not all ask for a runner before CI does.
   pick:
-    if: github.event_name != 'pull_request' && github.event.repository.visibility != 'public' && vars.CD_RUNS_ON != '' && vars.CD_DEPLOY_ENABLED != 'false'
+    needs: checked
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && github.event.repository.visibility != 'public' && vars.CD_RUNS_ON != '' && vars.CD_DEPLOY_ENABLED != 'false' }}
     uses: hashorva/cd-kit/.github/workflows/pick-runner.yml@__CD_KIT_REF__
     with:
       self-hosted-labels: ${{ vars.CD_RUNS_ON }}
@@ -70,6 +85,36 @@ jobs:
             echo "::error::ci finished as $CI_RESULT"
             exit 1
           fi
+
+      # What CI just checked, for already-checked.yml: the merge result's files and the
+      # repository variables. Without it main runs every check, so it never fails the gate.
+      - name: Name the files CI checked
+        id: files
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          CD_VARS: ${{ toJSON(vars) }}
+        run: |
+          set -euo pipefail
+          tree=$(gh api "repos/$REPO/git/commits/$SHA" --jq .tree.sha)
+          [[ "$tree" =~ ^[0-9a-f]{40}$ ]]
+          key=$(printf '%s\n%s' "$tree" "$CD_VARS" | sha256sum | cut -d' ' -f1)
+          echo "$tree" > "$RUNNER_TEMP/cd-checked"
+          echo "name=cd-checked-$key" >> "$GITHUB_OUTPUT"
+
+      - name: Record them
+        if: steps.files.outputs.name != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.files.outputs.name }}
+          path: ${{ runner.temp }}/cd-checked
+          overwrite: true
+          retention-days: 30
 
   deploy:
     needs: [gate, pick]

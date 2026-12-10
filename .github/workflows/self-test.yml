@@ -64,6 +64,9 @@ jobs:
       - name: release-notes tests
         run: bash tests/release-notes.sh
 
+      - name: already-checked tests
+        run: bash tests/already-checked.sh
+
       - name: Lint generated caller workflow
         run: |
           tmp=$(mktemp -d)
@@ -96,3 +99,65 @@ jobs:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       CD_DEPLOY_SECRETS: ${{ secrets.CD_DEPLOY_SECRETS }}
+
+  # build-only: each check fails if it runs.
+  e2e-build-only:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    uses: ./.github/workflows/ci.yml
+    with:
+      working-directory: tests/fixtures/app
+      build-only: true
+      lint-command: exit 1
+      typecheck-command: exit 1
+      test-command: exit 1
+      test-scripts: '["must-not-run"]'
+
+  # Reads the record e2e-record left in an earlier run: `true` when that run was a
+  # pull request's, succeeded and had the same files (push an empty commit to see it).
+  e2e-checked:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/already-checked.yml
+
+  e2e-record:
+    needs: [lint, e2e-deploy, e2e-build-only, e2e-checked]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: already-checked.yml answered
+        env:
+          CHECKED: ${{ needs.e2e-checked.outputs.checked }}
+        run: |
+          echo "checked: $CHECKED"
+          [[ "$CHECKED" == true || "$CHECKED" == false ]]
+
+      # The same two steps as the gate of templates/cd.yml (tests/already-checked.sh checks it).
+      - name: Name the files CI checked
+        id: files
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          CD_VARS: ${{ toJSON(vars) }}
+        run: |
+          set -euo pipefail
+          tree=$(gh api "repos/$REPO/git/commits/$SHA" --jq .tree.sha)
+          [[ "$tree" =~ ^[0-9a-f]{40}$ ]]
+          key=$(printf '%s\n%s' "$tree" "$CD_VARS" | sha256sum | cut -d' ' -f1)
+          echo "$tree" > "$RUNNER_TEMP/cd-checked"
+          echo "name=cd-checked-$key" >> "$GITHUB_OUTPUT"
+
+      - name: Record them
+        if: steps.files.outputs.name != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.files.outputs.name }}
+          path: ${{ runner.temp }}/cd-checked
+          overwrite: true
+          retention-days: 30

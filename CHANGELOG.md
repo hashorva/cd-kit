@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## v0.8.0 (2026-12-10)
+
+- Added: `main` no longer repeats checks a pull request already passed. When a successful pull request run of the same repository checked exactly the same files with the same repository variables, `cd.yml` only installs and builds on the production branch, then deploys as before. Anything else runs every check, and so does "Re-run all jobs". New: `already-checked.yml`, and the `ci.yml` input `build-only`. The update pull request brings it; an older `cd.yml` keeps running every check.
+- Changed: the runner picker starts after that question instead of at once, so CI gets its runner sooner.
+
 ## v0.7.3 (2026-12-10)
 
 - Fixed: the dark deploy's smoke asks again, for up to a minute, while a Cloudflare server still answers with the old version. It gave up after three tries in ten seconds and failed a good deploy, with the old version still live.
