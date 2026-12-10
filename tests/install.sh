@@ -411,10 +411,20 @@ repo=$(new_repo)
 bash "$installer" --ref v0.1.0 --target "$repo" --branch release --notify >/dev/null 2>&1
 rm "$repo/.github/workflows/cd-kit-update.yml"
 printf '# stale\n' >> "$repo/.github/workflows/cd.yml"
+python3 -I - "$repo/.github/workflows/cd-notify.yml" <<'PY'
+import sys
+text = open(sys.argv[1]).read()
+open(sys.argv[1], "w").write(text.replace('workflows: ["cd"]', 'workflows:\n      ["cd", "R&D nightly"]'))
+PY
 out=$(bash "$installer" --update --target "$repo" --working-directory app 2>&1)
 check "--update keeps the pinned ref" grep -qF 'cd-kit/.github/workflows/ci.yml@v0.1.0' "$repo/.github/workflows/cd.yml"
 check "--update keeps the production branch" grep -qF 'branches: [release]' "$repo/.github/workflows/cd.yml"
 check "--update keeps the optional files" grep -qF 'notify-failure.yml@v0.1.0' "$repo/.github/workflows/cd-notify.yml"
+check "--update keeps the list of watched workflows" python3 -I - "$repo/.github/workflows/cd-notify.yml" <<'PY'
+import sys, yaml
+on = yaml.safe_load(open(sys.argv[1]))[True]["workflow_run"]
+assert on == {"workflows": ["cd", "R&D nightly"], "types": ["completed"]}, on
+PY
 check "--update overwrites changed files" not grep -qF '# stale' "$repo/.github/workflows/cd.yml"
 check "--update adds files that are new in cd-kit" test -f "$repo/.github/workflows/cd-kit-update.yml"
 check "--update sets no variables" not grep -q 'repository variable' <<<"$out"

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## v0.7.1 (2026-12-10)
+
+- Fixed: `install.sh --update` (and so the automatic update) keeps the `workflows` list of `cd-notify.yml`. It was reset to `cd`, so failures of a repository's other workflows stopped opening issues.
+
 ## v0.7.0 (2026-12-10)
 
 - Added: the dark deploy handles several Workers in one repository. `CD_SMOKE_URL` can list one `<wrangler config>=<url>` per Worker; they deploy in that order, and a failure stops the ones after it. One plain origin works as before.

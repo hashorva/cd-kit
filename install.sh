@@ -144,7 +144,11 @@ if [ "$update" -eq 1 ]; then
   installed_branch=$(sed -n 's/^    branches: \[\(.*\)\]$/\1/p' "$installed" | head -1)
   [ -z "$installed_branch" ] || branch=$installed_branch
   [ ! -f "$target/.github/workflows/cd-catch-up.yml" ] || catch_up=1
-  [ ! -f "$target/.github/workflows/cd-notify.yml" ] || notify=1
+  if [ -f "$target/.github/workflows/cd-notify.yml" ]; then
+    notify=1
+    # The one part of the file a repository edits: which workflows it watches.
+    notify_list=$(sed -n '/^    workflows:/,/^    types:/{/^    types:/!p;}' "$target/.github/workflows/cd-notify.yml")
+  fi
   [ ! -f "$target/.github/workflows/cd-keep-prs-current.yml" ] || keep_prs=1
   force=1
 fi
@@ -340,6 +344,9 @@ render() {
   out=$(load_template "$1")
   out=${out//__CD_KIT_REF__/$ref}
   out=${out//__BRANCH__/$branch}
+  if [ "$1" = cd-notify.yml ] && [ -n "${notify_list:-}" ]; then
+    out=${out/'    workflows: ["cd"]'/$notify_list}
+  fi
   printf '%s\n' "$out"
 }
 
