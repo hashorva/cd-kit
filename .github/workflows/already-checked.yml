@@ -1,0 +1,76 @@
+# Answers one question for a push to the production branch: did a pull request
+# run already check exactly these files? Then CI only needs to build them.
+#
+#   checked:
+#     permissions:
+#       actions: read
+#       contents: read
+#     uses: hashorva/cd-kit/.github/workflows/already-checked.yml@v0
+#   ci:
+#     needs: checked
+#     if: ${{ !cancelled() }}
+#     uses: hashorva/cd-kit/.github/workflows/ci.yml@v0
+#     with:
+#       build-only: ${{ needs.checked.outputs.checked == 'true' }}
+#
+# The caller's `gate` leaves a small artifact after CI passed on a pull
+# request: `cd-checked-<hash>`, the hash of the git tree CI checked out (the merge
+# result, not the branch) and of the repository variables. The answer is `true`
+# only when that artifact exists for this commit's tree and today's variables, in a
+# run of the same workflow file that was started by a pull request from this
+# repository (never a fork) and succeeded as a whole. Anything else, an API error
+# included, answers `false`, and every check runs. So does "Re-run all jobs".
+name: already-checked
+
+on:
+  workflow_call:
+    inputs:
+      runs-on:
+        description: JSON runner label(s).
+        type: string
+        default: '"ubuntu-latest"'
+    outputs:
+      checked:
+        description: '"true" when a pull request run already checked exactly these files, else "false".'
+        value: ${{ jobs.look.outputs.checked }}
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  look:
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 5
+    outputs:
+      checked: ${{ steps.look.outputs.checked }}
+    steps:
+      - name: Look for a pull request run that checked these files
+        id: look
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REPO_ID: ${{ github.repository_id }}
+          SHA: ${{ github.sha }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          ATTEMPT: ${{ github.run_attempt }}
+          CD_VARS: ${{ toJSON(vars) }}
+        run: |
+          set -uo pipefail
+          answer() { echo "checked=$1" >> "$GITHUB_OUTPUT"; echo "::notice::$2"; exit 0; }
+          [[ "$ATTEMPT" == 1 ]] || answer false "Re-run: every check runs."
+          tree=$(gh api "repos/$REPO/git/commits/$SHA" --jq .tree.sha) || tree=
+          [[ "$tree" =~ ^[0-9a-f]{40}$ ]] || answer false "Could not read this commit's files: every check runs."
+          key=$(printf '%s\n%s' "$tree" "$CD_VARS" | sha256sum | cut -d' ' -f1)
+          workflow=${WORKFLOW_REF%%@*}
+          workflow=${workflow#"$REPO/"}
+          runs=$(gh api "repos/$REPO/actions/artifacts?name=cd-checked-$key&per_page=30" \
+            --jq ".artifacts[] | select(.expired == false) | .workflow_run | select(.head_repository_id == $REPO_ID) | .id") \
+            || answer false "Could not list earlier runs: every check runs."
+          for id in $runs; do
+            run=$(gh api "repos/$REPO/actions/runs/$id" --jq '"\(.event) \(.conclusion) \(.path | split("@")[0])"') || continue
+            [[ "$run" == "pull_request success $workflow" ]] || continue
+            answer true "Exactly these files passed every check in $GITHUB_SERVER_URL/$REPO/actions/runs/$id: CI only builds them."
+          done
+          answer false "No pull request run checked exactly these files: every check runs."

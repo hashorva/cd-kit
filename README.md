@@ -40,21 +40,24 @@ Known gaps in cd-kit, to be replaced:
 
 ## How it works
 
-The installer writes one caller workflow, `cd.yml`, into the consuming repository. It calls cd-kit's reusable workflows at the pinned tag: `ci.yml` on every run, an always-running `gate` job that reports CI's result under one stable name, then `deploy-cloudflare.yml` for a push to the production branch or a `vX.Y.Z` tag. An older tag is a rollback. In a private repository with `CD_RUNS_ON`, a `pick` job runs in parallel with CI and chooses where the deploy runs: GitHub-hosted while the owner's included minutes last, then `CD_RUNS_ON` (see `pick-runner.yml` below; without a credential it answers `CD_RUNS_ON`). A deploy can be held with the repository variable `CD_DEPLOY_ENABLED=false` (unset deploys). After a successful deploy, `post-deploy.yml` runs the optional command in `CD_MIGRATE_COMMAND`.
+The installer writes one caller workflow, `cd.yml`, into the consuming repository. It calls cd-kit's reusable workflows at the pinned tag: `ci.yml` on every run, an always-running `gate` job that reports CI's result under one stable name, then `deploy-cloudflare.yml` for a push to the production branch or a `vX.Y.Z` tag. An older tag is a rollback. On the production branch, files that already passed every check in a pull request, exactly as they are, are only built (see [`already-checked.yml`](#already-checkedyml)). In a private repository with `CD_RUNS_ON`, a `pick` job runs in parallel with CI and chooses where the deploy runs: GitHub-hosted while the owner's included minutes last, then `CD_RUNS_ON` (see `pick-runner.yml` below; without a credential it answers `CD_RUNS_ON`). A deploy can be held with the repository variable `CD_DEPLOY_ENABLED=false` (unset deploys). After a successful deploy, `post-deploy.yml` runs the optional command in `CD_MIGRATE_COMMAND`.
 
 ```mermaid
 %%{init: {"theme": "base", "themeVariables": {"fontFamily": "ui-sans-serif, system-ui, sans-serif", "lineColor": "#62748e", "primaryTextColor": "#0f172b", "edgeLabelBackground": "#f1f5f9", "clusterBkg": "#f8fafc", "clusterBorder": "#cad5e2", "titleColor": "#314158"}}}%%
 flowchart TD
   pr_event(["pull_request"]) --> ci
-  push_main(["push to main"]) --> ci
+  push_main(["push to main"]) --> checked
   push_tag(["push of a vX.Y.Z tag"]) --> ci
-  dispatch_event(["workflow_dispatch"]) --> ci
+  dispatch_event(["workflow_dispatch"]) --> checked
+  checked{"already-checked.yml:<br/>did a pull request run pass<br/>with exactly these files?"}
+  checked -- "no (or unsure)" --> ci
+  checked -- "yes: install and build only" --> ci
 
   subgraph ci ["ci.yml"]
     direction TB
     detect("Detect package manager from lockfile<br/>npm · pnpm · yarn · bun") --> install("Install with frozen lockfile")
-    install --> phases("lint → typecheck → test → build<br/>each runs only if its script exists")
-    install --> suites("CD_TEST_SCRIPTS: one parallel job per script<br/>(browser, database)")
+    install --> phases("lint → typecheck → test → build<br/>each runs only if its script exists<br/>(already checked: only build)")
+    install --> suites("CD_TEST_SCRIPTS: one parallel job per script<br/>(browser, database; not if already checked)")
     phases -.-> artifact("build artifact: the CD_BUILD_OUTPUT paths, packed<br/>(not on pull requests)")
   end
 
@@ -62,7 +65,7 @@ flowchart TD
   phases --> gate{"gate (always runs):<br/>did CI succeed?"}
   gate -- no --> blocked(["gate fails:<br/>merge and deploy blocked"])
   gate -- yes --> which{"which event?"}
-  which -- "pull request" --> done(["CI only"])
+  which -- "pull request" --> done(["record which files passed,<br/>for already-checked.yml"])
   which -- "push or manual run on main,<br/>or a vX.Y.Z tag" --> hold{"CD_DEPLOY_ENABLED<br/>== false?"}
   hold -- yes --> held(["deploy held"])
   hold -- "no (or unset)" --> where{"pick (in parallel with CI):<br/>private, CD_RUNS_ON set and<br/>included minutes left?"}
@@ -108,7 +111,7 @@ flowchart TD
   class pr_event,push_main,push_tag,dispatch_event,done,held,aside,end_,hostedrun,labelrun event
   class detect,install,phases,suites,artifact ci
   class dinstall,setup,download,rebuild,wrangler,script,post,emmigrate,emcheck,darkrun deploy
-  class gate,which,hold,where,tip,reuse,hook,migrate,emdash,dark decision
+  class checked,gate,which,hold,where,tip,reuse,hook,migrate,emdash,dark decision
   class workers target
   class blocked refused
 ```
@@ -420,9 +423,30 @@ Detects the package manager from the lockfile (npm, pnpm, yarn, bun), installs w
 | `node-version` / `node-version-file` | `24` / | the file wins when set |
 | `lint-command`, `typecheck-command`, `test-command`, `build-command` | | override a phase; `-` skips it |
 | `test-scripts` | | JSON array of `package.json` scripts, each run in its own job in parallel with the phases; a listed script that is missing fails CI |
+| `build-only` | `false` | skip lint, typecheck, test and `test-scripts`: for files that already passed them |
 | `build-artifact-path` | | paths the deploy needs from the build (spaces or newlines, hidden folders included), packed with `tar` into the `build` artifact; a missing path fails CI |
 
 Browser and database tests go in `test-scripts` (`cd.yml` passes the repository variable `CD_TEST_SCRIPTS`), so they do not slow the phases down; `gate` waits for them too. The job installs the dependencies and runs the script. The script brings what else it needs, such as a browser or a throwaway database in Docker, so it also runs on a laptop.
+
+### `already-checked.yml`
+
+Merging a pull request that is up to date puts files on `main` that CI has just checked. The installed `cd.yml` does not check them again: on the production branch it asks this workflow first, and on a yes `ci.yml` only installs and builds (`build-only`). The deploy still ships a build made on `main`, and its smoke, watch and rollback are unchanged.
+
+After CI passes on a pull request, `gate` uploads an artifact named after two things: the files CI checked out (the git tree of the merge result, not of the branch) and the repository variables. The answer is yes only if:
+
+- an artifact exists for exactly the files and variables of this run (kept for 30 days);
+- it comes from a pull request of this repository, not of a fork;
+- that run used the same workflow file and succeeded as a whole.
+
+In every other case, an API error included, all checks run. A merge into a `main` that has moved on gives other files, so it is checked in full. Tags always run every check. To run them all again on `main`, use **Re-run all jobs**.
+
+Checks should depend on the files and repository variables only. One that reads something else, such as today's date, runs on the pull request and is not repeated after the merge.
+
+| Input | Default | |
+| --- | --- | --- |
+| `runs-on` | `'"ubuntu-latest"'` | JSON label or array |
+
+Output `checked` is `"true"` or `"false"`. The calling job grants `actions: read` and `contents: read`.
 
 ### `deploy-cloudflare.yml`
 
@@ -559,7 +583,7 @@ jobs:
 
 ### `pick-runner.yml`
 
-For **private** repos: spend the included GitHub-hosted minutes first, then fall back to self-hosted. Meant for short jobs such as deploys: checks stay on self-hosted runners. The installed `cd.yml` already calls it for deploys and releases, with no `needs:`, so it runs in parallel with CI; it is skipped for pull requests, public repositories and repositories without `CD_RUNS_ON`. A hand-written caller looks like this:
+For **private** repos: spend the included GitHub-hosted minutes first, then fall back to self-hosted. Meant for short jobs such as deploys: checks stay on self-hosted runners. The installed `cd.yml` already calls it for deploys and releases, in parallel with CI; it is skipped for pull requests, public repositories and repositories without `CD_RUNS_ON`. A hand-written caller looks like this:
 
 ```yaml
   pick:
@@ -593,7 +617,7 @@ The picker runs on `self-hosted-labels`, never on a hosted runner (hosted jobs r
 
 ## Testing
 
-`self-test.yml` runs on every pull request and push to `main`: shellcheck, actionlint, the `tests/*.sh` suites, a scratch install, and an end-to-end run on GitHub. The end-to-end jobs call `ci.yml` and `deploy-cloudflare.yml` the way `templates/cd.yml` calls them, against `tests/fixtures/app` (two `test-scripts` included), on the `cd-kit-self-test` environment (fake values: secrets `CLOUDFLARE_API_TOKEN`, `CD_DEPLOY_SECRETS`, variable `SELF_TEST_ENV_VAR`; repository variable `CD_SELF_TEST_VAR`). The sample project's scripts fail unless each input a real project needs arrives: repository and environment variables, the named secrets, `GH_TOKEN`, git access. A change in how GitHub passes them fails here, not in a repository's first deploy. Pull requests from forks skip the end-to-end jobs (they get no environment secrets).
+`self-test.yml` runs on every pull request and push to `main`: shellcheck, actionlint, the `tests/*.sh` suites, a scratch install, and an end-to-end run on GitHub. The end-to-end jobs call `ci.yml` and `deploy-cloudflare.yml` the way `templates/cd.yml` calls them, against `tests/fixtures/app` (two `test-scripts` included), on the `cd-kit-self-test` environment (fake values: secrets `CLOUDFLARE_API_TOKEN`, `CD_DEPLOY_SECRETS`, variable `SELF_TEST_ENV_VAR`; repository variable `CD_SELF_TEST_VAR`). The sample project's scripts fail unless each input a real project needs arrives: repository and environment variables, the named secrets, `GH_TOKEN`, git access. `build-only` is called with checks that fail if they run, and `already-checked.yml` reads the record of an earlier run. A change in how GitHub passes them fails here, not in a repository's first deploy. Pull requests from forks skip the end-to-end jobs (they get no environment secrets).
 
 ## Releasing
 

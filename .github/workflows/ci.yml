@@ -52,6 +52,12 @@ on:
           runs in its own job, in parallel with the phases above. Empty runs none.
         type: string
         default: ""
+      build-only:
+        description: >-
+          Skip lint, typecheck, test and test-scripts, and only install and build:
+          for files that already passed them (already-checked.yml).
+        type: boolean
+        default: false
       build-artifact-path:
         description: >-
           Paths the deploy needs from the build, relative to working-directory and
@@ -149,6 +155,7 @@ jobs:
           echo "Exported: $(printf '%s' "$CD_VARS" | jq -r 'keys | join(" ")')"
 
       - name: Lint
+        if: ${{ !inputs.build-only }}
         env: { PM: "${{ steps.pm.outputs.name }}", SCRIPT: lint, CMD: "${{ inputs.lint-command }}" }
         run: |
           if [[ "$CMD" == "-" ]]; then
@@ -162,6 +169,7 @@ jobs:
           fi
 
       - name: Typecheck
+        if: ${{ !inputs.build-only }}
         env: { PM: "${{ steps.pm.outputs.name }}", SCRIPT: typecheck, CMD: "${{ inputs.typecheck-command }}" }
         run: |
           if [[ "$CMD" == "-" ]]; then
@@ -176,6 +184,7 @@ jobs:
 
 
       - name: Test
+        if: ${{ !inputs.build-only }}
         env: { PM: "${{ steps.pm.outputs.name }}", SCRIPT: test, CMD: "${{ inputs.test-command }}" }
         run: |
           if [[ "$CMD" == "-" ]]; then
@@ -228,7 +237,7 @@ jobs:
           retention-days: 7
 
   tests:
-    if: inputs.test-scripts != '' && inputs.test-scripts != '[]'
+    if: ${{ !inputs.build-only && inputs.test-scripts != '' && inputs.test-scripts != '[]' }}
     strategy:
       fail-fast: false
       matrix:

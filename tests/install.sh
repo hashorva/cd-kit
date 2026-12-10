@@ -85,7 +85,7 @@ for name in ("deploy", "release"):
     assert job["needs"] == ["gate", "pick"], name
     assert "needs.gate.result == 'success'" in job["if"], name
     assert job["with"]["runs-on"].startswith("${{ needs.pick.outputs.runs-on || ("), name
-assert "needs" not in jobs["pick"]
+assert jobs["pick"]["needs"] == "checked"  # never ci: the answer is ready before the checks finish
 PY
 check "the deploy ships CI's build: CD_BUILD_OUTPUT feeds ci (not pull requests), deploy and release" python3 -I - "$wf" <<'PY'
 import sys, yaml
