@@ -11,6 +11,7 @@ import {
 	parsePaths,
 	parseUploaded,
 	smokePaths,
+	summary,
 	THRESHOLDS,
 	versionsDeployArgs,
 	waitForOverride,
@@ -27,11 +28,13 @@ const listed = (id) => JSON.stringify([{ created_on: "2026-12-01", versions: [{ 
 function world(overrides = {}) {
 	const calls = [];
 	let live = overrides.live ?? OLD;
+	const logs = [];
 	const deps = {
 		wrangler: async (args) => {
 			calls.push(args.join(" "));
 			const fail = overrides.fail?.find((f) => args.join(" ").includes(f));
 			if (fail) return { code: 1, output: "boom" };
+			if (args[0] === "triggers") return overrides.triggers ?? { code: 0, output: "Deployed site triggers" };
 			if (args[0] === "versions" && args[1] === "upload") return { code: 0, output: UPLOAD };
 			if (args[0] === "deployments") return { code: 0, output: live ? listed(live) : "[]" };
 			if (args[0] === "versions" && args[1] === "deploy") {
@@ -46,12 +49,13 @@ function world(overrides = {}) {
 		smoke: async () => ({ ok: overrides.smoke ?? true }),
 		superseded: async () => overrides.superseded ?? false,
 		watch: async () => {
+			calls.push("watch");
 			if (overrides.liveDuringWatch) live = overrides.liveDuringWatch;
 			return overrides.watch ?? { verdict: "ok", reason: "5xx 0.0% over 50 requests" };
 		},
-		log: () => {},
+		log: (line) => logs.push(line),
 	};
-	return { deps, calls, live: () => live };
+	return { deps, calls, logs, live: () => live };
 }
 
 const deploys = (calls) => calls.filter((c) => c.startsWith("versions deploy")).map((c) => c.split(" --yes")[0]);
@@ -154,6 +158,81 @@ test("first deploy: nothing to protect, so the candidate goes to 100% before the
 	const result = await darkDeploy(w.deps);
 	assert.equal(result.action, "promoted");
 	assert.deepEqual(deploys(w.calls), [`versions deploy ${NEW}@100`]);
+});
+
+const applied = (calls) => calls.filter((c) => c === "triggers deploy").length;
+
+test("triggers are applied once, after the watch", async () => {
+	const w = world();
+	const result = await darkDeploy(w.deps);
+	assert.equal(result.triggers, "applied");
+	assert.equal(applied(w.calls), 1);
+	assert.deepEqual(w.calls.slice(-2), ["watch", "triggers deploy"]);
+});
+
+test("triggers are left alone when the candidate does not stay live", async () => {
+	const breach = { verdict: "breach", reason: "5xx 40%" };
+	for (const overrides of [
+		{ fail: ["versions upload"] },
+		{ fail: [`${NEW}@0`] },
+		{ fail: [`${NEW}@100`] },
+		{ ready: { ok: false, reason: "timeout" } },
+		{ smoke: false },
+		{ superseded: true },
+		{ watch: breach },
+		{ watch: breach, liveDuringWatch: OTHER },
+	]) {
+		const w = world(overrides);
+		await darkDeploy(w.deps);
+		assert.equal(applied(w.calls), 0, JSON.stringify(overrides));
+	}
+});
+
+test("an inconclusive watch leaves the candidate live, so its triggers are applied; the run stays red", async () => {
+	const w = world({ watch: { verdict: "inconclusive", reason: "no reads" } });
+	const result = await darkDeploy(w.deps);
+	assert.equal(applied(w.calls), 1);
+	assert.equal(result.ok, false);
+	assert.equal(result.action, "watch-inconclusive");
+});
+
+test("first deploy: triggers come before the smoke, which may need the hostname", async () => {
+	const w = world({ live: "" });
+	const smoke = w.deps.smoke;
+	w.deps.smoke = async (input) => {
+		w.calls.push("smoke");
+		return smoke(input);
+	};
+	assert.equal((await darkDeploy(w.deps)).triggers, "applied");
+	assert.deepEqual(w.calls.slice(-2), ["triggers deploy", "smoke"]);
+});
+
+// Error lines as wrangler 4.172.1 prints them.
+test("a token without the permission warns and keeps the deploy green", async () => {
+	for (const output of [
+		"A request to the Cloudflare API (/accounts/acc/queues) failed.\n  Authentication error [code: 10000]",
+		'Trigger configuration for "site" was only partially updated:\n    Custom domains:\n        - Authentication error [code: 10000]',
+		"Could not find zone for `example.com`. Make sure the domain is set up to be proxied by Cloudflare.",
+	]) {
+		const w = world({ triggers: { code: 1, output } });
+		const result = await darkDeploy(w.deps);
+		assert.equal(result.ok, true);
+		assert.equal(result.action, "promoted");
+		assert.equal(w.live(), NEW);
+		assert.ok(w.logs.some((l) => l.startsWith("::warning::") && l.includes("Queues Edit")));
+		assert.match(summary(result), /Workers Routes Edit/);
+	}
+});
+
+test("any other trigger failure is red, and the new version stays live", async () => {
+	for (const live of [OLD, ""]) {
+		const w = world({ live, triggers: { code: 1, output: 'Queue "q" does not exist.' } });
+		const result = await darkDeploy(w.deps);
+		assert.equal(result.ok, false);
+		assert.equal(result.action, "triggers-failed");
+		assert.match(result.reason, /is live/);
+		assert.equal(w.live(), NEW);
+	}
 });
 
 test("parsing wrangler output", () => {

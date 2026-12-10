@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: the dark deploy never applied trigger changes (routes, custom domains, `workers.dev`, crons, queue consumers), because Worker versions do not carry them. It now runs `wrangler triggers deploy` once the new version stays live; a superseded or rolled-back run, or one that fails before the promotion, leaves triggers alone. A token without the permission (Queues Edit for queues, Workers Routes Edit for routes and custom domains) gets a warning and the deploy stays green; any other trigger error fails the run.
 - Changed: the README and the installer's next steps tell every repository, not only public ones, to limit the `production` environment to the production branch and `v*.*.*` tags. Without that rule a workflow on any branch can read the deploy token.
 
 ## v0.5.7 (2026-12-10)
