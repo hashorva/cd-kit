@@ -34,6 +34,7 @@ const listed = (id) => JSON.stringify([{ created_on: "2026-12-01", versions: [{ 
 function world(overrides = {}) {
 	const calls = [];
 	let live = overrides.live ?? OLD;
+	let unknown = overrides.unknownFor ?? 0;
 	const logs = [];
 	const deps = {
 		wrangler: async (args) => {
@@ -44,6 +45,9 @@ function world(overrides = {}) {
 			if (args[0] === "versions" && args[1] === "upload") return { code: 0, output: UPLOAD };
 			if (args[0] === "deployments") return { code: 0, output: live ? listed(live) : "[]" };
 			if (args[0] === "versions" && args[1] === "deploy") {
+				if (args.some((a) => a.startsWith(NEW)) && unknown-- > 0) {
+					return { code: 1, output: "The requested Worker version could not be found [code: 100146]" };
+				}
 				const full = args.find((a) => a.endsWith("@100"));
 				if (full) live = full.split("@")[0];
 				return { code: 0, output: "ok" };
@@ -59,6 +63,7 @@ function world(overrides = {}) {
 			if (overrides.liveDuringWatch) live = overrides.liveDuringWatch;
 			return overrides.watch ?? { verdict: "ok", reason: "5xx 0.0% over 50 requests" };
 		},
+		sleep: async (ms) => calls.push(`sleep ${ms}`),
 		log: (line) => logs.push(line),
 	};
 	return { deps, calls, logs, live: () => live };
@@ -103,6 +108,22 @@ test("a failed stage restores the previous version", async () => {
 	const result = await darkDeploy(w.deps);
 	assert.equal(result.action, "stage-failed");
 	assert.equal(w.live(), OLD);
+});
+
+test("a version Cloudflare does not know yet is tried again, for half a minute at most", async () => {
+	for (const live of [OLD, ""]) {
+		const late = world({ live, unknownFor: 2 });
+		assert.equal((await darkDeploy(late.deps)).action, "promoted");
+		assert.equal(late.live(), NEW);
+		assert.equal(late.calls.filter((c) => c === "sleep 5000").length, 2);
+	}
+	const never = world({ unknownFor: 99 });
+	assert.equal((await darkDeploy(never.deps)).action, "stage-failed");
+	assert.equal(never.live(), OLD);
+	assert.equal(never.calls.filter((c) => c === "sleep 5000").length, 5);
+	const other = world({ fail: [`${NEW}@0`] });
+	await darkDeploy(other.deps);
+	assert.ok(!other.calls.includes("sleep 5000"), "any other error fails at once");
 });
 
 test("a superseded run does not promote and succeeds", async () => {
