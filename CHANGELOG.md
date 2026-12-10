@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## v0.7.3 (2026-12-10)
+
+- Fixed: the dark deploy's smoke asks again, for up to a minute, while a Cloudflare server still answers with the old version. It gave up after three tries in ten seconds and failed a good deploy, with the old version still live.
+
 ## v0.7.2 (2026-12-10)
 
 - Fixed: the dark deploy tries again, for up to half a minute, when Cloudflare does not know the version it just uploaded (`code: 100146`). The deploy failed at "could not put the candidate at 0%", with the old version still live.

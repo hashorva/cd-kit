@@ -288,19 +288,31 @@ test("smoke paths: parsed, checked in parallel, retried alone", async () => {
 		maxInFlight = Math.max(maxInFlight, inFlight);
 		await new Promise((r) => setTimeout(r, 5));
 		inFlight--;
-		const flaky = path === "/flaky" && seen[path] < 2;
-		const version = path === "/old" ? OLD : NEW;
-		return new Response("x", { status: flaky ? 503 : 200, headers: { "X-Worker-Version": version } });
+		const failing = path === "/broken" || (path === "/flaky" && seen[path] < 2);
+		const version = path === "/old" || (path === "/late" && seen[path] < 8) ? OLD : NEW;
+		return new Response("x", { status: failing ? 503 : 200, headers: { "X-Worker-Version": version } });
 	};
 	const results = await smokePaths(
-		{ origin: "https://example.com", paths: ["/", "/flaky", "/old"], override: `site="${NEW}"`, versionId: NEW },
-		{ fetchImpl, sleep: async () => {} },
+		{ origin: "https://example.com", paths: ["/", "/flaky", "/broken"], override: `site="${NEW}"`, versionId: NEW },
+		{ fetchImpl, sleep: async () => {}, now: () => 0 },
 	);
 	assert.equal(maxInFlight, 3);
-	assert.deepEqual(results.map((r) => [r.path, r.ok]), [["/", true], ["/flaky", true], ["/old", false]]);
+	assert.deepEqual(results.map((r) => [r.path, r.ok]), [["/", true], ["/flaky", true], ["/broken", false]]);
 	assert.equal(seen["/"], 1);
-	assert.equal(seen["/old"], 3);
-	assert.match(results[2].detail, /not the candidate/);
+	assert.equal(seen["/broken"], 3);
+	// Servers still on the old version are asked again until the deadline, not three times.
+	const at = async (path) => {
+		let t = 0;
+		const [result] = await smokePaths(
+			{ origin: "https://example.com", paths: [path], override: `site="${NEW}"`, versionId: NEW },
+			{ fetchImpl, sleep: async (ms) => { t += ms; }, now: () => t },
+		);
+		return { ...result, t };
+	};
+	assert.deepEqual(await at("/late"), { path: "/late", ok: true, detail: "status 200", t: 14_000 });
+	const old = await at("/old");
+	assert.deepEqual([old.ok, old.t], [false, 60_000]);
+	assert.match(old.detail, /not the candidate/);
 });
 
 test("waiting for the override: until the candidate answers, or the deadline", async () => {

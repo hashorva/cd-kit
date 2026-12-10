@@ -168,30 +168,41 @@ export async function checkPath({ origin, path, override, versionId, fetchImpl }
 	});
 	const served = response.headers.get(VERSION_HEADER) ?? "";
 	await response.body?.cancel();
+	// Another version answered: the override has not reached this Cloudflare server yet.
+	if (served && served !== versionId) return { ok: false, stale: true, detail: `${VERSION_HEADER} ${served}, not the candidate` };
 	if (response.status >= 400) return { ok: false, detail: `status ${response.status}` };
-	if (served !== versionId) return { ok: false, detail: `${VERSION_HEADER} ${served || "(missing)"}, not the candidate` };
+	if (served !== versionId) return { ok: false, detail: `${VERSION_HEADER} (missing), not the candidate` };
 	return { ok: true, detail: `status ${response.status}` };
 }
 
 /**
- * Every path in parallel; a failing path is retried alone.
+ * Every path in parallel; a failing path is retried alone. Cloudflare's servers learn of a new
+ * deployment one by one, so an answer from another version does not count as a try: it is
+ * asked again until the override's deadline.
  * @param {{ origin: string, paths: string[], override: string, versionId: string }} input
- * @param {{ fetchImpl: typeof fetch, sleep: (ms: number) => Promise<void> }} deps
+ * @param {{ fetchImpl: typeof fetch, sleep: (ms: number) => Promise<void>, now: () => number }} deps
  */
 export async function smokePaths({ origin, paths, override, versionId }, deps) {
+	const deadline = deps.now() + OVERRIDE_READY.timeoutMs;
 	return Promise.all(
 		paths.map(async (path) => {
-			let result = { ok: false, detail: "" };
-			for (let attempt = 1; attempt <= SMOKE.attempts; attempt++) {
+			let result;
+			for (let attempt = 1; ; ) {
 				try {
 					result = await checkPath({ origin, path, override, versionId, fetchImpl: deps.fetchImpl });
 				} catch (error) {
 					result = { ok: false, detail: message(error) };
 				}
 				if (result.ok) break;
-				if (attempt < SMOKE.attempts) await deps.sleep(SMOKE.delayMs);
+				if (result.stale) {
+					if (deps.now() >= deadline) break;
+					await deps.sleep(OVERRIDE_READY.intervalMs);
+				} else {
+					if (attempt++ >= SMOKE.attempts) break;
+					await deps.sleep(SMOKE.delayMs);
+				}
 			}
-			return { path, ...result };
+			return { path, ok: result.ok, detail: result.detail };
 		}),
 	);
 }
@@ -553,7 +564,7 @@ async function deployWorker({ config, origin, paths }, secrets) {
 		waitForOverride: ({ override, versionId }) =>
 			waitForOverride({ origin, path: paths[0], override, versionId }, { fetchImpl: fetch, sleep, now: Date.now }),
 		smoke: async ({ override, versionId }) => {
-			const results = await smokePaths({ origin, paths, override, versionId }, { fetchImpl: fetch, sleep });
+			const results = await smokePaths({ origin, paths, override, versionId }, { fetchImpl: fetch, sleep, now: Date.now });
 			out(`### Smoke through the override: ${origin}`);
 			for (const r of results) {
 				console.log(`${r.ok ? "  ok  " : "  FAIL"} GET ${r.path}: ${r.detail}`);
