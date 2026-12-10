@@ -94,6 +94,14 @@ assert jobs["ci"]["with"]["build-artifact-path"] == "${{ github.event_name != 'p
 for name in ("deploy", "release"):
     assert jobs[name]["with"]["build-artifact-path"] == "${{ vars.CD_BUILD_OUTPUT }}", name
 PY
+check "CD_TEST_SCRIPTS feeds ci only; CD_NODE_VERSION_FILE feeds every job that installs" python3 -I - "$wf" <<'PY'
+import sys, yaml
+jobs = yaml.safe_load(open(sys.argv[1]))["jobs"]
+assert [n for n, j in jobs.items() if "test-scripts" in j.get("with", {})] == ["ci"]
+assert jobs["ci"]["with"]["test-scripts"] == "${{ vars.CD_TEST_SCRIPTS }}"
+for name in ("ci", "deploy", "release", "migrate"):
+    assert jobs[name]["with"]["node-version-file"] == "${{ vars.CD_NODE_VERSION_FILE }}", name
+PY
 check "EmDash migrations: restore point and migrate before the deploy, check after" python3 -I - "$root/.github/workflows/deploy-cloudflare.yml" <<'PY'
 import sys, yaml
 steps = [s.get("name") for s in yaml.safe_load(open(sys.argv[1]))["jobs"]["deploy"]["steps"]]
@@ -115,6 +123,7 @@ assert co["with"]["repository"] == "${{ job.workflow_repository }}"
 assert co["with"]["ref"] == "${{ job.workflow_sha }}"
 assert co["with"]["persist-credentials"] is False
 assert ".cd-kit/scripts/dark-deploy.mjs" in dark["run"]
+assert dark["env"]["CD_DEPLOY_SECRETS"] == "${{ secrets.CD_DEPLOY_SECRETS }}"
 names = list(steps)
 assert names.index("EmDash restore point and migrations") < names.index("Dark deploy") < names.index("EmDash migrations check")
 PY

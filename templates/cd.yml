@@ -3,6 +3,8 @@
 # to update. Runner labels come from the repository variable CD_RUNS_ON (JSON,
 # private repositories only; public ones always use GitHub-hosted runners), the
 # working directory from CD_WORKING_DIRECTORY (default: the repository root).
+# Node comes from the file in CD_NODE_VERSION_FILE (default: Node 24). Scripts
+# listed in CD_TEST_SCRIPTS (JSON) each run in their own CI job.
 #
 # Required check for rulesets: `gate` (one stable name). CI runs on every
 # event; `gate` always runs and fails unless CI succeeded.
@@ -39,6 +41,8 @@ jobs:
     with:
       runs-on: ${{ github.event.repository.visibility != 'public' && vars.CD_RUNS_ON || '"ubuntu-latest"' }}
       working-directory: ${{ vars.CD_WORKING_DIRECTORY || '.' }}
+      node-version-file: ${{ vars.CD_NODE_VERSION_FILE }}
+      test-scripts: ${{ vars.CD_TEST_SCRIPTS }}
       # The deploy ships what CI built and checked; pull requests deploy nothing.
       build-artifact-path: ${{ github.event_name != 'pull_request' && vars.CD_BUILD_OUTPUT || '' }}
 
@@ -74,6 +78,7 @@ jobs:
     with:
       runs-on: ${{ needs.pick.outputs.runs-on || (github.event.repository.visibility != 'public' && vars.CD_RUNS_ON || '"ubuntu-latest"') }}
       working-directory: ${{ vars.CD_WORKING_DIRECTORY || '.' }}
+      node-version-file: ${{ vars.CD_NODE_VERSION_FILE }}
       environment: production
       production-branch: __BRANCH__
       build-artifact-path: ${{ vars.CD_BUILD_OUTPUT }}
@@ -91,6 +96,7 @@ jobs:
     with:
       runs-on: ${{ needs.pick.outputs.runs-on || (github.event.repository.visibility != 'public' && vars.CD_RUNS_ON || '"ubuntu-latest"') }}
       working-directory: ${{ vars.CD_WORKING_DIRECTORY || '.' }}
+      node-version-file: ${{ vars.CD_NODE_VERSION_FILE }}
       environment: production
       build-artifact-path: ${{ vars.CD_BUILD_OUTPUT }}
     # Named here so GitHub fills them from the production environment inside the
@@ -110,6 +116,7 @@ jobs:
     with:
       runs-on: ${{ github.event.repository.visibility != 'public' && vars.CD_RUNS_ON || '"ubuntu-latest"' }}
       working-directory: ${{ vars.CD_WORKING_DIRECTORY || '.' }}
+      node-version-file: ${{ vars.CD_NODE_VERSION_FILE }}
       environment: production
       command: ${{ vars.CD_MIGRATE_COMMAND }}
     # Named here so GitHub fills them from the production environment inside the

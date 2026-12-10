@@ -92,8 +92,8 @@ on:
         required: false
       CD_DEPLOY_SECRETS:
         description: >-
-          Optional JSON object of extra secrets for a deploy:ci script, e.g.
-          {"CMS_TOKEN": "..."}. Defaults to the secret on the GitHub Environment.
+          Optional JSON object of extra secrets for a deploy:ci or smoke:deploy
+          script, e.g. {"CMS_TOKEN": "..."}. Defaults to the secret on the GitHub Environment.
         required: false
     outputs:
       deployment-url:
@@ -351,7 +351,8 @@ jobs:
       # Dark deploy (scripts/dark-deploy.mjs): upload with no traffic, smoke the new
       # version through the real hostname with a version override, promote it, watch
       # the edge's 5xx share, roll back past the thresholds. On when the repository
-      # variable CD_SMOKE_URL is set and there is no deploy:ci script.
+      # variable CD_SMOKE_URL is set and there is no deploy:ci script. It can list
+      # several Workers, deployed one after the other.
       - name: Check out cd-kit's dark deploy script
         if: steps.tip.outputs.stale == 'false' && steps.hook.outputs.script != 'true' && vars.CD_SMOKE_URL != ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -370,6 +371,8 @@ jobs:
           CD_CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CD_CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CD_WRANGLER_ENV: ${{ inputs.wrangler-environment }}
+          # For the repository's smoke:deploy script only.
+          CD_DEPLOY_SECRETS: ${{ secrets.CD_DEPLOY_SECRETS }}
           # Read-only: asks the GitHub API whether the branch moved on before promoting.
           GH_TOKEN: ${{ github.token }}
           DEPLOY_REF: ${{ github.ref_name }}

@@ -20,9 +20,13 @@
 // The Worker must name its version in an `X-Worker-Version` response header, read from a
 // `version_metadata` binding (README, "Dark deploy").
 //
+// Several Workers in one repository: CD_SMOKE_URL lists `<wrangler config>=<url>` for each, and
+// the whole flow runs for one after the other. A Worker that fails stops the ones after it.
+//
 // Env: CD_SMOKE_URL, CD_SMOKE_PATHS (default "/"), CLOUDFLARE_API_TOKEN,
 // CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_ZONE_ID (optional), DEPLOY_REF, DEPLOY_SHA,
-// CD_WRANGLER_ENV (optional), PM (package manager for `smoke:deploy`).
+// CD_WRANGLER_ENV (optional), PM (package manager for `smoke:deploy`), CD_DEPLOY_SECRETS
+// (optional JSON object; its keys reach `smoke:deploy` only).
 
 import { spawn } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
@@ -45,6 +49,47 @@ export const THRESHOLDS = {
 	regressionFactor: 2,
 	baselineMinutes: 60,
 };
+
+// --- settings -------------------------------------------------------------------------
+
+/**
+ * The Workers to deploy, in order. CD_SMOKE_URL is one origin, checked on CD_SMOKE_PATHS, or
+ * a `<wrangler config>=<url>` per Worker, each checked on its own url's path.
+ * @param {string | undefined} smokeUrl @param {string | undefined} smokePaths
+ * @returns {{ config: string, origin: string, paths: string[] }[]}
+ */
+export function parseWorkers(smokeUrl, smokePaths) {
+	const entries = String(smokeUrl ?? "").split(/\s+/).filter(Boolean);
+	if (entries.length === 1 && /^https?:\/\//.test(entries[0])) {
+		return [{ config: "", origin: new URL(entries[0]).origin, paths: parsePaths(smokePaths) }];
+	}
+	if (entries.length === 0) throw new Error("CD_SMOKE_URL is empty.");
+	return entries.map((entry) => {
+		const [, config, url] = entry.match(/^(?!https?:)([^=]+)=(https?:\/\/.+)$/) ?? [];
+		if (!config) throw new Error(`CD_SMOKE_URL: '${entry}' must be <wrangler config>=<url>, e.g. worker/wrangler.jsonc=https://api.example.com/health`);
+		const { origin, pathname, search } = new URL(url);
+		return { config, origin, paths: [`${pathname}${search}`] };
+	});
+}
+
+/** @param {string | undefined} json  CD_DEPLOY_SECRETS @returns {Record<string, string>} */
+export function parseSecrets(json) {
+	if (!json) return {};
+	let secrets;
+	try {
+		secrets = JSON.parse(json);
+	} catch {
+		// Not the parser's message: it quotes the value.
+	}
+	if (!secrets || typeof secrets !== "object" || Array.isArray(secrets)) {
+		throw new Error('CD_DEPLOY_SECRETS must be a JSON object, e.g. {"SMOKE_PASSWORD": "..."}');
+	}
+	return Object.fromEntries(
+		Object.entries(secrets)
+			.filter(([key]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(key))
+			.map(([key, value]) => [key, typeof value === "string" ? value : JSON.stringify(value)]),
+	);
+}
 
 // --- wrangler -------------------------------------------------------------------------
 
@@ -391,9 +436,27 @@ export async function darkDeploy(deps) {
 		: { ok: false, action: "rollback-failed", versionId, previousVersionId: current, reason: `${watched.reason}; the rollback FAILED, roll back by hand now` };
 }
 
-/** @param {{ action: string, versionId: string, previousVersionId?: string, reason?: string, ok: boolean, triggers?: string }} result */
-export function summary(result) {
-	const lines = [`### Dark deploy: ${result.action}`, "", `- Candidate: \`${result.versionId || "none"}\``];
+/**
+ * One Worker after the other. Stops at a failure, and when the branch moved on: the newer run
+ * deploys them all.
+ * @template W @param {W[]} workers
+ * @param {(worker: W) => Promise<{ ok: boolean, action: string }>} deploy
+ * @returns {Promise<{ ok: boolean, skipped: W[] }>}
+ */
+export async function deployInOrder(workers, deploy) {
+	for (const [i, worker] of workers.entries()) {
+		const { ok, action } = await deploy(worker);
+		if (!ok || action === "superseded") return { ok, skipped: workers.slice(i + 1) };
+	}
+	return { ok: true, skipped: [] };
+}
+
+/**
+ * @param {{ action: string, versionId: string, previousVersionId?: string, reason?: string, ok: boolean, triggers?: string }} result
+ * @param {string} [config]  names the Worker when there are several
+ */
+export function summary(result, config = "") {
+	const lines = [`### Dark deploy${config && ` of ${config}`}: ${result.action}`, "", `- Candidate: \`${result.versionId || "none"}\``];
 	if (result.previousVersionId) lines.push(`- Previous: \`${result.previousVersionId}\``);
 	if (result.reason) lines.push(`- ${result.reason}`);
 	if (result.triggers === "denied") lines.push(`- ⚠️ ${TRIGGERS_HELP}`);
@@ -409,15 +472,16 @@ const message = (error) => (error instanceof Error ? error.message : `${error}`)
 const pct = (n) => `${(n * 100).toFixed(1)}%`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** Worker name from the wrangler config, following Astro's .wrangler/deploy redirect. */
-export function configWorkerName(cwd) {
+/** Worker name from `config`, or from the default one, following Astro's .wrangler/deploy redirect. */
+export function configWorkerName(cwd, config = "") {
+	if (config.endsWith(".json")) return String(JSON.parse(readFileSync(join(cwd, config), "utf8")).name ?? "");
 	const redirect = join(cwd, ".wrangler/deploy/config.json");
-	if (existsSync(redirect)) {
+	if (!config && existsSync(redirect)) {
 		const { configPath } = JSON.parse(readFileSync(redirect, "utf8"));
 		const built = resolve(dirname(redirect), configPath);
 		if (existsSync(built)) return String(JSON.parse(readFileSync(built, "utf8")).name ?? "");
 	}
-	for (const file of ["wrangler.jsonc", "wrangler.json", "wrangler.toml"]) {
+	for (const file of config ? [config] : ["wrangler.jsonc", "wrangler.json", "wrangler.toml"]) {
 		const path = join(cwd, file);
 		if (!existsSync(path)) continue;
 		const match = readFileSync(path, "utf8").match(/^\s*"?name"?\s*[:=]\s*"([^"]+)"/m);
@@ -444,17 +508,30 @@ function spawnCapture(command, args, env = process.env) {
 }
 
 async function main() {
+	const workers = parseWorkers(process.env.CD_SMOKE_URL, process.env.CD_SMOKE_PATHS);
+	const secrets = parseSecrets(process.env.CD_DEPLOY_SECRETS);
+	delete process.env.CD_DEPLOY_SECRETS; // wrangler never sees it
+	// GitHub masks the JSON as a whole, not the values in it.
+	for (const line of Object.values(secrets).flatMap((value) => value.split(/\r?\n/))) {
+		if (line) console.log(`::add-mask::${line.replaceAll("%", "%25")}`);
+	}
+	const { ok, skipped } = await deployInOrder(workers, (worker) => deployWorker(worker, secrets));
+	for (const { config } of skipped) console.log(`::notice::Dark deploy: ${config} was not deployed`);
+	if (!ok) process.exitCode = 1;
+}
+
+/** @param {{ config: string, origin: string, paths: string[] }} worker @param {Record<string, string>} secrets */
+async function deployWorker({ config, origin, paths }, secrets) {
 	const env = process.env;
-	const origin = new URL(env.CD_SMOKE_URL ?? "").origin;
-	const paths = parsePaths(env.CD_SMOKE_PATHS);
+	const configArgs = config ? ["--config", config] : [];
 	const wranglerBin = join(process.cwd(), "node_modules/.bin/wrangler");
 	const envArgs = env.CD_WRANGLER_ENV ? ["--env", env.CD_WRANGLER_ENV] : [];
 	const pkg = JSON.parse(readFileSync("package.json", "utf8"));
 	const out = (line) => env.GITHUB_STEP_SUMMARY && appendFileSync(env.GITHUB_STEP_SUMMARY, `${line}\n`);
 	const deps = {
-		wrangler: (args) => spawnCapture(wranglerBin, [...args, ...envArgs]),
+		wrangler: (args) => spawnCapture(wranglerBin, [...args, ...configArgs, ...envArgs]),
 		workerName: (uploadOutput) => {
-			const name = parseUploaded(uploadOutput).name || configWorkerName(process.cwd());
+			const name = parseUploaded(uploadOutput).name || configWorkerName(process.cwd(), config);
 			if (!name) throw new Error("could not tell the Worker's name from wrangler's output or config");
 			return name;
 		},
@@ -472,6 +549,7 @@ async function main() {
 			console.log("::group::smoke:deploy");
 			const custom = await spawnCapture(env.PM || "npm", ["run", "smoke:deploy"], {
 				...env,
+				...secrets,
 				SMOKE_URL: origin,
 				SMOKE_VERSION_OVERRIDE: override,
 				SMOKE_VERSION_ID: versionId,
@@ -505,11 +583,11 @@ async function main() {
 		log: console.log,
 	};
 	const result = await darkDeploy(deps);
-	out(summary(result));
+	out(summary(result, config));
 	const level = result.ok ? "notice" : "error";
-	console.log(`::${level}::Dark deploy ${result.action}: ${result.reason ?? result.versionId}`);
+	console.log(`::${level}::Dark deploy${config && ` of ${config}`} ${result.action}: ${result.reason ?? result.versionId}`);
 	if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `version-id=${result.versionId}\naction=${result.action}\n`);
-	if (!result.ok) process.exitCode = 1;
+	return result;
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

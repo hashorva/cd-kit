@@ -7,6 +7,8 @@
     "lint": "node check.mjs lint",
     "typecheck": "node check.mjs typecheck",
     "test": "node check.mjs test",
+    "test:e2e": "node check.mjs test:e2e",
+    "test:db": "node check.mjs test:db",
     "build": "node check.mjs build",
     "deploy:ci": "node check.mjs deploy"
   }

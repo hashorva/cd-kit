@@ -1,15 +1,21 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import {
 	configWorkerName,
 	darkDeploy,
+	deployInOrder,
 	evaluate,
 	parseActiveVersionId,
 	parsePaths,
+	parseSecrets,
 	parseUploaded,
+	parseWorkers,
 	smokePaths,
 	summary,
 	THRESHOLDS,
@@ -345,7 +351,110 @@ test("Worker name from the config, following Astro's redirect", () => {
 	writeFileSync(join(dir, ".wrangler/deploy/config.json"), JSON.stringify({ configPath: "../../dist/server/wrangler.json" }));
 	writeFileSync(join(dir, "dist/server/wrangler.json"), JSON.stringify({ name: "built-name" }));
 	assert.equal(configWorkerName(dir), "built-name");
+	assert.equal(configWorkerName(dir, "wrangler.jsonc"), "source-name");
+	assert.equal(configWorkerName(dir, "dist/server/wrangler.json"), "built-name");
 	const toml = mkdtempSync(join(tmpdir(), "cdkit-"));
 	writeFileSync(join(toml, "wrangler.toml"), 'name = "toml-name"\nmain = "x.ts"\n');
 	assert.equal(configWorkerName(toml), "toml-name");
+});
+
+test("CD_SMOKE_URL: one origin, or a config and url per Worker in order", () => {
+	assert.deepEqual(parseWorkers("https://example.com/ignored", "/ /en/"), [{ config: "", origin: "https://example.com", paths: ["/", "/en/"] }]);
+	assert.deepEqual(parseWorkers("worker/wrangler.jsonc=https://api.example.com/health?a=b\n dist/wrangler.json=https://example.com", "/unused"), [
+		{ config: "worker/wrangler.jsonc", origin: "https://api.example.com", paths: ["/health?a=b"] },
+		{ config: "dist/wrangler.json", origin: "https://example.com", paths: ["/"] },
+	]);
+	for (const bad of ["", undefined, "example.com", "https://a.example https://b.example", "a.jsonc=https://a.example https://b.example"]) {
+		assert.throws(() => parseWorkers(bad, ""), /CD_SMOKE_URL/, String(bad));
+	}
+});
+
+test("CD_DEPLOY_SECRETS: a JSON object, and an error never quotes it", () => {
+	assert.deepEqual(parseSecrets(undefined), {});
+	assert.deepEqual(parseSecrets('{"A":"x\\ny","N":1,"not-a-name":"z"}'), { A: "x\ny", N: "1" });
+	for (const bad of ["hunter2", '["hunter2"]', '"hunter2"', "null"]) {
+		assert.throws(() => parseSecrets(bad), (error) => /must be a JSON object/.test(error.message) && !error.message.includes("hunter2"));
+	}
+});
+
+test("several Workers: in order, stopping at a failure or when the branch moved on", async () => {
+	const run = async (results) => {
+		const seen = [];
+		const result = await deployInOrder(["api", "site"], async (worker) => {
+			seen.push(worker);
+			return results[worker];
+		});
+		return { seen, ...result };
+	};
+	const promoted = { ok: true, action: "promoted" };
+	assert.deepEqual(await run({ api: promoted, site: promoted }), { seen: ["api", "site"], ok: true, skipped: [] });
+	assert.deepEqual(await run({ api: { ok: false, action: "smoke-failed" } }), { seen: ["api"], ok: false, skipped: ["site"] });
+	assert.deepEqual(await run({ api: { ok: true, action: "superseded" } }), { seen: ["api"], ok: true, skipped: ["site"] });
+	assert.deepEqual(await run({ api: promoted, site: { ok: false, action: "rolled-back" } }), { seen: ["api", "site"], ok: false, skipped: [] });
+});
+
+/** Runs the real script in a scratch project: a stand-in wrangler, a local server as the edge. */
+async function runScript(smokeScript) {
+	const dir = mkdtempSync(join(tmpdir(), "cdkit-"));
+	mkdirSync(join(dir, "node_modules/.bin"), { recursive: true });
+	writeFileSync(join(dir, "package.json"), JSON.stringify({ scripts: { "smoke:deploy": "node smoke.cjs" } }));
+	writeFileSync(join(dir, "smoke.cjs"), `require("fs").appendFileSync("calls.log", "smoke " + process.env.SMOKE_URL + " " + process.env.SMOKE_VERSION_OVERRIDE + "\\n");\n${smokeScript}`);
+	writeFileSync(
+		join(dir, "node_modules/.bin/wrangler"),
+		`#!/usr/bin/env node
+const args = process.argv.slice(2);
+require("fs").appendFileSync("calls.log", args.filter((a, i) => a !== "--message" && args[i - 1] !== "--message").join(" ") + "\\n");
+if (process.env.CD_DEPLOY_SECRETS || process.env.SMOKE_PASSWORD) throw new Error("wrangler got the smoke secrets");
+const api = args[args.indexOf("--config") + 1] === "api/wrangler.jsonc";
+if (args[1] === "upload") console.log("Uploaded " + (api ? "api" : "site") + " (1 sec)\\nWorker Version ID: " + (api ? "${NEW}" : "${OTHER}"));
+if (args[0] === "deployments") console.log('${listed(OLD)}');
+`,
+		{ mode: 0o755 },
+	);
+	const server = createServer((request, response) => {
+		const version = String(request.headers["cloudflare-workers-version-overrides"] ?? "").match(/"(.+)"/)?.[1] ?? OLD;
+		response.writeHead(["/health", "/"].includes(request.url) ? 200 : 404, { "X-Worker-Version": version }).end();
+	});
+	await new Promise((done) => server.listen(0, "127.0.0.1", done));
+	const origin = `http://127.0.0.1:${server.address().port}`;
+	const child = spawn(process.execPath, [fileURLToPath(new URL("./dark-deploy.mjs", import.meta.url))], {
+		cwd: dir,
+		env: {
+			PATH: process.env.PATH,
+			HOME: dir,
+			PM: "npm",
+			CD_SMOKE_URL: `api/wrangler.jsonc=${origin}/health site/wrangler.json=${origin}/`,
+			CD_DEPLOY_SECRETS: JSON.stringify({ SMOKE_PASSWORD: "100%\nsecret" }),
+		},
+	});
+	let output = "";
+	for (const stream of [child.stdout, child.stderr]) stream.on("data", (chunk) => (output += chunk));
+	const code = await new Promise((done) => child.on("close", done));
+	server.close();
+	const log = join(dir, "calls.log");
+	return { code, output, origin, calls: existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [] };
+}
+
+test("the script deploys two Workers; the secrets reach smoke:deploy, never wrangler", async () => {
+	const { code, output, origin, calls } = await runScript('if (process.env.SMOKE_PASSWORD !== "100%\\nsecret" || process.env.CD_DEPLOY_SECRETS) process.exit(1);');
+	assert.equal(code, 0, output);
+	const flow = (config, name, id) => [
+		`versions upload --config ${config}`,
+		`deployments list --json --config ${config}`,
+		`versions deploy ${id}@0 ${OLD}@100 --yes --config ${config}`,
+		`smoke ${origin} ${name}="${id}"`,
+		`versions deploy ${id}@100 --yes --config ${config}`,
+		`triggers deploy --config ${config}`,
+	];
+	assert.deepEqual(calls, [...flow("api/wrangler.jsonc", "api", NEW), ...flow("site/wrangler.json", "site", OTHER)]);
+	assert.match(output, /^::add-mask::100%25$/m);
+	assert.match(output, /^::add-mask::secret$/m);
+});
+
+test("the script stops when the first Worker's smoke:deploy fails", async () => {
+	const { code, output, calls } = await runScript("process.exit(1);");
+	assert.equal(code, 1);
+	assert.equal(calls.at(-1), `versions deploy ${OLD}@100 --yes --config api/wrangler.jsonc`);
+	assert.ok(!calls.some((call) => call.includes("site/wrangler.json")), "the site is left alone");
+	assert.match(output, /site\/wrangler\.json was not deployed/);
 });
