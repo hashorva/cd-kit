@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed: the dark deploy never applied trigger changes (routes, custom domains, `workers.dev`, crons, queue consumers), because Worker versions do not carry them. It now runs `wrangler triggers deploy` once the new version stays live; a superseded or rolled-back run, or one that fails before the promotion, leaves triggers alone. A token without the permission (Queues Edit for queues, Workers Routes Edit for routes and custom domains) gets a warning and the deploy stays green; any other trigger error fails the run.
+
 ## v0.5.7 (2026-12-10)
 
 - Added: dark deploy, the standard deploy for a Worker with a public URL. With the repository variable `CD_SMOKE_URL` set (installer: `--smoke-url`), the deploy uploads the new version with no traffic, smokes it through the real hostname with a version override (every `CD_SMOKE_PATHS` path in parallel, then an optional `smoke:deploy` script), promotes it unless the branch moved on, and watches the 5xx share (`CLOUDFLARE_ZONE_ID`), rolling back past the thresholds. A site too quiet to judge skips the watch at once. Merged from the copies proven in purrfectbuild and finduck, which can drop theirs. The Worker sends `X-Worker-Version` from a `version_metadata` binding.

@@ -13,6 +13,8 @@
 //      one): `wrangler versions deploy <candidate>@100`.
 //   6. Watch the zone's 5xx share for the host (CLOUDFLARE_ZONE_ID); past the thresholds,
 //      put the previous version back at 100%.
+//   7. Unless rolled back: `wrangler triggers deploy`. Versions do not carry triggers (routes,
+//      custom domains, workers.dev, crons, queue consumers), so the config's are applied here.
 // Any failure before step 5 puts the version that is at 100% back alone, so no split stays.
 //
 // The Worker must name its version in an `X-Worker-Version` response header, read from a
@@ -79,6 +81,15 @@ export function versionsDeployArgs(specs, message) {
 	}
 	return ["versions", "deploy", ...specs, "--yes", "--message", message];
 }
+
+/**
+ * How a token without the permission shows in wrangler's output: the API's authentication
+ * errors, or a route's zone the token cannot see.
+ */
+export const TRIGGERS_DENIED = /\[code: (?:10000|9109)\]|Could not find zone/;
+
+export const TRIGGERS_HELP =
+	"Triggers were not all applied: CLOUDFLARE_API_TOKEN lacks a permission. Add Queues Edit if the wrangler config has queues, and Workers Routes Edit on the zone if it has routes or custom domains (README, Dark deploy).";
 
 // --- smoke ----------------------------------------------------------------------------
 
@@ -296,6 +307,25 @@ async function restore(deps, staged, candidate, why) {
 	return { ok: done.code === 0, target };
 }
 
+/**
+ * Applies the config's triggers to the version that is live. A missing token permission only
+ * warns: the code is live, and existing triggers keep working.
+ * @param {Deps} deps @returns {Promise<"applied" | "denied" | "failed">}
+ */
+async function applyTriggers(deps) {
+	const applied = await deps.wrangler(["triggers", "deploy"]);
+	if (applied.code === 0) return "applied";
+	if (!TRIGGERS_DENIED.test(applied.output)) return "failed";
+	deps.log(`::warning::${TRIGGERS_HELP}`);
+	return "denied";
+}
+
+/** @param {{ ok: boolean, action: string, versionId: string, previousVersionId?: string, reason: string }} result */
+function withTriggers(result, triggers) {
+	if (triggers !== "failed") return { ...result, triggers };
+	return { ...result, triggers, ok: false, action: "triggers-failed", reason: `${result.reason}; the new version is live, but \`wrangler triggers deploy\` failed (see the log)` };
+}
+
 /** @param {Deps} deps */
 export async function darkDeploy(deps) {
 	const uploaded = await deps.wrangler(["versions", "upload", "--message", "cd-kit dark deploy: candidate, no traffic"]);
@@ -315,6 +345,7 @@ export async function darkDeploy(deps) {
 		return { ok: false, action, versionId, previousVersionId: restored.target, reason };
 	};
 
+	let firstTriggers;
 	if (current) {
 		const staged = await deps.wrangler(versionsDeployArgs([`${versionId}@0`, `${current}@100`], "cd-kit dark deploy: candidate at 0% for smoke"));
 		if (staged.code !== 0) return fail("stage-failed", "could not put the candidate at 0%");
@@ -322,6 +353,8 @@ export async function darkDeploy(deps) {
 		deps.log(`No version at 100% to protect (first deploy, or a split): ${versionId} goes to 100% before the smoke.`);
 		const first = await deps.wrangler(versionsDeployArgs([`${versionId}@100`], "cd-kit dark deploy: first version"));
 		if (first.code !== 0) return { ok: false, action: "promote-failed", versionId, reason: "could not deploy the first version" };
+		// Before the smoke: on a first deploy the hostname may only exist once its trigger does.
+		firstTriggers = await applyTriggers(deps);
 	}
 
 	const ready = await deps.waitForOverride({ override, versionId });
@@ -330,7 +363,7 @@ export async function darkDeploy(deps) {
 	const smoke = await deps.smoke({ override, versionId });
 	if (!smoke.ok) return fail("smoke-failed", "smoke failed; the candidate was not promoted");
 
-	if (!current) return { ok: true, action: "promoted", versionId, reason: "first version, smoke passed" };
+	if (!current) return withTriggers({ ok: true, action: "promoted", versionId, reason: "first version, smoke passed" }, firstTriggers);
 
 	if (await deps.superseded()) {
 		const restored = await restore(deps, current, versionId, "superseded");
@@ -345,7 +378,8 @@ export async function darkDeploy(deps) {
 	const watched = await deps.watch();
 	if (watched.verdict !== "breach") {
 		const ok = watched.verdict !== "inconclusive";
-		return { ok, action: ok ? "promoted" : "watch-inconclusive", versionId, previousVersionId: current, reason: watched.reason };
+		const result = { ok, action: ok ? "promoted" : "watch-inconclusive", versionId, previousVersionId: current, reason: watched.reason };
+		return withTriggers(result, await applyTriggers(deps));
 	}
 	const now = await active(deps);
 	if (now && now !== versionId) {
@@ -357,11 +391,12 @@ export async function darkDeploy(deps) {
 		: { ok: false, action: "rollback-failed", versionId, previousVersionId: current, reason: `${watched.reason}; the rollback FAILED, roll back by hand now` };
 }
 
-/** @param {{ action: string, versionId: string, previousVersionId?: string, reason?: string, ok: boolean }} result */
+/** @param {{ action: string, versionId: string, previousVersionId?: string, reason?: string, ok: boolean, triggers?: string }} result */
 export function summary(result) {
 	const lines = [`### Dark deploy: ${result.action}`, "", `- Candidate: \`${result.versionId || "none"}\``];
 	if (result.previousVersionId) lines.push(`- Previous: \`${result.previousVersionId}\``);
 	if (result.reason) lines.push(`- ${result.reason}`);
+	if (result.triggers === "denied") lines.push(`- ⚠️ ${TRIGGERS_HELP}`);
 	if (["rolled-back", "rollback-failed", "restore-failed"].includes(result.action)) {
 		lines.push("", "A rollback reverts Worker code only, not database migrations. Fix forward in a pull request.");
 	}
