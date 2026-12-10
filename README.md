@@ -355,7 +355,17 @@ This writes `.github/workflows/cd.yml`, which runs CI on every pull request and 
 
 Then:
 
-- Add `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` as secrets on the `production` GitHub Environment only, so pull-request jobs never see them. On a public repo, limit that environment to the `main` branch and `v*` tags. Callers that still keep them as repository secrets can pass them with `secrets:` as before.
+- Limit the `production` GitHub Environment to the `main` branch and `v*.*.*` tags, on private repositories too. Without that rule, a workflow on any branch of the repository, also in a pull request, can name the environment and read its secrets:
+
+  ```sh
+  R=<owner>/<repo>
+  gh api -X PUT repos/$R/environments/production --input - <<< '{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}'
+  gh api -X POST repos/$R/environments/production/deployment-branch-policies -f name=main -f type=branch
+  gh api -X POST repos/$R/environments/production/deployment-branch-policies -f name='v*.*.*' -f type=tag
+  ```
+
+  The first command creates the environment if it is missing. If yours already has required reviewers or a wait timer, set the rule in Settings → Environments instead: GitHub does not document whether this call keeps them. On a private repository, environments need GitHub Pro, Team or Enterprise.
+- Add `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` as secrets on that environment only, so pull-request jobs never see them. Callers that still keep them as repository secrets can pass them with `secrets:` as before.
 - Require the status check `gate` in the branch ruleset. A skipped reusable-workflow job reports as `ci`, not `ci / ci`, so requiring `ci` can block every pull request; `gate` always runs and fails unless CI succeeded.
 - Do not set "Require deployments to succeed" on the branch ruleset: it blocks the merge that triggers the deploy.
 - Create release tags in the GitHub Releases UI. A tag pushed with `GITHUB_TOKEN` does not start the deploy. Pushing an older tag is a rollback.

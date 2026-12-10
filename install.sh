@@ -445,9 +445,10 @@ set_app_key
 if [ "$dry_run" -ne 1 ] && [ "$update" -ne 1 ]; then
   cat >&2 <<EOF
 cd-kit: next steps
-  1. Add CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID as secrets on the
-     "production" environment only, so pull-request jobs never see them. On a
-     public repo, limit that environment to the $branch branch and v* tags.
+  1. Limit the "production" environment to the $branch branch and v*.*.* tags,
+     on private repos too: without that rule a workflow on any branch can read
+     its secrets. Then add CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID as
+     secrets on that environment only.
   2. In the branch ruleset, require the status check "gate", and do not set
      "Require deployments to succeed".
   3. Commit .github/workflows/ and open a pull request.
