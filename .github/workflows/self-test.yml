@@ -81,6 +81,7 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       working-directory: tests/fixtures/app
+      test-scripts: '["test:e2e","test:db"]'
       build-artifact-path: out .gen/deploy
 
   e2e-deploy:

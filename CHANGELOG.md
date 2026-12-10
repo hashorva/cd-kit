@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Added: the dark deploy handles several Workers in one repository. `CD_SMOKE_URL` can list one `<wrangler config>=<url>` per Worker; they deploy in that order, and a failure stops the ones after it. One plain origin works as before.
+- Added: `smoke:deploy` gets the keys of `CD_DEPLOY_SECRETS` as environment variables (a test account's password, for example). Wrangler does not.
+- Added: `ci.yml` input `test-scripts` (repository variable `CD_TEST_SCRIPTS`): slow suites such as browser and database tests, each in its own job in parallel with lint, typecheck, test and build. `gate` waits for them.
+- Added: repository variable `CD_NODE_VERSION_FILE` (for example `.nvmrc`), passed to every job that installs. Unset keeps Node 24.
+
 ## v0.6.0 (2026-12-10)
 
 - Fixed: the dark deploy never applied trigger changes (routes, custom domains, `workers.dev`, crons, queue consumers), because Worker versions do not carry them. It now runs `wrangler triggers deploy` once the new version stays live; a superseded or rolled-back run, or one that fails before the promotion, leaves triggers alone. A token without the permission (Queues Edit for queues, Workers Routes Edit for routes and custom domains) gets a warning and the deploy stays green; any other trigger error fails the run.

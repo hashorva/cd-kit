@@ -23,7 +23,7 @@ cd-kit is a standard, not a menu. Every repository that uses it is built, checke
 1. **Workflows come from cd-kit.** The repository holds only the caller files from `templates/`, pinned to `@v0`. Repositories differ only in inputs and repository variables, never in copied workflow logic. A need the kit does not cover is added to cd-kit, not to one repository. Improvements flow both ways: a better workflow found in one repository goes up into cd-kit as a pull request, is tested there and released, and the release opens an update pull request in every repository that uses cd-kit (see Updates).
 2. **Everything it needs moves with it.** A transfer keeps a repository's files, repository variables, environments with their secrets, and rulesets. Use nothing else:
    - Deploy secrets (`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`) on the `production` environment (and `preview`, if the repository has one), never as repository secrets.
-   - Settings in repository variables: `CD_RUNS_ON`, `CD_WORKING_DIRECTORY`, `CD_BUILD_OUTPUT`, `CD_DEPLOY_ENABLED`, `CD_MIGRATE_COMMAND`, `CD_APP_CLIENT_ID`; the App key in the repository secret `CD_APP_PRIVATE_KEY`.
+   - Settings in repository variables: `CD_RUNS_ON`, `CD_WORKING_DIRECTORY`, `CD_NODE_VERSION_FILE`, `CD_TEST_SCRIPTS`, `CD_BUILD_OUTPUT`, `CD_SMOKE_URL`, `CD_DEPLOY_ENABLED`, `CD_MIGRATE_COMMAND`, `CD_APP_CLIENT_ID`; the App key in the repository secret `CD_APP_PRIVATE_KEY`.
    - Branch rules as repository rulesets: the production branch requires the `gate` check.
    - No organization-level secrets or variables, no personal access tokens and no runners registered on the repository. None of them move with a transfer.
 3. **Runners by label only.** Private repositories run on the owner's self-hosted labels, served by an ephemeral pool that registers one runner per job. Any owner can connect the same pool, so no runner is tied to one repository. Public repositories run on GitHub-hosted runners. Deploys use the owner's included hosted minutes first and then the self-hosted labels: `cd.yml` asks `pick-runner.yml`, in parallel with CI.
@@ -54,9 +54,11 @@ flowchart TD
     direction TB
     detect("Detect package manager from lockfile<br/>npm · pnpm · yarn · bun") --> install("Install with frozen lockfile")
     install --> phases("lint → typecheck → test → build<br/>each runs only if its script exists")
+    install --> suites("CD_TEST_SCRIPTS: one parallel job per script<br/>(browser, database)")
     phases -.-> artifact("build artifact: the CD_BUILD_OUTPUT paths, packed<br/>(not on pull requests)")
   end
 
+  suites --> gate
   phases --> gate{"gate (always runs):<br/>did CI succeed?"}
   gate -- no --> blocked(["gate fails:<br/>merge and deploy blocked"])
   gate -- yes --> which{"which event?"}
@@ -82,7 +84,7 @@ flowchart TD
     emmigrate --> hook{"deploy:ci script<br/>in package.json?"}
     hook -- no --> dark{"CD_SMOKE_URL set?"}
     dark -- no --> wrangler("wrangler deploy")
-    dark -- yes --> darkrun("dark deploy: upload at 0%,<br/>smoke through a version override,<br/>promote, watch, roll back<br/>or apply the triggers")
+    dark -- yes --> darkrun("dark deploy: upload at 0%,<br/>smoke through a version override,<br/>promote, watch, roll back<br/>or apply the triggers<br/>(several Workers: one after the other)")
     hook -- yes --> script("npm run deploy:ci<br/>with the variables and<br/>CD_DEPLOY_SECRETS")
     wrangler --> emcheck("emdash migrate --check<br/>(EmDash sites)")
     darkrun --> emcheck
@@ -104,7 +106,7 @@ flowchart TD
   classDef target fill:#ffedd4,stroke:#f54900,color:#7e2a0c
   classDef refused fill:#ffe4e6,stroke:#ec003f,color:#8b0836
   class pr_event,push_main,push_tag,dispatch_event,done,held,aside,end_,hostedrun,labelrun event
-  class detect,install,phases,artifact ci
+  class detect,install,phases,suites,artifact ci
   class dinstall,setup,download,rebuild,wrangler,script,post,emmigrate,emcheck,darkrun deploy
   class gate,which,hold,where,tip,reuse,hook,migrate,emdash,dark decision
   class workers target
@@ -349,6 +351,8 @@ This writes `.github/workflows/cd.yml`, which runs CI on every pull request and 
 
 - `CD_RUNS_ON`: runner labels as JSON, such as `["self-hosted","linux"]`. Unset means GitHub-hosted runners. Public repositories always use GitHub-hosted runners, whatever the variable says, on every event that carries the repository (scheduled runs do not, so never set it on a public repository).
 - `CD_WORKING_DIRECTORY`: the directory holding `package.json`. Unset means the repository root.
+- `CD_NODE_VERSION_FILE`: the file that names the Node version, such as `.nvmrc`, relative to `CD_WORKING_DIRECTORY`. Unset means Node 24.
+- `CD_TEST_SCRIPTS`: slow test suites as a JSON array of `package.json` scripts, such as `["test:e2e","test:db"]`. See [`ci.yml`](#ciyml).
 - `CD_BUILD_OUTPUT`: every path the deploy reads from the build, relative to `CD_WORKING_DIRECTORY`, separated by spaces. Set, the deploy ships exactly what CI built and checked, and does not build again. Unset, the deploy builds again. The installer detects it (see `--build-output`). List hidden folders too: Astro with `@astrojs/cloudflare` needs `dist .wrangler/deploy`, because `.wrangler/deploy/config.json` points wrangler at the built `dist/server/wrangler.json`; without it wrangler would bundle the source entry instead. An EmDash site adds `.emdash`: the build writes the migration manifest there, and the deploy migrates with it. A Worker that wrangler bundles from source at deploy time has nothing to list. Leave it unset if the build reads variables of the `production` Environment (CI cannot see them), or puts native binaries in the output (CI and the deploy may run on different machines).
 - `D1_DATABASE_ID` and `EMDASH_TARGET_FINGERPRINT`: EmDash sites only, see [EmDash sites](#emdash-sites).
 - `CD_SMOKE_URL`, `CD_SMOKE_PATHS`, `CLOUDFLARE_ZONE_ID`: the dark deploy, see [Dark deploy](#dark-deploy).
@@ -415,7 +419,10 @@ Detects the package manager from the lockfile (npm, pnpm, yarn, bun), installs w
 | `working-directory` | `.` | |
 | `node-version` / `node-version-file` | `24` / | the file wins when set |
 | `lint-command`, `typecheck-command`, `test-command`, `build-command` | | override a phase; `-` skips it |
+| `test-scripts` | | JSON array of `package.json` scripts, each run in its own job in parallel with the phases; a listed script that is missing fails CI |
 | `build-artifact-path` | | paths the deploy needs from the build (spaces or newlines, hidden folders included), packed with `tar` into the `build` artifact; a missing path fails CI |
+
+Browser and database tests go in `test-scripts` (`cd.yml` passes the repository variable `CD_TEST_SCRIPTS`), so they do not slow the phases down; `gate` waits for them too. The job installs the dependencies and runs the script. The script brings what else it needs, such as a browser or a throwaway database in Docker, so it also runs on a laptop.
 
 ### `deploy-cloudflare.yml`
 
@@ -448,6 +455,16 @@ Secrets: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `CD_DEPLOY_SECRETS`. K
 Triggers follow the version that stays live. A superseded or rolled-back run, or one that fails before the promotion, does not touch them, so there is nothing to undo. Only a first deploy applies them before the smoke, which may need the hostname. A missing token permission only warns (in the log and the run summary): the new code is live and the existing triggers keep working, but the change is not applied until the token is fixed and a deploy runs. Without Queues access wrangler stops before it applies anything, crons included. Any other trigger error (a queue that does not exist, a route that belongs to another Worker) fails the run, with the new version live. As with `wrangler deploy`, the config wins over the dashboard: with no routes and no `workers_dev` in it, `workers.dev` is turned on.
 
 Any failure before the promotion puts the version that is at 100% back alone, read fresh at that moment, so no split stays and nothing newer is overwritten. The result, the smoke lines and the watch verdict go to the run summary; a failed run opens the `cd-notify` issue. A rollback reverts Worker code only, never database migrations.
+
+**Several Workers in one repository.** `CD_SMOKE_URL` then lists one `<wrangler config>=<url>` per Worker, separated by spaces, in deploy order (a Worker that another one calls goes first):
+
+```sh
+gh variable set CD_SMOKE_URL --body 'worker/wrangler.jsonc=https://api.example.com/health dist/server/wrangler.json=https://example.com/'
+```
+
+Config paths are relative to `CD_WORKING_DIRECTORY`. Each Worker goes through all the steps above before the next one starts, and is checked on the path in its URL (`CD_SMOKE_PATHS` is not used). `smoke:deploy` runs once per Worker and tells them apart by `SMOKE_URL`. A Worker that fails stops the ones after it; the ones before it stay live, so keep each change compatible with the previous version of the other Workers. The watch counts every response on the Worker's hostname, including paths routed to another Worker.
+
+Secrets for `smoke:deploy`, such as a test account's password, go in `CD_DEPLOY_SECRETS` (as for `deploy:ci`). Only that script gets them, not wrangler.
 
 What the Worker needs: an `X-Worker-Version` header on its responses carrying the version id from a [`version_metadata` binding](https://developers.cloudflare.com/workers/runtime-apis/bindings/version-metadata/) (`"version_metadata": { "binding": "CF_VERSION_METADATA" }`, then `env.CF_VERSION_METADATA.id`), so the smoke can tell which version answered; `wrangler` in `devDependencies`; and a token with Workers Scripts Edit (or the Workers Editor role), plus Analytics Read for the watch, Queues Edit if the config has queues, and Workers Routes Edit on the zone to change routes or custom domains. The installer sets `CD_SMOKE_URL` with `--smoke-url`.
 
@@ -576,7 +593,7 @@ The picker runs on `self-hosted-labels`, never on a hosted runner (hosted jobs r
 
 ## Testing
 
-`self-test.yml` runs on every pull request and push to `main`: shellcheck, actionlint, the `tests/*.sh` suites, a scratch install, and an end-to-end run on GitHub. The end-to-end jobs call `ci.yml` and `deploy-cloudflare.yml` the way `templates/cd.yml` calls them, against `tests/fixtures/app`, on the `cd-kit-self-test` environment (fake values: secrets `CLOUDFLARE_API_TOKEN`, `CD_DEPLOY_SECRETS`, variable `SELF_TEST_ENV_VAR`; repository variable `CD_SELF_TEST_VAR`). The sample project's scripts fail unless each input a real project needs arrives: repository and environment variables, the named secrets, `GH_TOKEN`, git access. A change in how GitHub passes them fails here, not in a repository's first deploy. Pull requests from forks skip the end-to-end jobs (they get no environment secrets).
+`self-test.yml` runs on every pull request and push to `main`: shellcheck, actionlint, the `tests/*.sh` suites, a scratch install, and an end-to-end run on GitHub. The end-to-end jobs call `ci.yml` and `deploy-cloudflare.yml` the way `templates/cd.yml` calls them, against `tests/fixtures/app` (two `test-scripts` included), on the `cd-kit-self-test` environment (fake values: secrets `CLOUDFLARE_API_TOKEN`, `CD_DEPLOY_SECRETS`, variable `SELF_TEST_ENV_VAR`; repository variable `CD_SELF_TEST_VAR`). The sample project's scripts fail unless each input a real project needs arrives: repository and environment variables, the named secrets, `GH_TOKEN`, git access. A change in how GitHub passes them fails here, not in a repository's first deploy. Pull requests from forks skip the end-to-end jobs (they get no environment secrets).
 
 ## Releasing
 
