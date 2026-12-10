@@ -49,7 +49,7 @@ flowchart TD
   push_main(["push to main"]) --> checked
   push_tag(["push of a vX.Y.Z tag"]) --> ci
   dispatch_event(["workflow_dispatch"]) --> checked
-  checked{"already-checked.yml:<br/>did a pull request run pass<br/>with exactly these files?"}
+  checked{"already-checked.yml:<br/>did the merged pull request pass<br/>with exactly these files?"}
   checked -- "no (or unsure)" --> ci
   checked -- "yes: install and build only" --> ci
 
@@ -435,8 +435,10 @@ Merging a pull request that is up to date puts files on `main` that CI has just 
 After CI passes on a pull request, `gate` uploads an artifact named after two things: the files CI checked out (the git tree of the merge result, not of the branch) and the repository variables. The answer is yes only if:
 
 - an artifact exists for exactly the files and variables of this run (kept for 30 days);
-- it comes from a pull request of this repository, not of a fork;
-- that run used the same workflow file and succeeded as a whole.
+- it comes from the pull request whose merge made this commit, opened in this repository (not a fork) against this branch;
+- every pull request run of the same workflow file on that pull request's last commit succeeded.
+
+A branch can change its own `cd.yml` and record anything, so a record from any other pull request counts for nothing.
 
 In every other case, an API error included, all checks run. A merge into a `main` that has moved on gives other files, so it is checked in full. Tags always run every check. To run them all again on `main`, use **Re-run all jobs**.
 
@@ -446,7 +448,7 @@ Checks should depend on the files and repository variables only. One that reads 
 | --- | --- | --- |
 | `runs-on` | `'"ubuntu-latest"'` | JSON label or array |
 
-Output `checked` is `"true"` or `"false"`. The calling job grants `actions: read` and `contents: read`.
+Output `checked` is `"true"` or `"false"`. The calling job grants `actions: read`, `contents: read` and `pull-requests: read`; without one of them the answer is `"false"`.
 
 ### `deploy-cloudflare.yml`
 
