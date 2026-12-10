@@ -42,6 +42,7 @@ jobs:
     permissions:
       actions: read
       contents: read
+      pull-requests: read
     uses: hashorva/cd-kit/.github/workflows/already-checked.yml@__CD_KIT_REF__
     with:
       runs-on: ${{ github.event.repository.visibility != 'public' && vars.CD_RUNS_ON || '"ubuntu-latest"' }}

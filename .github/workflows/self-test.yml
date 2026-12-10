@@ -112,13 +112,14 @@ jobs:
       test-command: exit 1
       test-scripts: '["must-not-run"]'
 
-  # Reads the record e2e-record left in an earlier run: `true` when that run was a
-  # pull request's, succeeded and had the same files (push an empty commit to see it).
+  # `false` on a pull request. On main, after a merge, it reads the record e2e-record
+  # left in the pull request's last run: `true` if main had not moved on.
   e2e-checked:
     if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
     permissions:
       actions: read
       contents: read
+      pull-requests: read
     uses: ./.github/workflows/already-checked.yml
 
   e2e-record:

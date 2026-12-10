@@ -5,6 +5,7 @@
 #     permissions:
 #       actions: read
 #       contents: read
+#       pull-requests: read
 #     uses: hashorva/cd-kit/.github/workflows/already-checked.yml@v0
 #   ci:
 #     needs: checked
@@ -16,10 +17,12 @@
 # The caller's `gate` leaves a small artifact after CI passed on a pull
 # request: `cd-checked-<hash>`, the hash of the git tree CI checked out (the merge
 # result, not the branch) and of the repository variables. The answer is `true`
-# only when that artifact exists for this commit's tree and today's variables, in a
-# run of the same workflow file that was started by a pull request from this
-# repository (never a fork) and succeeded as a whole. Anything else, an API error
-# included, answers `false`, and every check runs. So does "Re-run all jobs".
+# only when that artifact exists for this commit's tree and today's variables and comes
+# from the pull request whose merge made this commit: a pull request of this repository
+# (never a fork) into this branch, and every pull request run of the same workflow file
+# on its last commit succeeded. A branch can change its own cd.yml and record anything,
+# so a record from any other pull request counts for nothing. Anything else, an API
+# error included, answers `false`, and every check runs. So does "Re-run all jobs".
 name: already-checked
 
 on:
@@ -34,9 +37,8 @@ on:
         description: '"true" when a pull request run already checked exactly these files, else "false".'
         value: ${{ jobs.look.outputs.checked }}
 
-permissions:
-  actions: read
-  contents: read
+# No `permissions:` here: the calling job grants them (above). Asking for one that an
+# older cd.yml does not grant would stop its whole run; without it the answer is `false`.
 
 jobs:
   look:
@@ -53,6 +55,7 @@ jobs:
           REPO: ${{ github.repository }}
           REPO_ID: ${{ github.repository_id }}
           SHA: ${{ github.sha }}
+          BRANCH: ${{ github.ref_name }}
           WORKFLOW_REF: ${{ github.workflow_ref }}
           ATTEMPT: ${{ github.run_attempt }}
           CD_VARS: ${{ toJSON(vars) }}
@@ -63,14 +66,17 @@ jobs:
           tree=$(gh api "repos/$REPO/git/commits/$SHA" --jq .tree.sha) || tree=
           [[ "$tree" =~ ^[0-9a-f]{40}$ ]] || answer false "Could not read this commit's files: every check runs."
           key=$(printf '%s\n%s' "$tree" "$CD_VARS" | sha256sum | cut -d' ' -f1)
+          head=$(gh api "repos/$REPO/commits/$SHA/pulls" | jq -r --arg sha "$SHA" --arg branch "$BRANCH" --argjson repo "$REPO_ID" \
+            '[.[] | select(.merged_at != null and .merge_commit_sha == $sha and .base.ref == $branch and .head.repo.id == $repo) | .head.sha][0] // empty') || head=
+          [[ "$head" =~ ^[0-9a-f]{40}$ ]] || answer false "Not the merge of a pull request of this repository: every check runs."
           workflow=${WORKFLOW_REF%%@*}
-          workflow=${workflow#"$REPO/"}
-          runs=$(gh api "repos/$REPO/actions/artifacts?name=cd-checked-$key&per_page=30" \
-            --jq ".artifacts[] | select(.expired == false) | .workflow_run | select(.head_repository_id == $REPO_ID) | .id") \
-            || answer false "Could not list earlier runs: every check runs."
-          for id in $runs; do
-            run=$(gh api "repos/$REPO/actions/runs/$id" --jq '"\(.event) \(.conclusion) \(.path | split("@")[0])"') || continue
-            [[ "$run" == "pull_request success $workflow" ]] || continue
+          passed=$(gh api "repos/$REPO/actions/workflows/${workflow##*/}/runs?event=pull_request&head_sha=$head&per_page=100" \
+            | jq -r '.workflow_runs | if length > 0 and all(.conclusion == "success") then .[].id else empty end') || passed=
+          [[ -n "$passed" ]] || answer false "The pull request's last commit did not pass everything: every check runs."
+          records=$(gh api "repos/$REPO/actions/artifacts?name=cd-checked-$key&per_page=100" \
+            | jq -r '.artifacts[] | select(.expired == false) | .workflow_run.id') || records=
+          for id in $records; do
+            grep -qx "$id" <<<"$passed" || continue
             answer true "Exactly these files passed every check in $GITHUB_SERVER_URL/$REPO/actions/runs/$id: CI only builds them."
           done
-          answer false "No pull request run checked exactly these files: every check runs."
+          answer false "The pull request checked other files or variables: every check runs."

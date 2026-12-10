@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## v0.8.1 (2026-12-10)
+
+- Fixed: `already-checked.yml` trusts only the pull request whose merge made the commit, and only if every run of its last commit succeeded. In v0.8.0 someone who can push a branch could change `cd.yml` there and record other files as checked, so `main` skipped its checks for them; `gate` still had to pass before the merge. `cd.yml` now grants the job `pull-requests: read`; a `cd.yml` from v0.8.0 keeps working and runs every check until it is updated.
+
 ## v0.8.0 (2026-12-10)
 
 - Added: `main` no longer repeats checks a pull request already passed. When a successful pull request run of the same repository checked exactly the same files with the same repository variables, `cd.yml` only installs and builds on the production branch, then deploys as before. Anything else runs every check, and so does "Re-run all jobs". New: `already-checked.yml`, and the `ci.yml` input `build-only`. The update pull request brings it; an older `cd.yml` keeps running every check.
