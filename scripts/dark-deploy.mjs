@@ -329,6 +329,7 @@ export function cloudflareStats({ token, zoneId, host, fetchImpl = fetch }) {
  *   smoke: (input: { override: string, versionId: string }) => Promise<{ ok: boolean, lines: string[] }>,
  *   superseded: () => Promise<boolean>,
  *   watch: () => Promise<{ verdict: string, reason: string }>,
+ *   sleep: (ms: number) => Promise<unknown>,
  *   log: (line: string) => void,
  * }} Deps
  */
@@ -371,6 +372,20 @@ function withTriggers(result, triggers) {
 	return { ...result, triggers, ok: false, action: "triggers-failed", reason: `${result.reason}; the new version is live, but \`wrangler triggers deploy\` failed (see the log)` };
 }
 
+/**
+ * `wrangler versions deploy` of the version just uploaded. For a few seconds after the upload
+ * Cloudflare can answer that the version does not exist (code 100146), so that one error is retried.
+ * @param {Deps} deps @param {string[]} args
+ */
+async function deployUploaded(deps, args) {
+	for (let attempt = 1; ; attempt++) {
+		const result = await deps.wrangler(args);
+		if (result.code === 0 || attempt === 6 || !result.output.includes("[code: 100146]")) return result;
+		deps.log("Cloudflare does not know the new version yet; trying again in 5 s.");
+		await deps.sleep(5000);
+	}
+}
+
 /** @param {Deps} deps */
 export async function darkDeploy(deps) {
 	const uploaded = await deps.wrangler(["versions", "upload", "--message", "cd-kit dark deploy: candidate, no traffic"]);
@@ -392,11 +407,11 @@ export async function darkDeploy(deps) {
 
 	let firstTriggers;
 	if (current) {
-		const staged = await deps.wrangler(versionsDeployArgs([`${versionId}@0`, `${current}@100`], "cd-kit dark deploy: candidate at 0% for smoke"));
+		const staged = await deployUploaded(deps, versionsDeployArgs([`${versionId}@0`, `${current}@100`], "cd-kit dark deploy: candidate at 0% for smoke"));
 		if (staged.code !== 0) return fail("stage-failed", "could not put the candidate at 0%");
 	} else {
 		deps.log(`No version at 100% to protect (first deploy, or a split): ${versionId} goes to 100% before the smoke.`);
-		const first = await deps.wrangler(versionsDeployArgs([`${versionId}@100`], "cd-kit dark deploy: first version"));
+		const first = await deployUploaded(deps, versionsDeployArgs([`${versionId}@100`], "cd-kit dark deploy: first version"));
 		if (first.code !== 0) return { ok: false, action: "promote-failed", versionId, reason: "could not deploy the first version" };
 		// Before the smoke: on a first deploy the hostname may only exist once its trigger does.
 		firstTriggers = await applyTriggers(deps);
@@ -580,6 +595,7 @@ async function deployWorker({ config, origin, paths }, secrets) {
 			console.log(`watch: ${watched.verdict}, ${watched.reason}`);
 			return watched;
 		},
+		sleep,
 		log: console.log,
 	};
 	const result = await darkDeploy(deps);

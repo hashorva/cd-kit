@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## v0.7.2 (2026-12-10)
+
+- Fixed: the dark deploy tries again, for up to half a minute, when Cloudflare does not know the version it just uploaded (`code: 100146`). The deploy failed at "could not put the candidate at 0%", with the old version still live.
+
 ## v0.7.1 (2026-12-10)
 
 - Fixed: `install.sh --update` (and so the automatic update) keeps the `workflows` list of `cd-notify.yml`. It was reset to `cd`, so failures of a repository's other workflows stopped opening issues.
