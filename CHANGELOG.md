@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.7.0 (2026-12-10)
+
 - Added: the dark deploy handles several Workers in one repository. `CD_SMOKE_URL` can list one `<wrangler config>=<url>` per Worker; they deploy in that order, and a failure stops the ones after it. One plain origin works as before.
 - Added: `smoke:deploy` gets the keys of `CD_DEPLOY_SECRETS` as environment variables (a test account's password, for example). Wrangler does not.
 - Added: `ci.yml` input `test-scripts` (repository variable `CD_TEST_SCRIPTS`): slow suites such as browser and database tests, each in its own job in parallel with lint, typecheck, test and build. `gate` waits for them.
