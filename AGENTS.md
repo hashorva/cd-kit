@@ -7,6 +7,11 @@ Rules for agents working in this repository.
 - **Public kit.** This repository is public (PolyForm Shield 1.0.0). Do not change the license or visibility.
 - **Hosted CI only.** cd-kit's own workflows (`self-test.yml`, `release.yml`, `flowchart-check.yml`) run on `ubuntu-latest`. Never add self-hosted labels to them.
 - **No `pull_request_target`.**
-- **No tags.** Do not create or move git tags or run the release workflow; the maintainer releases.
+- **Releases.** After the changelog PR is merged, an agent may release: run the `release` workflow from `main` with the version (`gh workflow run release.yml -f version=vX.Y.Z`). It tags `main`, publishes the GitHub release from the changelog section and moves `v0`. Never create, move or delete a tag by hand.
+- **Which number moves.** Start from the highest `vX.Y.Z` tag. The largest change in the changelog's Unreleased section decides, one step per release:
+  - **major** (`X+1.0.0`, and a new `vX+1` tag): a caller pinned to `@vX` breaks, such as a workflow input, variable, secret or installed file renamed or removed, or a default that changes what an existing caller deploys. Only with the maintainer's OK, written in the PR (see Compatibility).
+  - **minor** (`X.Y+1.0`): anything added or changed that keeps every existing caller working, such as a new input, step, variable or installer option.
+  - **patch** (`X.Y.Z+1`): fixes only, plus documentation.
+  The changelog section is `## vX.Y.Z (YYYY-MM-DD)`, with lines starting `Added:`, `Changed:` or `Fixed:`. The same rule as finduck's former `release:patch|minor|major` labels.
 - **Pins.** Actions are pinned to a full commit SHA with a version comment, at a release at least 7 days old. Keep a pin only if a comment explains why.
 - **Compatibility.** Callers pin `@v0`: new workflow inputs are additive with safe defaults; never rename or remove one.
