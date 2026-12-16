@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.9.0 (2026-12-16)
+
 - Added: a `migrate:ci` script in `package.json` runs the repository's database migrations inside the deploy, before any new code gets traffic, with the deploy's variables and `CD_DEPLOY_SECRETS` (no GitHub token) and `DEPLOY_REF_TYPE`. A failure stops the deploy with the old code live. Nothing changes for a repository without the script, and the caller files stay as they are.
 
 ## v0.8.1 (2026-12-10)
