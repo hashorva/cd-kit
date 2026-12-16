@@ -22,7 +22,7 @@ cd-kit is a standard, not a menu. Every repository that uses it is built, checke
 
 1. **Workflows come from cd-kit.** The repository holds only the caller files from `templates/`, pinned to `@v0`. Repositories differ only in inputs and repository variables, never in copied workflow logic. A need the kit does not cover is added to cd-kit, not to one repository. Improvements flow both ways: a better workflow found in one repository goes up into cd-kit as a pull request, is tested there and released, and the release opens an update pull request in every repository that uses cd-kit (see Updates).
 2. **Everything it needs moves with it.** A transfer keeps a repository's files, repository variables, environments with their secrets, and rulesets. Use nothing else:
-   - Deploy secrets (`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`) on the `production` environment (and `preview`, if the repository has one), never as repository secrets.
+   - Deploy secrets (`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, and `CD_DEPLOY_SECRETS` for the repository's own deploy scripts, such as its database URL) on the `production` environment (and `preview`, if the repository has one), never as repository secrets.
    - Settings in repository variables: `CD_RUNS_ON`, `CD_WORKING_DIRECTORY`, `CD_NODE_VERSION_FILE`, `CD_TEST_SCRIPTS`, `CD_BUILD_OUTPUT`, `CD_SMOKE_URL`, `CD_DEPLOY_ENABLED`, `CD_MIGRATE_COMMAND`, `CD_APP_CLIENT_ID`; the App key in the repository secret `CD_APP_PRIVATE_KEY`.
    - Branch rules as repository rulesets: the production branch requires the `gate` check.
    - No organization-level secrets or variables, no personal access tokens and no runners registered on the repository. None of them move with a transfer.
@@ -40,7 +40,7 @@ Known gaps in cd-kit, to be replaced:
 
 ## How it works
 
-The installer writes one caller workflow, `cd.yml`, into the consuming repository. It calls cd-kit's reusable workflows at the pinned tag: `ci.yml` on every run, an always-running `gate` job that reports CI's result under one stable name, then `deploy-cloudflare.yml` for a push to the production branch or a `vX.Y.Z` tag. An older tag is a rollback. On the production branch, files that already passed every check in a pull request, exactly as they are, are only built (see [`already-checked.yml`](#already-checkedyml)). In a private repository with `CD_RUNS_ON`, a `pick` job runs in parallel with CI and chooses where the deploy runs: GitHub-hosted while the owner's included minutes last, then `CD_RUNS_ON` (see `pick-runner.yml` below; without a credential it answers `CD_RUNS_ON`). A deploy can be held with the repository variable `CD_DEPLOY_ENABLED=false` (unset deploys). After a successful deploy, `post-deploy.yml` runs the optional command in `CD_MIGRATE_COMMAND`.
+The installer writes one caller workflow, `cd.yml`, into the consuming repository. It calls cd-kit's reusable workflows at the pinned tag: `ci.yml` on every run, an always-running `gate` job that reports CI's result under one stable name, then `deploy-cloudflare.yml` for a push to the production branch or a `vX.Y.Z` tag. An older tag is a rollback. On the production branch, files that already passed every check in a pull request, exactly as they are, are only built (see [`already-checked.yml`](#already-checkedyml)). In a private repository with `CD_RUNS_ON`, a `pick` job runs in parallel with CI and chooses where the deploy runs: GitHub-hosted while the owner's included minutes last, then `CD_RUNS_ON` (see `pick-runner.yml` below; without a credential it answers `CD_RUNS_ON`). A deploy can be held with the repository variable `CD_DEPLOY_ENABLED=false` (unset deploys). Before any new code gets traffic, a `migrate:ci` script in `package.json` applies the repository's database migrations (see [`migrate:ci`](#migrate-ci)). After a successful deploy, `post-deploy.yml` runs the optional command in `CD_MIGRATE_COMMAND`.
 
 ```mermaid
 %%{init: {"theme": "base", "themeVariables": {"fontFamily": "ui-sans-serif, system-ui, sans-serif", "lineColor": "#62748e", "primaryTextColor": "#0f172b", "edgeLabelBackground": "#f1f5f9", "clusterBkg": "#f8fafc", "clusterBorder": "#cad5e2", "titleColor": "#314158"}}}%%
@@ -83,8 +83,11 @@ flowchart TD
     download --> emdash{"EmDash site with D1_DATABASE_ID and<br/>EMDASH_TARGET_FINGERPRINT?"}
     rebuild --> emdash
     emdash -- yes --> emmigrate("D1 restore point, then<br/>emdash migrate")
-    emdash -- no --> hook
-    emmigrate --> hook{"deploy:ci script<br/>in package.json?"}
+    emdash -- no --> mighook
+    emmigrate --> mighook{"migrate:ci script<br/>in package.json?"}
+    mighook -- yes --> migrun("npm run migrate:ci<br/>with the variables and<br/>CD_DEPLOY_SECRETS<br/>(fails: the old code stays live)")
+    mighook -- no --> hook
+    migrun --> hook{"deploy:ci script<br/>in package.json?"}
     hook -- no --> dark{"CD_SMOKE_URL set?"}
     dark -- no --> wrangler("wrangler deploy")
     dark -- yes --> darkrun("dark deploy: upload at 0%,<br/>smoke through a version override,<br/>promote, watch, roll back<br/>or apply the triggers<br/>(several Workers: one after the other)")
@@ -110,8 +113,8 @@ flowchart TD
   classDef refused fill:#ffe4e6,stroke:#ec003f,color:#8b0836
   class pr_event,push_main,push_tag,dispatch_event,done,held,aside,end_,hostedrun,labelrun event
   class detect,install,phases,suites,artifact ci
-  class dinstall,setup,download,rebuild,wrangler,script,post,emmigrate,emcheck,darkrun deploy
-  class checked,gate,which,hold,where,tip,reuse,hook,migrate,emdash,dark decision
+  class dinstall,setup,download,rebuild,wrangler,script,post,emmigrate,emcheck,darkrun,migrun deploy
+  class checked,gate,which,hold,where,tip,reuse,hook,migrate,emdash,dark,mighook decision
   class workers target
   class blocked refused
 ```
@@ -469,6 +472,29 @@ Secrets: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `CD_DEPLOY_SECRETS`. K
 
 **Extension point, `deploy:ci`.** A repository whose deploy needs more than one wrangler command (a content sync, a gradual rollout, a smoke test with rollback) puts those steps in a `deploy:ci` script in `package.json`. The workflow runs it instead of wrangler, after install and build, with the repository variables, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` and every key of the environment secret `CD_DEPLOY_SECRETS` as environment variables (a secret wins a name clash; `GITHUB_TOKEN` is not passed), plus `DEPLOY_REF`, `DEPLOY_SHA` and `GH_TOKEN`, a read-only token for the repository that git also uses during the step (so `git fetch origin main` works in a private repository; install and build never see it). `CD_DEPLOY_SECRETS` is one JSON object holding the script's other secrets, e.g. `{"CMS_TOKEN": "..."}`: inside a reusable workflow GitHub resolves an environment secret only when the workflow names it, so a script's own secret names cannot be found otherwise. Each value is masked in the log. Repository variables reach the build step too, as in `ci.yml`. A non-zero exit fails the deploy, and `cd-notify.yml` opens the issue; write the details to `$GITHUB_STEP_SUMMARY`. The deploy logic stays in the repository's scripts, the workflow stays the standard one.
 
+**Extension point, `migrate:ci`.** <a id="migrate-ci"></a>A repository with its own database puts its migration command in a `migrate:ci` script in `package.json`. It runs after install and build (and after EmDash's migrations) and before any new code gets traffic, whichever way the deploy goes on (`deploy:ci`, dark deploy or `wrangler deploy`). It gets what `deploy:ci` gets except the GitHub token: the repository variables, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, every key of `CD_DEPLOY_SECRETS`, `DEPLOY_REF`, `DEPLOY_SHA`, and `DEPLOY_REF_TYPE` (`branch`, or `tag` for a tag deploy). What that means:
+
+- A migration lands before the code that needs it, so it must also work with the version that is live now: add first, remove in a later change once nothing reads the old shape (expand and contract).
+- It runs inside the deploy queue, so two migrations never run at once, and a run that stands aside because the branch moved on migrates nothing: the newer run applies its migrations too.
+- A non-zero exit stops the deploy with the old code still live, and `cd-notify.yml` opens the issue. Each later deploy tries again, so fixing forward (a new migration, or the corrected file before it was ever applied) unblocks it.
+- The workflow never undoes a migration; a rollback deploys code only. An older tag is a rollback, so the script should leave the database alone when `DEPLOY_REF_TYPE` is `tag` and the database is ahead of the commit.
+
+For Supabase, keep the session-pooler connection string as a key of `CD_DEPLOY_SECRETS` (port 5432, password percent-encoded; GitHub-hosted runners have no IPv6, so the direct connection works only with Supabase's IPv4 add-on) and push with the CLI. It applies each pending file in its own transaction, and refuses a database that holds migrations the commit does not have, and a file older than the newest one applied. So leave tag deploys alone, or every rollback fails:
+
+```json
+"migrate:ci": "bash scripts/migrate-ci.sh"
+```
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+# A tag deploys a commit the branch already migrated, or an older one (a rollback).
+[ "$DEPLOY_REF_TYPE" != tag ] || { echo "Tag deploy: database left as it is."; exit 0; }
+npx --yes supabase@2.121.0 db push --db-url "$SUPABASE_DB_URL"
+```
+
+`CD_MIGRATE_COMMAND` (`post-deploy.yml`, below) is the other hook: it runs after the deploy, for work the new code must be live for.
+
 **Dark deploy.** <a id="dark-deploy"></a>With the repository variable `CD_SMOKE_URL` set (the production origin, e.g. `https://example.com`) and no `deploy:ci` script, the deploy does not run `wrangler deploy`. It runs `scripts/dark-deploy.mjs`, checked out from cd-kit at the ref the caller pinned, built on Cloudflare's [gradual deployments](https://developers.cloudflare.com/workers/versions-and-deployments/gradual-deployments/) and [version overrides](https://developers.cloudflare.com/workers/versions-and-deployments/version-overrides/):
 
 1. `wrangler versions upload`: the new version gets no traffic.
@@ -503,7 +529,7 @@ What the Worker needs: an `X-Worker-Version` header on its responses carrying th
 
 ### `post-deploy.yml`
 
-Optional hook: runs one generic shell command after a successful deploy, from CI, in the same environment (so the Cloudflare secrets are in its environment variables) and in its own queue. Skipped when `command` is empty. Migrate from CI, never inside a request. The template passes the repository variable `CD_MIGRATE_COMMAND`.
+Optional hook: runs one generic shell command after a successful deploy, from CI, in the same environment (so the Cloudflare secrets are in its environment variables) and in its own queue. Skipped when `command` is empty. Migrate from CI, never inside a request. The template passes the repository variable `CD_MIGRATE_COMMAND`. A migration the new code needs goes in `migrate:ci` instead, which runs before the deploy (see [`migrate:ci`](#migrate-ci)).
 
 | Input | Default | |
 | --- | --- | --- |

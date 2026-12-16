@@ -10,6 +10,7 @@
     "test:e2e": "node check.mjs test:e2e",
     "test:db": "node check.mjs test:db",
     "build": "node check.mjs build",
+    "migrate:ci": "node check.mjs migrate",
     "deploy:ci": "node check.mjs deploy"
   }
 }
