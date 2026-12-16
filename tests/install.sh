@@ -435,6 +435,27 @@ mkdir -p "$repo/.github/workflows"
 printf '# Installed by cd-kit (https://github.com/hashorva/cd-kit) at v0.\njobs:\n  ci:\n    with:\n      runs-on: \x27["self-hosted","x"]\x27\n' > "$repo/.github/workflows/cd.yml"
 expect_err "--update refuses a cd.yml with runner labels written in" bash "$installer" --update --target "$repo"
 
+check "deploy runs a migrate:ci script before any new code gets traffic, without the GitHub token" python3 -I - "$root/.github/workflows/deploy-cloudflare.yml" <<'PY'
+import sys, yaml
+steps = yaml.safe_load(open(sys.argv[1]))["jobs"]["deploy"]["steps"]
+names = [s.get("name") for s in steps]
+by = {s.get("name"): s for s in steps}
+mig = by["Migrate with the migrate:ci script"]
+i = names.index("Migrate with the migrate:ci script")
+assert names.index("Unpack CI's build") < names.index("Build") < i
+assert names.index("EmDash restore point and migrations") < i
+for deploy in ("Deploy with the deploy:ci script", "Check out cd-kit's dark deploy script", "Dark deploy", "Deploy with wrangler"):
+    assert i < names.index(deploy), deploy
+assert "steps.tip.outputs.stale == 'false'" in mig["if"]
+assert "steps.hook.outputs.migrate == 'true'" in mig["if"]
+assert mig["env"]["CD_DEPLOY_SECRETS"] == "${{ secrets.CD_DEPLOY_SECRETS }}"
+assert mig["env"]["CD_CLOUDFLARE_API_TOKEN"] == "${{ secrets.CLOUDFLARE_API_TOKEN }}"
+assert mig["env"]["DEPLOY_REF_TYPE"] == "${{ github.ref_type }}"
+assert "GH_TOKEN" not in mig["env"] and "github.token" not in str(mig)
+assert "::add-mask::" in mig["run"]
+assert mig["run"].rstrip().endswith('"$PM" run migrate:ci')
+PY
+
 check "deploy runs a deploy:ci script with named secrets and CD_DEPLOY_SECRETS" python3 -I - "$root/.github/workflows/deploy-cloudflare.yml" <<'PY'
 import sys, yaml
 steps = yaml.safe_load(open(sys.argv[1]))["jobs"]["deploy"]["steps"]

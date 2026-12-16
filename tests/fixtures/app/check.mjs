@@ -28,6 +28,30 @@ if (stage === "build") {
 	check(true, `wrote ${outputs.join(" and ")} in job ${process.env.GITHUB_JOB}`);
 }
 
+// migrate:ci runs before the deploy, on CI's build, with the deploy's variables and
+// secrets but no GitHub token. It leaves a marker the deploy stage looks for.
+const migrated = ".gen/migrated.json";
+if (stage === "migrate") {
+	for (const file of outputs) {
+		const stamp = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
+		check(stamp.job === "ci", `${file} (CI's build) is in place before the migration`);
+	}
+	check(process.env.CLOUDFLARE_API_TOKEN === "self-test-not-a-real-token", "CLOUDFLARE_API_TOKEN from the environment");
+	check(process.env.SELF_TEST_SECRET === "line one\nline two", "CD_DEPLOY_SECRETS keys become variables (multi-line kept)");
+	check(process.env.SELF_TEST_ENV_VAR === "from-environment", "environment variables reach the script");
+	check(!("CD_DEPLOY_SECRETS" in process.env), "the CD_DEPLOY_SECRETS JSON itself is not passed on");
+	check(!("GH_TOKEN" in process.env) && !("GITHUB_TOKEN" in process.env), "no GitHub token");
+	let header = "";
+	try {
+		header = git("config", "--get-regexp", "^http\\..*\\.extraheader$");
+	} catch {}
+	check(!header.includes("AUTHORIZATION"), "git has no token for the repository");
+	check(["branch", "tag"].includes(process.env.DEPLOY_REF_TYPE), `DEPLOY_REF_TYPE is branch or tag (got ${process.env.DEPLOY_REF_TYPE})`);
+	check(Boolean(process.env.DEPLOY_REF) && process.env.DEPLOY_SHA === git("rev-parse", "HEAD"), "DEPLOY_REF and DEPLOY_SHA describe the checkout");
+	mkdirSync(".gen", { recursive: true });
+	writeFileSync(migrated, JSON.stringify({ sha: git("rev-parse", "HEAD") }));
+}
+
 if (stage === "deploy") {
 	// The deploy ships what CI built and checked: both outputs arrive from the ci job,
 	// hidden folder included, and the deploy does not build again.
@@ -35,6 +59,8 @@ if (stage === "deploy") {
 		const stamp = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
 		check(stamp.sha === git("rev-parse", "HEAD") && stamp.job === "ci", `${file} is CI's build of this commit (got ${JSON.stringify(stamp)})`);
 	}
+	const marker = existsSync(migrated) ? JSON.parse(readFileSync(migrated, "utf8")) : {};
+	check(marker.sha === git("rev-parse", "HEAD"), "migrate:ci ran on this commit before the deploy");
 
 	// Environment secrets, named by the caller as templates/cd.yml names them.
 	check(process.env.CLOUDFLARE_API_TOKEN === "self-test-not-a-real-token", "CLOUDFLARE_API_TOKEN from the environment");

@@ -15,6 +15,12 @@
 # JSON secret. A non-zero exit fails the deploy; write what happened to
 # $GITHUB_STEP_SUMMARY.
 #
+# Second extension point: a "migrate:ci" script runs before any of the above,
+# once install and build are done and before any new code gets traffic, with
+# the same variables and secrets (no GitHub token) and DEPLOY_REF_TYPE ("branch"
+# or "tag"). It applies the repository's database migrations; a non-zero exit
+# stops the deploy with the old code still live.
+#
 # Repository variables reach the build (and the deploy:ci script) as
 # environment variables, as in ci.yml.
 #
@@ -289,7 +295,7 @@ jobs:
           "${emdash[@]}" --status --json
           "${emdash[@]}" --expected-target-fingerprint "$EMDASH_TARGET_FINGERPRINT"
 
-      - name: Find a deploy:ci script
+      - name: Find deploy:ci and migrate:ci scripts
         id: hook
         if: steps.tip.outputs.stale == 'false'
         run: |
@@ -299,6 +305,52 @@ jobs:
           else
             echo "script=false" >> "$GITHUB_OUTPUT"
           fi
+          if node -e 'process.exit(require("./package.json").scripts?.["migrate:ci"] ? 0 : 1)'; then
+            echo "migrate=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "migrate=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Extension point, migrate:ci: the repository's own database migrations, run
+      # before any new code gets traffic, so a migration lands before the code that
+      # needs it and must keep working with the version that is live now (expand
+      # first, contract in a later change). Inside the deploy queue: one at a time,
+      # and a run that stands aside migrates nothing. A non-zero exit stops the
+      # deploy with the old code still live. The script gets what deploy:ci gets,
+      # except the GitHub token, plus DEPLOY_REF_TYPE: "tag" for a tag deploy, where
+      # an older tag is a rollback and the database stays ahead of it.
+      - name: Migrate with the migrate:ci script
+        if: steps.tip.outputs.stale == 'false' && steps.hook.outputs.migrate == 'true'
+        env:
+          PM: ${{ steps.pm.outputs.name }}
+          CD_CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CD_CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CD_DEPLOY_SECRETS: ${{ secrets.CD_DEPLOY_SECRETS }}
+          DEPLOY_REF: ${{ github.ref_name }}
+          DEPLOY_REF_TYPE: ${{ github.ref_type }}
+          DEPLOY_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          # The same loading as the deploy:ci step below: a secret wins a name clash,
+          # each value is masked on its own, multi-line values survive.
+          [ -z "$CD_CLOUDFLARE_API_TOKEN" ] || export CLOUDFLARE_API_TOKEN="$CD_CLOUDFLARE_API_TOKEN"
+          [ -z "$CD_CLOUDFLARE_ACCOUNT_ID" ] || export CLOUDFLARE_ACCOUNT_ID="$CD_CLOUDFLARE_ACCOUNT_ID"
+          if [ -n "$CD_DEPLOY_SECRETS" ]; then
+            printf '%s' "$CD_DEPLOY_SECRETS" | jq -e 'type == "object"' >/dev/null \
+              || { echo "::error::CD_DEPLOY_SECRETS must be a JSON object, e.g. {\"DATABASE_URL\": \"...\"}"; exit 1; }
+            to_env='to_entries[] | select(.key | test("^[A-Za-z_][A-Za-z0-9_]*$")) | "\(.key)\t\(.value | tostring | @base64)"'
+            while IFS=$'\t' read -r key value; do
+              [ -n "$key" ] || continue
+              value=$(printf '%s' "$value" | base64 -d)
+              while IFS= read -r line; do
+                [ -z "$line" ] || echo "::add-mask::$line"
+              done <<<"$value"
+              export "$key=$value"
+            done < <(printf '%s' "$CD_DEPLOY_SECRETS" | jq -r "$to_env")
+            echo "Secrets from CD_DEPLOY_SECRETS: $(printf '%s' "$CD_DEPLOY_SECRETS" | jq -r 'keys | join(" ")')"
+          fi
+          unset CD_CLOUDFLARE_API_TOKEN CD_CLOUDFLARE_ACCOUNT_ID CD_DEPLOY_SECRETS
+          "$PM" run migrate:ci
 
       - name: Deploy with the deploy:ci script
         if: steps.tip.outputs.stale == 'false' && steps.hook.outputs.script == 'true'

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added: a `migrate:ci` script in `package.json` runs the repository's database migrations inside the deploy, before any new code gets traffic, with the deploy's variables and `CD_DEPLOY_SECRETS` (no GitHub token) and `DEPLOY_REF_TYPE`. A failure stops the deploy with the old code live. Nothing changes for a repository without the script, and the caller files stay as they are.
+
 ## v0.8.1 (2026-12-10)
 
 - Fixed: `already-checked.yml` trusts only the pull request whose merge made the commit, and only if every run of its last commit succeeded. In v0.8.0 someone who can push a branch could change `cd.yml` there and record other files as checked, so `main` skipped its checks for them; `gate` still had to pass before the merge. `cd.yml` now grants the job `pull-requests: read`; a `cd.yml` from v0.8.0 keeps working and runs every check until it is updated.
