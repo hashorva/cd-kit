@@ -666,6 +666,8 @@ The `self-test` workflow runs the same checks, then installs into a scratch repo
 
 ## Sources
 
+Continuous deployment: Valentina Servile, *Continuous Deployment* (O'Reilly, 2024). [`docs/gap-map.md`](docs/gap-map.md) checks cd-kit against it stage by stage, with the next piece for each gap.
+
 GitHub Actions:
 
 - [Reusing workflows](https://docs.github.com/en/actions/sharing-automations/reusing-workflows): `workflow_call` inputs, secrets and outputs, and calling a workflow pinned to a tag.

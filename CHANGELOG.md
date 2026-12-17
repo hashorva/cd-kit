@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added: `docs/gap-map.md` checks cd-kit against Valentina Servile's *Continuous Deployment*, stage by stage from the issue to learning, and lists the next piece for each gap. New pieces start as opt-in experiments and become defaults only once a repository has proved them.
+
 ## v0.9.0 (2026-12-16)
 
 - Added: a `migrate:ci` script in `package.json` runs the repository's database migrations inside the deploy, before any new code gets traffic, with the deploy's variables and `CD_DEPLOY_SECRETS` (no GitHub token) and `DEPLOY_REF_TYPE`. A failure stops the deploy with the old code live. Nothing changes for a repository without the script, and the caller files stay as they are.
