@@ -30,6 +30,7 @@ dry_run=0
 catch_up=0
 notify=0
 keep_prs=0
+ai_review=0
 app_client_id=""
 update=0
 app_key_file=""
@@ -91,6 +92,10 @@ Options:
   --keep-prs-current       Also write cd-keep-prs-current.yml: after each push to the
                            production branch, merges it into open agent pull requests
                            (cursor/, claude/, codex/). Needs --app-client-id. Off by default.
+  --ai-review              Experimental. Also write cd-ai-review.yml: an AI reviews every
+                           pull request, and its review-gate check fails closed. Needs the
+                           repository secret ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN.
+                           Off by default.
   --force                  Overwrite existing workflow files
   --update                 Re-render the installed cd-kit files from this release:
                            reads the pinned ref, the production branch and the
@@ -122,6 +127,7 @@ while [ $# -gt 0 ]; do
     --catch-up) catch_up=1; shift ;;
     --notify) notify=1; shift ;;
     --keep-prs-current) keep_prs=1; shift ;;
+    --ai-review) ai_review=1; shift ;;
     --force) force=1; shift ;;
     --dry-run) dry_run=1; shift ;;
     --update) update=1; shift ;;
@@ -150,6 +156,7 @@ if [ "$update" -eq 1 ]; then
     notify_list=$(sed -n '/^    workflows:/,/^    types:/{/^    types:/!p;}' "$target/.github/workflows/cd-notify.yml")
   fi
   [ ! -f "$target/.github/workflows/cd-keep-prs-current.yml" ] || keep_prs=1
+  [ ! -f "$target/.github/workflows/cd-ai-review.yml" ] || ai_review=1
   force=1
 fi
 
@@ -354,6 +361,7 @@ templates="$TEMPLATES"
 [ "$catch_up" -eq 1 ] && templates="$templates cd-catch-up.yml"
 [ "$notify" -eq 1 ] && templates="$templates cd-notify.yml"
 [ "$keep_prs" -eq 1 ] && templates="$templates cd-keep-prs-current.yml"
+[ "$ai_review" -eq 1 ] && templates="$templates cd-ai-review.yml"
 
 dest_dir="$target/.github/workflows"
 for name in $templates; do
@@ -468,6 +476,14 @@ EOF
      and set the fingerprint it prints:
        gh variable set EMDASH_TARGET_FINGERPRINT --body '<fingerprint>'
      Until it is set, the deploy warns and EmDash migrates on the first request.
+EOF
+  fi
+  if [ "$ai_review" -eq 1 ]; then
+    cat >&2 <<EOF
+  AI review (experimental): add the repository secret ANTHROPIC_API_KEY or
+     CLAUDE_CODE_OAUTH_TOKEN, then require the status check "review-gate" in
+     the branch ruleset. Rules of your own for the reviewer go in
+     .github/ai-review-prompt.md.
 EOF
   fi
 fi

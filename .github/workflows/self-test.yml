@@ -67,6 +67,12 @@ jobs:
       - name: already-checked tests
         run: bash tests/already-checked.sh
 
+      - name: ai-review tests
+        run: bash tests/ai-review.sh
+
+      - name: Templates pass Biome's YAML formatter
+        run: bash tests/templates-format.sh
+
       - name: Lint generated caller workflow
         run: |
           tmp=$(mktemp -d)
@@ -75,6 +81,8 @@ jobs:
           ./actionlint "$tmp/.github/workflows/cd.yml"
           bash install.sh --ref v0 --target "$tmp" --force --notify
           ./actionlint "$tmp/.github/workflows/cd-notify.yml"
+          bash install.sh --ref v0 --target "$tmp" --force --ai-review
+          ./actionlint "$tmp/.github/workflows/cd-ai-review.yml"
 
   # End to end, as GitHub runs it. Same-repository only: a fork's pull request
   # gets no environment secrets. The cd-kit-self-test environment holds fake

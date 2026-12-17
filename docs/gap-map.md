@@ -1,0 +1,231 @@
+# Gap map: cd-kit against *Continuous Deployment*
+
+This page checks cd-kit, stage by stage, against Valentina Servile's *Continuous Deployment* (O'Reilly, 2024). For each stage it gives what the book prescribes, what cd-kit does today, the gap, and the next piece to build. References name the book's chapter and section, so they hold in any edition. What the book says is paraphrased here; read the book for the argument.
+
+The book assumes people write and review the code. In repositories that use cd-kit, AI agents write most of it. Where the book has nothing to say about that, the next piece is marked **our addition**.
+
+Status: ✅ covered · 🟡 partly · 🔴 missing · ⚠️ cd-kit contradicts the book.
+
+| # | Stage | Status | One-line gap |
+|---|---|---|---|
+| 1 | Issue and slicing | 🔴 | No story template, and no deployment plan before coding |
+| 2 | Coding | 🟡 | The rules are prose in each repository; agents drift from prose |
+| 3 | Pull request and CI | 🟡 | No check that the new schema works with the code still serving; no flake check |
+| 4 | Review | 🟡 | Experimental `ai-review.yml` with a required, fail-closed `review-gate`; not yet proven in a repository |
+| 5 | Merge | 🟡 | Agent pull requests wait for a click, at any hour |
+| 6 | Deploy | ⚠️ | Code is covered. `migrate:ci` can deploy a migration together with the code that uses it |
+| 7 | Test in production | 🟡 | Smoke tests never run code behind a flag |
+| 8 | Release | 🔴 | No ramp in cd-kit; deployed code waits behind flags |
+| 9 | Cleanup | 🔴 | Nothing finds a flag that should already be gone |
+| 10 | Learn | 🔴 | No measured flow, and incidents do not become checks |
+
+## How a piece becomes a default
+
+cd-kit is a library that four repositories call through the moving `@v0` tag, so a release reaches all of them at once. The book advises releasing libraries in sensible batches, because every version is an upgrade its consumers must absorb (ch. 5, "Libraries and Frameworks"). It also describes a team that kept its old pipeline running alongside the new one until the new one had proved stable (case study: Maze, "Overcoming Organizational Challenges"). So every new piece follows three steps:
+
+1. **Experimental.** The piece is off unless a repository opts in, through a `CD_*` variable, a `package.json` script or a workflow input. The README marks it *Experimental*, and the changelog line says so.
+2. **Proven.** The pull request that adds the piece states its proof up front: which repository runs it, for how long, and what counts as success (real catches, no false blocks).
+3. **Default.** A separate change turns it on for everyone. If that changes what an existing caller deploys, or blocks something that used to pass, it is a major release and needs the maintainer's OK (AGENTS.md).
+
+## 1. Issue and slicing 🔴
+
+**The book**
+- Slice work vertically: each story delivers something a user can see, across every layer it needs, in hours or days rather than weeks (ch. 6, "Horizontal Versus Vertical Slicing", "INVEST", "Small Slices").
+- Each story is written so it is production-ready before the first commit (ch. 7, "A (More) Complete User Story Template"). Its fields:
+  - summary
+  - acceptance criteria as Given/When/Then
+  - deployability: toggle, expand and contract, or other
+  - testability, including how to test it by hand in production
+  - observability
+  - security
+  - performance
+
+  Every field is either filled in or explicitly marked not relevant.
+- Plan the sequence of deployments before writing code: current state, target state, then the small steps between them (ch. 8, introduction; ch. 9, "Deployment 13").
+
+**cd-kit today:** nothing. Issue templates live in each repository, if they exist at all.
+
+**Next piece (experimental):** an installer option that adds an issue form with these seven fields plus a "deployment plan" field. **Our addition:** the coding agent posts the plan as its first comment before opening a pull request, and the reviewer (stage 4) checks each pull request against that plan.
+
+## 2. Coding 🟡
+
+**The book**
+- Add the toggle in the very first commit, off by default (ch. 8, "Implementing with a Feature Toggle").
+- Evaluate it once, in the outermost layer where behaviour diverges (ch. 7, "Hiding with Feature Toggles").
+- Without a toggle, change the provider before its consumer, because changes go live in the order they are written (ch. 3, "Adding New Features: When Order Matters").
+- Refactor live code with expand and contract (ch. 3, "Hiding Work in Progress"; ch. 9).
+- Tests ship in the same change as the code, test-first is the default, and every bug fix starts with a failing test (ch. 4, "Test Automation").
+
+**cd-kit today:** nothing. Each repository keeps its own agent instructions.
+
+**Gap.** Agents reliably follow checks and drift from rules that are only written down. **Our addition:** turn each rule into a CI check (stage 3) rather than more prose, and record each rule that has no check yet.
+
+## 3. Pull request and CI 🟡
+
+**The book**
+- Integrate into the main branch at least daily; branches live less than a day (ch. 4, "Frequent Integration").
+- Keep the main branch green (ch. 1, "Continuous Integration").
+- Automate all regression testing (ch. 4, "Test Automation").
+- Test both states of every toggle (ch. 3, "Feature toggles"; ch. 7).
+- Run static analysis early, but never as a step that stays red and gets ignored (ch. 4, "Automated Code Analysis"; case studies: OTTO, ClimatePartner).
+- Every new version of a component must work with the current production version of every other component, the database included (ch. 3, "Refactoring: When Timing Matters"; ch. 9, "How Do We Get There?"; ch. 10, "Failure Mode: Simultaneous Change").
+
+**cd-kit today:** `ci.yml` runs lint, build and the repository's test scripts, with `gate` as the required check. `already-checked.yml` skips checks the pull request already passed. `keep-prs-current.yml` keeps open pull requests up to date.
+
+**Gaps**
+- Nothing checks that a pull request's migrations still work with the code that is serving, version N.
+- A new test can pass once in CI and then fail every few runs on `main`.
+- Nothing exercises the flag-ON paths.
+
+**Next pieces (experimental)**
+- **Schema compatibility check.** CI fetches the commit being replaced, and a repository test script runs that commit's code against the pull request's migrated throwaway database.
+- **Repeat new tests.** A workflow input runs new or changed test files several times in parallel.
+
+## 4. Review 🔴
+
+**The book**
+- In a branch flow, the change is reviewed and approved, then merged, and merging means production (ch. 4, "Frequent Code Reviews").
+- Separation of duties is met by approval before the commit (pairing) or before the merge, never after (ch. 5, "Regulated Industries").
+- Only a person can judge whether code meets the requirements and the team's design agreements (ch. 4, "Frequent Code Reviews").
+- Pull requests stay tiny and get reviewed quickly, and pairing is a continuous review (same section).
+- Owner review can be tiered by risk, enforced only on sensitive paths (case study: TravelPerk).
+- One exception: a team merges some changes unreviewed, but only behind a toggle that is off, and reviews them before the toggle goes on. Users never see unreviewed code (case study: AutoScout24, "Code review process").
+
+**cd-kit today:** experimental [`ai-review.yml`](../README.md#ai-reviewyml-experimental), installed with `install.sh --ai-review`. Before it, cd-kit had no review.
+
+**Gap.** An advisory review does not stop a merge. It can finish minutes after the merge, and a review that crashes looks the same as one that passed.
+
+**Piece (built, experimental):** a reusable `ai-review.yml`. It is proven once a repository has run it for two weeks with every pull request reviewed before its merge, real findings, and no false block that a person had to work around.
+
+**Our addition**
+- An AI review runs on every pull request, as the second set of eyes.
+- A required `review-gate` fails closed: a missing, crashed or unfinished review counts as red.
+- Critical pull requests also need a person. They are the ones on risky paths, over a size limit, or labelled risky.
+
+The book's point that only a person can judge requirement fit stays true, which is why critical pull requests keep a human. Decisions already taken:
+- the gate is required in our repositories;
+- cd-kit update and Dependabot pull requests are skipped;
+- an OAuth token or an API key is accepted;
+- a critical pull request cannot auto-merge.
+
+## 5. Merge 🟡
+
+**The book**
+- Once a change is on the main branch it goes to production with no manual step, and any other approver must be automated too (ch. 1, "Implementation").
+- A human review fast enough for hourly deploys would be better done as automation (ch. 2, "Lead time for changes").
+- Someone watches production after each change, and nobody changes production code alone outside core hours (ch. 5, "Cognitive Load").
+- One case study turns toggles on only during business hours (case study: OTTO).
+
+**cd-kit today:** `dependabot-auto-merge.yml`. Callers use GitHub auto-merge.
+
+**Gap.** Agent pull requests wait for a person to click merge, and agents merge at any hour.
+
+**Next pieces**
+- **Auto-merge.** A non-critical pull request merges once `gate` and `review-gate` pass. This is part of the review piece.
+- **Our addition:** an on-call agent (stage 6) does the watching at night. An optional merge window (experimental) holds auto-merge outside core hours for repositories that want it.
+
+## 6. Deploy ⚠️
+
+**The book**
+- Every merge to the main branch ends in a production deploy, with no manual step (ch. 1, "Deploying Continuously", "Implementation").
+- Commit to production takes under an hour, ideally 30 minutes (ch. 1, "Implementation"; ch. 5, "Cognitive Load").
+- Deploys have zero downtime, with version N running alongside N−1 (ch. 4, "Zero-Downtime Deployments").
+- Rolling back is one step (case studies: Maze, REA, ClimatePartner).
+- Nobody edits the production database by hand; schema changes ship as migrations through the pipeline (ch. 8, "Implementing with a Feature Toggle").
+- Infrastructure is code, and one-off manual changes are an antipattern (ch. 1, "DevOps").
+- Each production change can be traced back to its request, author, reviewer, tests and tool versions (ch. 5, "Regulated Industries").
+- **A database migration always deploys on its own.** Shipping a migration and the code that relies on it together is the failure mode the book calls *Simultaneous Change*. The same goes for an expand step deployed together with the code that switches to it (ch. 10, "Failure Mode: Simultaneous Change", "Failure Mode: Simple Expand and Contract").
+- Safe renames take several separate deployments: double-write or double-read, with migrations only in steps 1, 3 and 5 (ch. 10, "Implementing with Double-Write").
+
+**cd-kit today**
+- Dark deploy: upload at 0%, smoke test, promote, and roll back automatically on failure.
+- A post-deploy watch, and a notice when a run fails.
+- `migrate:ci`, since v0.9.0.
+
+**Gaps**
+- **v0.9.0 contradicts chapter 10.** `migrate:ci` runs inside the same deploy as the code. A pull request that carries both a migration and the code that uses it is a Simultaneous Change. A second path leads to the same result: when a deploy stands aside for a newer commit, a migration commit and the code commit after it deploy together.
+- No record connects a deploy to its issue, pull request, review and test run.
+
+**Next pieces (experimental)**
+- **Migration alone.** A CI check fails a pull request that adds a migration and also changes application code.
+- **Split the deploy.** When the range being deployed contains new migrations, the deploy applies them, smoke-tests the live version against the new schema, and only then uploads new code. This needs design first.
+- **Deploy summary.** The summary links the issue, the pull request, the review and the test run.
+
+## 7. Test in production 🟡
+
+**The book**
+- Exploratory testing of flagged features in production is routine (ch. 11, "Why You Should Test in Production").
+- Turning a feature on for manual testing must target one person or one request, and a product owner must be able to do it without a terminal (ch. 11, "Feature Toggle Activation Strategies").
+- Test data needs a deliberate strategy that keeps it out of real reads and downstream systems (ch. 11, "Challenges").
+- Smoke tests check production after each deploy and often run on a schedule as synthetic monitoring (case studies: OTTO, AutoScout24, TravelPerk).
+- Alerts are a must-have, and should be few and meaningful (ch. 4, "Observability and Monitoring").
+
+**cd-kit today:** smoke paths during the dark deploy (`CD_SMOKE_PATHS`), and a 5xx-rate watch after promotion.
+
+**Gaps**
+- The smoke tests only reach code with flags off.
+- Nothing checks production between deploys.
+- The watch sees only the share of 5xx responses.
+
+**Next pieces (experimental)**
+- A smoke input that sends a per-person override header, so flag-ON paths get smoke-tested.
+- A scheduled smoke workflow.
+
+## 8. Release 🔴
+
+**The book**
+- A deployment is not a release. A release is a flag change and needs no deploy (ch. 3, "A Deployment Is Not a Release"; ch. 12, "Using Feature Flags for Releases").
+- A canary by percentage starts at a single-digit share and ramps up over a few hours, with the dashboards checked at each step (ch. 12, "Canary Releases").
+- Code deployed behind a flag that is off is inventory, and inventory is waste (ch. 2, "Lean and Software Development"; ch. 6, "With Continuous Deployment").
+- One flag state is shared by every service (ch. 12, "Coordinating Feature Flag Releases in Distributed Systems").
+- Flag changes follow the four-eyes principle (case study: N26).
+
+**cd-kit today:** nothing. Flags and ramps exist only inside individual repositories.
+
+**Next piece (experimental):** a reusable ramp workflow, generalised from the one repository that runs ramps. It moves through steps with holds between them, and stops on the post-deploy signals. **Our addition:** a release agent proposes the next step from the metrics, and a person approves it.
+
+## 9. Cleanup 🔴
+
+**The book**
+- Remove a release toggle a week or two after it reaches everyone (ch. 8, "Deployment 5: Toggle cleanup").
+- Toggles are not long-term configuration (same section).
+- Finish every contract phase (ch. 9, "Outer Contract Phase").
+- Forgotten flags and unfinished expand phases pile up as risk (ch. 3, "Hiding Work in Progress").
+
+**cd-kit today:** nothing.
+
+**Next piece (experimental):** a flag-age check that reads the repository's flag registry. It fails when a flag has been at 100% for more than 14 days, or when the issue tracking it is closed. **Our addition:** a cleanup agent opens the removal pull request.
+
+## 10. Learn 🔴
+
+**The book**
+- The DORA metrics (ch. 2, "DORA Metrics"):
+  - deployment frequency, counting code deploys only;
+  - lead time, from the first push to production;
+  - change failure rate;
+  - time to recover.
+- The ratio of deployments to commits works as an objective (ch. 2, "Continuous flow ratio").
+- A readiness inventory asks, for each practice, whether it is in place, used, and never bypassed (ch. 4, "When Are We Ready?").
+- An escaped bug improves the test suite instead of adding slow gates (case study: OTTO).
+- Adoption is tracked per system (case study: REA).
+
+**cd-kit today:** nothing.
+
+**Next piece (experimental):** a weekly scorecard workflow that keeps one issue per repository up to date. It covers:
+- the four DORA metrics and the flow ratio;
+- pull requests merged before their review finished;
+- flag ages;
+- bypassed checks.
+
+**Our additions**
+- A retrospective agent reads the scorecard and proposes the one check to add.
+- An incident closes only with a check that would have caught it, or a written reason why no check can.
+
+## Order
+
+1. **Review gate, failing closed, plus auto-merge for non-critical pull requests.** This ends merges ahead of review.
+2. **Migration alone, plus the schema compatibility check.** This resolves v0.9.0's conflict with chapter 10.
+3. **Scorecard.** Every later step then shows up as a number that moves.
+4. **Ramp workflow and flag-age check.** Deployed features then reach users, and old flags get removed.
+5. **Flag-ON smoke and scheduled smoke.**
+6. **Story template and deployment plan.**
