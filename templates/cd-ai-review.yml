@@ -16,7 +16,15 @@ name: AI review
 on:
   pull_request:
     branches: [__BRANCH__]
-    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled, auto_merge_enabled, auto_merge_disabled]
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - ready_for_review
+      - labeled
+      - unlabeled
+      - auto_merge_enabled
+      - auto_merge_disabled
 
 # One run per pull request at a time. A push cancels the review of the commit
 # it replaces; any other event waits, then reads that review instead of paying

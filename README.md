@@ -745,6 +745,7 @@ bash tests/notify-failure.sh
 bash tests/keep-prs-current.sh
 bash tests/dependabot-auto-merge.sh
 bash tests/ai-review.sh
+bash tests/templates-format.sh
 ```
 
 The `self-test` workflow runs the same checks, then installs into a scratch repo and lints the generated workflow. The `flowchart-check` workflow fails a pull request that changes `.github/workflows/` or `templates/` without changing this README; the `no-flowchart-change` label skips it for changes that do not alter behaviour. cd-kit's own workflows stay on GitHub-hosted runners.

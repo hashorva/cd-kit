@@ -70,6 +70,9 @@ jobs:
       - name: ai-review tests
         run: bash tests/ai-review.sh
 
+      - name: Templates pass Biome's YAML formatter
+        run: bash tests/templates-format.sh
+
       - name: Lint generated caller workflow
         run: |
           tmp=$(mktemp -d)
