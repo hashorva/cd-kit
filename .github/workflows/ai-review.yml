@@ -1,0 +1,226 @@
+# Reusable AI review gate (experimental). An AI reviews each pull request before
+# it can merge; the caller's `review-gate` check fails closed, so a missing,
+# crashed or unfinished review counts as red. Merged from the copies proven in
+# genesconsulting and finduck. The logic is in scripts/ai-review.mjs, tested by
+# tests/ai-review.sh.
+#
+#   scope    Does this run review, and at which tier? Critical: a risky path,
+#            more than max-lines changed lines, or the `risky` label. A commit
+#            that already has a review is not reviewed again; a re-run is.
+#   review   Claude reads the diff, the pull request's text and its linked
+#            issues, and answers with a structured verdict. It can read the
+#            checkout and leave inline comments, nothing else.
+#   verdict  Writes the verdict comment, then fails unless the pull request
+#            may merge.
+#
+# Not reviewed: Dependabot, and cd-kit's update pull requests opened by the
+# repository's App, while every commit is theirs; documentation-only changes.
+# A critical pull request fails while auto-merge is on: a person merges it.
+#
+# Call it from a caller on `pull_request` (install.sh --ai-review writes the
+# standard one) and require that caller's `review-gate` check:
+#
+#   uses: hashorva/cd-kit/.github/workflows/ai-review.yml@v0
+name: ai-review
+
+on:
+  workflow_call:
+    inputs:
+      runs-on:
+        description: JSON runner spec, e.g. '"ubuntu-latest"' or '["self-hosted","linux"]'.
+        type: string
+        default: '"ubuntu-latest"'
+      risky-paths:
+        description: >-
+          A regular expression for more critical paths, such as '^src/auth/'.
+          Added to cd-kit's own list (workflows, agent instructions, wrangler
+          configs, package manifests and lockfiles, migrations, SQL).
+        type: string
+        default: ""
+      max-lines:
+        description: Changed lines (additions plus deletions) above which a pull request is critical. Empty means 400.
+        type: string
+        default: ""
+      skip-authors:
+        description: >-
+          Comma-separated logins whose pull requests are not reviewed, while
+          every commit is theirs. Dependabot and the App behind cd-kit's update
+          pull requests are always skipped.
+        type: string
+        default: ""
+      model:
+        description: Model for standard reviews. Empty means the alias `sonnet`, the newest of that family.
+        type: string
+        default: ""
+      critical-model:
+        description: Model for critical reviews. Empty means the alias `opus`, the newest of that family.
+        type: string
+        default: ""
+      prompt-file:
+        description: The repository's own rules for the reviewer, read from the base commit. A missing file is fine.
+        type: string
+        default: .github/ai-review-prompt.md
+    secrets:
+      ANTHROPIC_API_KEY:
+        description: An Anthropic API key. Used when set.
+        required: false
+      CLAUDE_CODE_OAUTH_TOKEN:
+        description: A Claude Code OAuth token (claude setup-token). Used when no API key is set.
+        required: false
+
+permissions: {}
+
+jobs:
+  scope:
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      review: ${{ steps.scope.outputs.review }}
+      model: ${{ steps.scope.outputs.model }}
+      tier: ${{ steps.scope.outputs.tier }}
+      reason: ${{ steps.scope.outputs.reason }}
+      all: ${{ toJSON(steps.scope.outputs) }}
+    steps:
+      - name: Load cd-kit's scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .cd-kit
+          sparse-checkout: scripts
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Review or not, and at which tier
+        id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          HAS_CREDENTIAL: ${{ secrets.ANTHROPIC_API_KEY != '' || secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
+          RISKY_PATHS: ${{ inputs.risky-paths }}
+          MAX_LINES: ${{ inputs.max-lines }}
+          SKIP_AUTHORS: ${{ inputs.skip-authors }}
+          MODEL: ${{ inputs.model }}
+          CRITICAL_MODEL: ${{ inputs.critical-model }}
+        run: node .cd-kit/scripts/ai-review.mjs scope
+
+  review:
+    needs: scope
+    if: needs.scope.outputs.review == 'true'
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    # A failed review is judged by the verdict job, which fails closed.
+    continue-on-error: true
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: write
+    outputs:
+      result: ${{ steps.claude.outputs.structured_output }}
+    steps:
+      - name: Load cd-kit's scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .cd-kit
+          sparse-checkout: scripts
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      # Before the pull request's code is checked out: nothing of it runs here.
+      # The repository's rules come from the base commit, so a pull request
+      # cannot rewrite its own reviewer's instructions.
+      - name: Gather the prompt, the pull request's text and the diff
+        id: context
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PROMPT_FILE: ${{ inputs.prompt-file }}
+          TIER: ${{ needs.scope.outputs.tier }}
+          REASON: ${{ needs.scope.outputs.reason }}
+          OUT_DIR: ${{ runner.temp }}/cd-kit-review
+        run: node .cd-kit/scripts/ai-review.mjs context
+
+      - name: Check out the pull request
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Put the pull request's text and diff in the checkout
+        env:
+          FROM: ${{ runner.temp }}/cd-kit-review
+        run: |
+          rm -rf .cd-kit-review
+          cp -R "$FROM" .cd-kit-review
+
+      # --permission-mode default makes --allowedTools a strict list: the
+      # action's default mode lets a safety check approve other tools, edits
+      # included. allowed_bots admits only the bot that started this run, such
+      # as the App of keep-prs-current merging the base branch in; the action
+      # still checks that the pull request's author has write access.
+      - name: Review
+        id: claude
+        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          claude_code_oauth_token: ${{ secrets.ANTHROPIC_API_KEY == '' && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
+          github_token: ${{ github.token }}
+          allowed_bots: ${{ endsWith(github.actor, '[bot]') && github.actor || '' }}
+          prompt: ${{ steps.context.outputs.prompt }}
+          claude_args: |
+            --model ${{ needs.scope.outputs.model }}
+            --max-turns 30
+            --permission-mode default
+            --setting-sources user
+            --strict-mcp-config
+            --allowedTools "Read,Grep,Glob,mcp__github_inline_comment__create_inline_comment"
+            --json-schema '{"type":"object","additionalProperties":false,"required":["verdict","summary","findings"],"properties":{"verdict":{"type":"string","enum":["pass","block"]},"summary":{"type":"string"},"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["severity","title"],"properties":{"severity":{"type":"string","enum":["blocking","note"]},"path":{"type":"string"},"line":{"type":"integer"},"title":{"type":"string"},"detail":{"type":"string"}}}}}}'
+
+  verdict:
+    needs: [scope, review]
+    if: always()
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Load cd-kit's scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .cd-kit
+          sparse-checkout: scripts
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Pass only a pull request that may merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          SCOPE_RESULT: ${{ needs.scope.result }}
+          SCOPE: ${{ needs.scope.outputs.all }}
+          REVIEW_RESULT: ${{ needs.review.result }}
+          REVIEW_OUTPUT: ${{ needs.review.outputs.result }}
+        run: node .cd-kit/scripts/ai-review.mjs verdict

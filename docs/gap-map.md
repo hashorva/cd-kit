@@ -11,7 +11,7 @@ Status: ✅ covered · 🟡 partly · 🔴 missing · ⚠️ cd-kit contradicts 
 | 1 | Issue and slicing | 🔴 | No story template, and no deployment plan before coding |
 | 2 | Coding | 🟡 | The rules are prose in each repository; agents drift from prose |
 | 3 | Pull request and CI | 🟡 | No check that the new schema works with the code still serving; no flake check |
-| 4 | Review | 🔴 | No review in cd-kit; an advisory review can finish after the merge |
+| 4 | Review | 🟡 | Experimental `ai-review.yml` with a required, fail-closed `review-gate`; not yet proven in a repository |
 | 5 | Merge | 🟡 | Agent pull requests wait for a click, at any hour |
 | 6 | Deploy | ⚠️ | Code is covered. `migrate:ci` can deploy a migration together with the code that uses it |
 | 7 | Test in production | 🟡 | Smoke tests never run code behind a flag |
@@ -91,11 +91,11 @@ cd-kit is a library that four repositories call through the moving `@v0` tag, so
 - Owner review can be tiered by risk, enforced only on sensitive paths (case study: TravelPerk).
 - One exception: a team merges some changes unreviewed, but only behind a toggle that is off, and reviews them before the toggle goes on. Users never see unreviewed code (case study: AutoScout24, "Code review process").
 
-**cd-kit today:** nothing.
+**cd-kit today:** experimental [`ai-review.yml`](../README.md#ai-reviewyml-experimental), installed with `install.sh --ai-review`. Before it, cd-kit had no review.
 
 **Gap.** An advisory review does not stop a merge. It can finish minutes after the merge, and a review that crashes looks the same as one that passed.
 
-**Next piece (experimental):** a reusable `ai-review.yml`.
+**Piece (built, experimental):** a reusable `ai-review.yml`. It is proven once a repository has run it for two weeks with every pull request reviewed before its merge, real findings, and no false block that a person had to work around.
 
 **Our addition**
 - An AI review runs on every pull request, as the second set of eyes.

@@ -1,0 +1,64 @@
+# Installed by cd-kit (https://github.com/hashorva/cd-kit) at __CD_KIT_REF__.
+# Identical in every repository: do not edit. Experimental: an AI reviews each
+# pull request to __BRANCH__ before it can merge. Require the check
+# `review-gate` in the branch ruleset: it fails closed, so a missing, crashed
+# or unfinished review blocks the merge. A critical pull request (risky paths,
+# a large diff or the `risky` label) also fails while auto-merge is on, so a
+# person merges it.
+#
+# Needs the repository secret ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN (the
+# API key wins when both are set). Optional repository variables:
+# CD_REVIEW_RISKY_PATHS, CD_REVIEW_MAX_LINES, CD_REVIEW_SKIP_AUTHORS,
+# CD_REVIEW_MODEL, CD_REVIEW_CRITICAL_MODEL. Rules of the repository's own for
+# the reviewer go in .github/ai-review-prompt.md, read from the base branch.
+name: AI review
+
+on:
+  pull_request:
+    branches: [__BRANCH__]
+    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled, auto_merge_enabled, auto_merge_disabled]
+
+# One run per pull request at a time. A push cancels the review of the commit
+# it replaces; any other event waits, then reads that review instead of paying
+# for a second one.
+concurrency:
+  group: cd-ai-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: ${{ github.event.action == 'synchronize' }}
+
+permissions: {}
+
+jobs:
+  review:
+    uses: hashorva/cd-kit/.github/workflows/ai-review.yml@__CD_KIT_REF__
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: write
+    with:
+      runs-on: ${{ github.event.repository.visibility != 'public' && vars.CD_RUNS_ON || '"ubuntu-latest"' }}
+      risky-paths: ${{ vars.CD_REVIEW_RISKY_PATHS }}
+      max-lines: ${{ vars.CD_REVIEW_MAX_LINES }}
+      skip-authors: ${{ vars.CD_REVIEW_SKIP_AUTHORS }}
+      model: ${{ vars.CD_REVIEW_MODEL }}
+      critical-model: ${{ vars.CD_REVIEW_CRITICAL_MODEL }}
+    secrets:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+
+  # The required check. It always runs and fails unless the review passed: a
+  # skipped job would count as passed, and a reusable workflow's jobs report
+  # under other names (README, ai-review.yml).
+  review-gate:
+    needs: review
+    if: always()
+    runs-on: ${{ fromJSON(github.event.repository.visibility != 'public' && vars.CD_RUNS_ON || '"ubuntu-latest"') }}
+    timeout-minutes: 5
+    steps:
+      - name: Require a passing AI review
+        env:
+          REVIEW_RESULT: ${{ needs.review.result }}
+        run: |
+          if [ "$REVIEW_RESULT" != success ]; then
+            echo "::error::The AI review finished as $REVIEW_RESULT. The verdict job of the review says why."
+            exit 1
+          fi

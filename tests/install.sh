@@ -135,6 +135,7 @@ assert paths and jobs["e2e-deploy"]["with"]["build-artifact-path"] == paths
 PY
 check "no catch-up file by default" test ! -e "$repo/.github/workflows/cd-catch-up.yml"
 check "no keep-prs-current file by default" test ! -e "$repo/.github/workflows/cd-keep-prs-current.yml"
+check "no ai-review file by default" test ! -e "$repo/.github/workflows/cd-ai-review.yml"
 check "writes cd-kit-update.yml by default" test -f "$repo/.github/workflows/cd-kit-update.yml"
 upd="$repo/.github/workflows/cd-kit-update.yml"
 check "update can be started by cd-kit's notify App (workflow_dispatch)" grep -qE '^  workflow_dispatch:' "$upd"
@@ -182,6 +183,18 @@ check "keep-prs-current signs in with the repository App only" grep -qF "APP_PRI
 check "keep-prs-current has no placeholders left" not grep -q '__[A-Z_]*__' "$kp"
 check "--update keeps keep-prs-current" bash "$installer" --update --target "$repo"
 check "keep-prs-current still there after --update" test -f "$kp"
+repo=$(new_repo)
+expect_ok "--ai-review writes cd-ai-review.yml" bash "$installer" --ref v0 --target "$repo" --ai-review
+ar="$repo/.github/workflows/cd-ai-review.yml"
+check "ai-review calls ai-review.yml pinned to the ref" grep -qF 'hashorva/cd-kit/.github/workflows/ai-review.yml@v0' "$ar"
+check "ai-review runs on pull requests to the production branch" grep -q 'branches: \[main\]' "$ar"
+check "ai-review runs-on comes from the variable" grep -qF "$RUNS_ON_INPUT" "$ar"
+check "ai-review has the required review-gate job" grep -qE '^  review-gate:$' "$ar"
+check "ai-review has no placeholders left" not grep -q '__[A-Z_]*__' "$ar"
+check "ai-review never uses pull_request_target" not grep -q pull_request_target "$ar"
+check "ai-review also writes cd.yml" test -f "$repo/.github/workflows/cd.yml"
+check "--update keeps ai-review" bash "$installer" --update --target "$repo"
+check "ai-review still there after --update" test -f "$ar"
 repo=$(new_repo)
 expect_ok "--catch-up writes cd-catch-up.yml" bash "$installer" --ref v0 --target "$repo" --catch-up
 cu="$repo/.github/workflows/cd-catch-up.yml"
