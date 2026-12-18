@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.10.0 (2026-12-18)
+
 - Added: `docs/gap-map.md` checks cd-kit against Valentina Servile's *Continuous Deployment*, stage by stage from the issue to learning, and lists the next piece for each gap. New pieces start as opt-in experiments and become defaults only once a repository has proved them.
 - Added: an experimental AI review loop. With the repository variable `CD_REVIEW=true` (`install.sh --ai-review`), `cd.yml` reviews each pull request to the production branch once CI passes, with the new reusable `ai-review.yml`, and `gate` requires the review: the ruleset stays the same. A blocking review sends the pull request back to draft with its findings in a comment; the author fixes them and pushes, and the next round reads the previous review first. A passing review marks the pull request ready. After `CD_REVIEW_MAX_ROUNDS` (5) blocking reviews in a row the pull request is labelled `needs-human` and reviews stop. With the repository's App and `CD_REVIEW_AUTO_MERGE=true`, a pass turns auto-merge on for a pull request that is not critical; a critical one (risky paths, a large diff or the `risky` label) has auto-merge turned off and a person merges it. The same change on a new commit keeps its verdict. Dependabot and cd-kit's update pull requests are not reviewed while every commit is theirs. The repository's own reviewer rules are read from the base commit, and the reviewer can only read and comment. Nothing changes for a repository without `CD_REVIEW=true`.
 
