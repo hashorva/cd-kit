@@ -92,10 +92,11 @@ Options:
   --keep-prs-current       Also write cd-keep-prs-current.yml: after each push to the
                            production branch, merges it into open agent pull requests
                            (cursor/, claude/, codex/). Needs --app-client-id. Off by default.
-  --ai-review              Experimental. Also write cd-ai-review.yml: an AI reviews every
-                           pull request, and its review-gate check fails closed. Needs the
-                           repository secret ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN.
-                           Off by default.
+  --ai-review              Experimental. Set the repository variable CD_REVIEW=true: an AI
+                           reviews each pull request after CI, inside cd.yml, and gate
+                           requires a pass. A blocking review sends the pull request back
+                           to draft; a pass marks it ready. Needs the repository secret
+                           ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN. Off by default.
   --force                  Overwrite existing workflow files
   --update                 Re-render the installed cd-kit files from this release:
                            reads the pinned ref, the production branch and the
@@ -156,7 +157,6 @@ if [ "$update" -eq 1 ]; then
     notify_list=$(sed -n '/^    workflows:/,/^    types:/{/^    types:/!p;}' "$target/.github/workflows/cd-notify.yml")
   fi
   [ ! -f "$target/.github/workflows/cd-keep-prs-current.yml" ] || keep_prs=1
-  [ ! -f "$target/.github/workflows/cd-ai-review.yml" ] || ai_review=1
   force=1
 fi
 
@@ -361,7 +361,6 @@ templates="$TEMPLATES"
 [ "$catch_up" -eq 1 ] && templates="$templates cd-catch-up.yml"
 [ "$notify" -eq 1 ] && templates="$templates cd-notify.yml"
 [ "$keep_prs" -eq 1 ] && templates="$templates cd-keep-prs-current.yml"
-[ "$ai_review" -eq 1 ] && templates="$templates cd-ai-review.yml"
 
 dest_dir="$target/.github/workflows"
 for name in $templates; do
@@ -404,6 +403,10 @@ fi
 if [ -n "$smoke_url" ]; then
   variables="${variables:+$variables
 }CD_SMOKE_URL=$smoke_url"
+fi
+if [ "$ai_review" -eq 1 ]; then
+  variables="${variables:+$variables
+}CD_REVIEW=true"
 fi
 
 repo_name() {
@@ -481,9 +484,12 @@ EOF
   if [ "$ai_review" -eq 1 ]; then
     cat >&2 <<EOF
   AI review (experimental): add the repository secret ANTHROPIC_API_KEY or
-     CLAUDE_CODE_OAUTH_TOKEN, then require the status check "review-gate" in
-     the branch ruleset. Rules of your own for the reviewer go in
-     .github/ai-review-prompt.md.
+     CLAUDE_CODE_OAUTH_TOKEN. The review runs inside cd.yml and "gate"
+     requires it, so the ruleset needs nothing more. Agents open pull requests
+     as drafts and fix what the review blocks on; a pass marks them ready.
+     With the App (--app-client-id), CD_REVIEW_AUTO_MERGE=true also turns on
+     auto-merge for pull requests that are not critical. Rules of your own for
+     the reviewer go in .github/ai-review-prompt.md.
 EOF
   fi
 fi

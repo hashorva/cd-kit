@@ -1,24 +1,31 @@
-# Reusable AI review gate (experimental). An AI reviews each pull request before
-# it can merge; the caller's `review-gate` check fails closed, so a missing,
-# crashed or unfinished review counts as red. Merged from the copies proven in
-# genesconsulting and finduck. The logic is in scripts/ai-review.mjs, tested by
-# tests/ai-review.sh.
+# Reusable AI review loop (experimental). cd.yml calls it on pull requests
+# after CI passes, when the repository variable CD_REVIEW is true, and `gate`
+# requires it: one required check covers both loops. CI is the first loop
+# (linters, type checks, tests); this review is the second. A blocking review
+# sends the pull request back to its author as a draft, with the findings in a
+# comment; the author fixes them and pushes, and the next round reads the
+# previous review first. Only a passing review marks the pull request ready for
+# review. After max-rounds blocking reviews in a row the pull request is
+# labelled `needs-human` and reviews stop until a person removes the label.
+# The logic is in scripts/ai-review.mjs, tested by tests/ai-review.sh.
 #
-#   scope    Does this run review, and at which tier? Critical: a risky path,
-#            more than max-lines changed lines, or the `risky` label. A commit
-#            that already has a review is not reviewed again; a re-run is.
-#   review   Claude reads the diff, the pull request's text and its linked
-#            issues, and answers with a structured verdict. It can read the
-#            checkout and leave inline comments, nothing else.
-#   verdict  Writes the verdict comment, then fails unless the pull request
-#            may merge.
+#   scope    Does this run review, and at which tier and round? Critical: a
+#            risky path, more than max-lines changed lines, or the `risky`
+#            label. The same change already reviewed (the same commit, or the
+#            base branch merged in) reuses its verdict; a full re-run reviews
+#            again.
+#   review   Claude reads the diff, the pull request's text, its linked issues
+#            and the previous review, and answers with a structured verdict. It
+#            can read the checkout and leave inline comments, nothing else.
+#   verdict  Writes the verdict comment, moves the pull request (ready, draft,
+#            `needs-human`, auto-merge), then fails unless it may merge.
 #
 # Not reviewed: Dependabot, and cd-kit's update pull requests opened by the
 # repository's App, while every commit is theirs; documentation-only changes.
-# A critical pull request fails while auto-merge is on: a person merges it.
-#
-# Call it from a caller on `pull_request` (install.sh --ai-review writes the
-# standard one) and require that caller's `review-gate` check:
+# A critical pull request is never left with auto-merge on: a person merges
+# it. Moves are made with the repository's App when it has one (app-client-id,
+# APP_PRIVATE_KEY): a move made with GITHUB_TOKEN starts no other workflow, and
+# a merge it enables deploys nothing, so auto-merge needs the App.
 #
 #   uses: hashorva/cd-kit/.github/workflows/ai-review.yml@v0
 name: ai-review
@@ -60,12 +67,33 @@ on:
         description: The repository's own rules for the reviewer, read from the base commit. A missing file is fine.
         type: string
         default: .github/ai-review-prompt.md
+      max-rounds:
+        description: Blocking reviews in a row after which the pull request is labelled needs-human and reviews stop. Empty means 5.
+        type: string
+        default: ""
+      auto-merge:
+        description: >-
+          "true" turns auto-merge on when a non-critical pull request passes,
+          so it merges once every required check passes. Needs the App.
+        type: string
+        default: "false"
+      merge-method:
+        description: merge, squash or rebase for auto-merge. Empty means the first of those the repository allows.
+        type: string
+        default: ""
+      app-client-id:
+        description: Client ID of the repository's GitHub App, for the moves (ready, draft, label, auto-merge). Empty uses GITHUB_TOKEN, without auto-merge.
+        type: string
+        default: ""
     secrets:
       ANTHROPIC_API_KEY:
         description: An Anthropic API key. Used when set.
         required: false
       CLAUDE_CODE_OAUTH_TOKEN:
         description: A Claude Code OAuth token (claude setup-token). Used when no API key is set.
+        required: false
+      APP_PRIVATE_KEY:
+        description: The private key of the App named by app-client-id.
         required: false
 
 permissions: {}
@@ -82,6 +110,7 @@ jobs:
       model: ${{ steps.scope.outputs.model }}
       tier: ${{ steps.scope.outputs.tier }}
       reason: ${{ steps.scope.outputs.reason }}
+      round: ${{ steps.scope.outputs.round }}
       all: ${{ toJSON(steps.scope.outputs) }}
     steps:
       - name: Load cd-kit's scripts
@@ -107,6 +136,7 @@ jobs:
           HAS_CREDENTIAL: ${{ secrets.ANTHROPIC_API_KEY != '' || secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
           RISKY_PATHS: ${{ inputs.risky-paths }}
           MAX_LINES: ${{ inputs.max-lines }}
+          MAX_ROUNDS: ${{ inputs.max-rounds }}
           SKIP_AUTHORS: ${{ inputs.skip-authors }}
           MODEL: ${{ inputs.model }}
           CRITICAL_MODEL: ${{ inputs.critical-model }}
@@ -142,7 +172,7 @@ jobs:
       # Before the pull request's code is checked out: nothing of it runs here.
       # The repository's rules come from the base commit, so a pull request
       # cannot rewrite its own reviewer's instructions.
-      - name: Gather the prompt, the pull request's text and the diff
+      - name: Gather the prompt, the pull request's text, the diff and the previous review
         id: context
         env:
           GH_TOKEN: ${{ github.token }}
@@ -152,6 +182,8 @@ jobs:
           PROMPT_FILE: ${{ inputs.prompt-file }}
           TIER: ${{ needs.scope.outputs.tier }}
           REASON: ${{ needs.scope.outputs.reason }}
+          ROUND: ${{ needs.scope.outputs.round }}
+          MAX_ROUNDS: ${{ inputs.max-rounds }}
           OUT_DIR: ${{ runner.temp }}/cd-kit-review
         run: node .cd-kit/scripts/ai-review.mjs context
 
@@ -190,15 +222,18 @@ jobs:
             --setting-sources user
             --strict-mcp-config
             --allowedTools "Read,Grep,Glob,mcp__github_inline_comment__create_inline_comment"
-            --json-schema '{"type":"object","additionalProperties":false,"required":["verdict","summary","findings"],"properties":{"verdict":{"type":"string","enum":["pass","block"]},"summary":{"type":"string"},"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["severity","title"],"properties":{"severity":{"type":"string","enum":["blocking","note"]},"path":{"type":"string"},"line":{"type":"integer"},"title":{"type":"string"},"detail":{"type":"string"}}}}}}'
+            --json-schema '{"type":"object","additionalProperties":false,"required":["verdict","summary","findings"],"properties":{"verdict":{"type":"string","enum":["pass","block"]},"summary":{"type":"string"},"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["severity","title"],"properties":{"severity":{"type":"string","enum":["blocking","note"]},"path":{"type":"string"},"line":{"type":"integer"},"title":{"type":"string"},"detail":{"type":"string"}}}},"resolved":{"type":"array","items":{"type":"string"}}}}'
 
   verdict:
     needs: [scope, review]
-    if: always()
+    # Not on a cancelled run: a newer push replaced it, and its own run judges
+    # that commit. A failed scope or review still reaches here and fails.
+    if: ${{ !cancelled() }}
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     timeout-minutes: 5
     permissions:
       contents: read
+      issues: write
       pull-requests: write
     steps:
       - name: Load cd-kit's scripts
@@ -214,13 +249,35 @@ jobs:
         with:
           node-version: "24"
 
-      - name: Pass only a pull request that may merge
+      # For the moves: made with the App, they start the workflows that follow
+      # them (a board, a deploy after auto-merge). A failure here (no key, App
+      # not installed) leaves the token empty: the moves then use GITHUB_TOKEN,
+      # without auto-merge.
+      - name: Sign in as the GitHub App
+        id: app
+        if: inputs.app-client-id != ''
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ inputs.app-client-id }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-issues: write
+          permission-pull-requests: write
+
+      # The comment is written with GITHUB_TOKEN: only github-actions authors
+      # review comments, so no one else can forge a verdict.
+      - name: Comment, move the pull request, and pass only one that may merge
         env:
           GH_TOKEN: ${{ github.token }}
+          APP_TOKEN: ${{ steps.app.outputs.token }}
           PR: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           SCOPE_RESULT: ${{ needs.scope.result }}
           SCOPE: ${{ needs.scope.outputs.all }}
           REVIEW_RESULT: ${{ needs.review.result }}
           REVIEW_OUTPUT: ${{ needs.review.outputs.result }}
+          MAX_ROUNDS: ${{ inputs.max-rounds }}
+          AUTO_MERGE: ${{ inputs.auto-merge }}
+          MERGE_METHOD: ${{ inputs.merge-method }}
         run: node .cd-kit/scripts/ai-review.mjs verdict
