@@ -53,6 +53,16 @@ check("gate requires the review exactly where the review runs",
       require["if"] == call["if"].replace(" && needs.ci.result == 'success'", ""))
 check("gate fails unless the review succeeded", 'REVIEW_RESULT" != success' in require["run"]
       and require["env"]["REVIEW_RESULT"] == "${{ needs.review.result }}" and "continue-on-error" not in require)
+import subprocess
+def gate_step(result):
+    p = subprocess.run(["bash", "-e", "-c", require["run"]], env={"REVIEW_RESULT": result, "PATH": "/usr/bin:/bin"},
+                       capture_output=True, text=True)
+    return p.returncode, p.stdout
+check("gate passes only when the review succeeded",
+      gate_step("success")[0] == 0 and all(gate_step(r)[0] == 1 for r in ["failure", "cancelled", "skipped", ""]))
+check("a review that did not run says a push starts one, not that findings exist",
+      "Push a commit" in gate_step("skipped")[1] and "review comment" not in gate_step("skipped")[1]
+      and "review comment" in gate_step("failure")[1])
 check("gate checks CI first", gate["steps"][0]["name"] == "Require CI success")
 
 verdict = jobs["verdict"]
