@@ -14,7 +14,7 @@ python3 -I - "$root" "$work" <<'PY'
 import sys, yaml
 root, work = sys.argv[1:]
 load = lambda p: yaml.safe_load(open(f"{root}/{p}"))["jobs"]
-record = [s for s in load("templates/cd.yml")["gate"]["steps"] if s["name"] != "Require CI success"]
+record = [s for s in load("templates/cd.yml")["gate"]["steps"] if not s["name"].startswith("Require ")]
 assert [s["name"] for s in record] == ["Name the files CI checked", "Record them"]
 assert all(s["continue-on-error"] is True for s in record), "a missing record must not fail the gate"
 assert record[0]["if"] == "github.event_name == 'pull_request'"

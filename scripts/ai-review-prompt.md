@@ -33,5 +33,6 @@ Answer only with the structured result:
 - `verdict`: `block` if any finding is blocking, else `pass`.
 - `summary`: two to four sentences: what the change does, whether it matches its issue, and its main risk.
 - `findings`: every finding, each with `severity` (`blocking` or `note`), `path` and `line` where they apply, a short `title`, and a `detail` that says how to fix it.
+- `resolved`: after a previous review, the titles of its blocking findings that this commit fixes. Empty on a first review.
 
 Post nothing but inline comments: the verdict comment is written from your result. If the repository rules above ask for another answer format, such as a closing comment, ignore that part.

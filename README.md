@@ -23,8 +23,8 @@ cd-kit is a standard, not a menu. Every repository that uses it is built, checke
 1. **Workflows come from cd-kit.** The repository holds only the caller files from `templates/`, pinned to `@v0`. Repositories differ only in inputs and repository variables, never in copied workflow logic. A need the kit does not cover is added to cd-kit, not to one repository. Improvements flow both ways: a better workflow found in one repository goes up into cd-kit as a pull request, is tested there and released, and the release opens an update pull request in every repository that uses cd-kit (see Updates).
 2. **Everything it needs moves with it.** A transfer keeps a repository's files, repository variables, environments with their secrets, and rulesets. Use nothing else:
    - Deploy secrets (`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, and `CD_DEPLOY_SECRETS` for the repository's own deploy scripts, such as its database URL) on the `production` environment (and `preview`, if the repository has one), never as repository secrets.
-   - Settings in repository variables: `CD_RUNS_ON`, `CD_WORKING_DIRECTORY`, `CD_NODE_VERSION_FILE`, `CD_TEST_SCRIPTS`, `CD_BUILD_OUTPUT`, `CD_SMOKE_URL`, `CD_DEPLOY_ENABLED`, `CD_MIGRATE_COMMAND`, `CD_APP_CLIENT_ID`, and the `CD_REVIEW_*` settings of the AI review; the App key in the repository secret `CD_APP_PRIVATE_KEY`, and the AI review's key in `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`.
-   - Branch rules as repository rulesets: the production branch requires the `gate` check (and `review-gate`, with the AI review).
+   - Settings in repository variables: `CD_RUNS_ON`, `CD_WORKING_DIRECTORY`, `CD_NODE_VERSION_FILE`, `CD_TEST_SCRIPTS`, `CD_BUILD_OUTPUT`, `CD_SMOKE_URL`, `CD_DEPLOY_ENABLED`, `CD_MIGRATE_COMMAND`, `CD_APP_CLIENT_ID`, and `CD_REVIEW` with the `CD_REVIEW_*` settings of the AI review; the App key in the repository secret `CD_APP_PRIVATE_KEY`, and the AI review's key in `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`.
+   - Branch rules as repository rulesets: the production branch requires the `gate` check. With the AI review on, `gate` also requires it, so the ruleset stays the same.
    - No organization-level secrets or variables, no personal access tokens and no runners registered on the repository. None of them move with a transfer.
 3. **Runners by label only.** Private repositories run on the owner's self-hosted labels, served by an ephemeral pool that registers one runner per job. Any owner can connect the same pool, so no runner is tied to one repository. Public repositories run on GitHub-hosted runners. Deploys use the owner's included hosted minutes first and then the self-hosted labels: `cd.yml` asks `pick-runner.yml`, in parallel with CI.
 4. **Cloudflare by token.** Deploys go through `deploy-cloudflare.yml` with a Cloudflare account API token, one per repository and environment, named `<repository>-<environment>`. No Cloudflare Git connection: it is installed per GitHub owner and breaks on a transfer.
@@ -41,7 +41,7 @@ Known gaps in cd-kit, to be replaced:
 
 ## How it works
 
-The installer writes one caller workflow, `cd.yml`, into the consuming repository. It calls cd-kit's reusable workflows at the pinned tag: `ci.yml` on every run, an always-running `gate` job that reports CI's result under one stable name, then `deploy-cloudflare.yml` for a push to the production branch or a `vX.Y.Z` tag. An older tag is a rollback. On the production branch, files that already passed every check in a pull request, exactly as they are, are only built (see [`already-checked.yml`](#already-checkedyml)). In a private repository with `CD_RUNS_ON`, a `pick` job runs in parallel with CI and chooses where the deploy runs: GitHub-hosted while the owner's included minutes last, then `CD_RUNS_ON` (see `pick-runner.yml` below; without a credential it answers `CD_RUNS_ON`). A deploy can be held with the repository variable `CD_DEPLOY_ENABLED=false` (unset deploys). Before any new code gets traffic, a `migrate:ci` script in `package.json` applies the repository's database migrations (see [`migrate:ci`](#migrate-ci)). After a successful deploy, `post-deploy.yml` runs the optional command in `CD_MIGRATE_COMMAND`.
+The installer writes one caller workflow, `cd.yml`, into the consuming repository. It calls cd-kit's reusable workflows at the pinned tag: `ci.yml` on every run; on a pull request with `CD_REVIEW=true`, the AI review loop once CI passes (see [`ai-review.yml`](#ai-reviewyml-experimental)); an always-running `gate` job that reports CI's result, and the review's, under one stable name; then `deploy-cloudflare.yml` for a push to the production branch or a `vX.Y.Z` tag. An older tag is a rollback. On the production branch, files that already passed every check in a pull request, exactly as they are, are only built (see [`already-checked.yml`](#already-checkedyml)). In a private repository with `CD_RUNS_ON`, a `pick` job runs in parallel with CI and chooses where the deploy runs: GitHub-hosted while the owner's included minutes last, then `CD_RUNS_ON` (see `pick-runner.yml` below; without a credential it answers `CD_RUNS_ON`). A deploy can be held with the repository variable `CD_DEPLOY_ENABLED=false` (unset deploys). Before any new code gets traffic, a `migrate:ci` script in `package.json` applies the repository's database migrations (see [`migrate:ci`](#migrate-ci)). After a successful deploy, `post-deploy.yml` runs the optional command in `CD_MIGRATE_COMMAND`.
 
 ```mermaid
 %%{init: {"theme": "base", "themeVariables": {"fontFamily": "ui-sans-serif, system-ui, sans-serif", "lineColor": "#62748e", "primaryTextColor": "#0f172b", "edgeLabelBackground": "#f1f5f9", "clusterBkg": "#f8fafc", "clusterBorder": "#cad5e2", "titleColor": "#314158"}}}%%
@@ -62,8 +62,11 @@ flowchart TD
     phases -.-> artifact("build artifact: the CD_BUILD_OUTPUT paths, packed<br/>(not on pull requests)")
   end
 
-  suites --> gate
-  phases --> gate{"gate (always runs):<br/>did CI succeed?"}
+  suites --> askreview
+  phases --> askreview{"pull request to main<br/>and CD_REVIEW=true?"}
+  askreview -- "yes, once CI passed" --> airev("ai-review.yml: the AI review loop<br/>blocks: back to draft, the author fixes and pushes<br/>passes: marked ready")
+  askreview -- no --> gate{"gate (always runs):<br/>did CI succeed, and the AI review<br/>where it runs?"}
+  airev --> gate
   gate -- no --> blocked(["gate fails:<br/>merge and deploy blocked"])
   gate -- yes --> which{"which event?"}
   which -- "pull request" --> done(["record which files passed,<br/>for already-checked.yml"])
@@ -113,9 +116,9 @@ flowchart TD
   classDef target fill:#ffedd4,stroke:#f54900,color:#7e2a0c
   classDef refused fill:#ffe4e6,stroke:#ec003f,color:#8b0836
   class pr_event,push_main,push_tag,dispatch_event,done,held,aside,end_,hostedrun,labelrun event
-  class detect,install,phases,suites,artifact ci
+  class detect,install,phases,suites,artifact,airev ci
   class dinstall,setup,download,rebuild,wrangler,script,post,emmigrate,emcheck,darkrun,migrun deploy
-  class checked,gate,which,hold,where,tip,reuse,hook,migrate,emdash,dark,mighook decision
+  class checked,askreview,gate,which,hold,where,tip,reuse,hook,migrate,emdash,dark,mighook decision
   class workers target
   class blocked refused
 ```
@@ -293,7 +296,7 @@ flowchart LR
     selfhosted --> cd
     cd -. "--catch-up" .-> cu("cd-catch-up.yml<br/>or cd-catch-up-event.yml")
     cd -. "--notify" .-> nt("cd-notify.yml")
-    cd -. "--ai-review" .-> ar("cd-ai-review.yml")
+    cd -. "--ai-review" .-> ar("repository variable CD_REVIEW=true:<br/>the AI review loop inside cd.yml")
   end
 
   major -. "install.sh and templates fetched at vX" .-> run
@@ -397,7 +400,7 @@ Then:
 | `--app-key-file <path>` | | the App's private key, stored as the repository secret `CD_APP_PRIVATE_KEY` (never printed) |
 | `--catch-up` | off | also write hourly `cd-catch-up.yml` (see below); event-driven `cd-catch-up-event.yml` is copied from `templates/` |
 | `--notify` | off | also write `cd-notify.yml` (see below) |
-| `--ai-review` | off | experimental: also write `cd-ai-review.yml`, an AI review with a required `review-gate` check (see [`ai-review.yml`](#ai-reviewyml-experimental)) |
+| `--ai-review` | off | experimental: set `CD_REVIEW=true`, so pull requests go through the AI review loop after CI and `gate` requires a pass (see [`ai-review.yml`](#ai-reviewyml-experimental)) |
 | `--force` | | overwrite an existing `cd.yml` (use to upgrade) |
 | `--update` | | re-render the installed files with their own ref, branch and options; implies `--force`, sets no variables (used by `cd-kit-update.yml`) |
 | `--dry-run` | | print instead of writing |
@@ -614,84 +617,111 @@ jobs:
 
 ### `ai-review.yml` (experimental)
 
-An AI reviews every pull request before it can merge, and a required check, `review-gate`, fails closed: a review that is missing, crashed or unfinished counts as a failure. The book has a change reviewed before it merges, never after (ch. 4, "Frequent Code Reviews"; ch. 5, "Regulated Industries"); this is the first piece of the [gap map](docs/gap-map.md). It merges the review workflows that two repositories already run, and fixes their holes: the repository's prompt is read from the base commit, a fixed step writes the verdict, the reviewer's tool list is strict, and a run decides from the pull request as it is now, not from the event that started it.
+Two loops run before a pull request may merge. The first is CI: linters, type checks, tests and the build, which the author fixes and pushes until they pass. The second is a review: an AI reads the change, and when it finds a blocking problem the pull request goes back to its author as a draft, with the findings. The author fixes them and pushes; the new commit goes through CI again, then a review that starts from the previous one. Only a passing review marks the pull request ready. The book has a change reviewed before it merges, never after (ch. 4, "Frequent Code Reviews"; ch. 5, "Regulated Industries"); this is the first piece of the [gap map](docs/gap-map.md).
+
+`cd.yml` runs it on pull requests to the production branch when the repository variable `CD_REVIEW` is `true`, once CI has passed, and `gate` requires it. One required check covers both loops, so the ruleset stays the same. Turning `CD_REVIEW` on reaches a pull request at its next push. To turn it off for a pull request that is waiting, set it to `false` and re-run the pull request's `cd` workflow: `gate` then stops requiring the review.
 
 ```mermaid
 %%{init: {"theme": "base", "themeVariables": {"fontFamily": "ui-sans-serif, system-ui, sans-serif", "lineColor": "#62748e", "primaryTextColor": "#0f172b", "edgeLabelBackground": "#f1f5f9", "clusterBkg": "#f8fafc", "clusterBorder": "#cad5e2", "titleColor": "#314158"}}}%%
 flowchart TD
-  event(["pull_request: opened, pushed, ready for review,<br/>labeled, auto-merge on or off"]) --> scope
+  push(["the author pushes to a draft pull request"]) --> ci{"ci.yml: lint, typecheck,<br/>test, build"}
+  ci -- fails --> fixci("gate fails: the author reads the<br/>failing check, fixes it and pushes")
+  fixci --> push
+  ci -- passes --> scope
 
-  subgraph wf ["ai-review.yml"]
+  subgraph wf ["ai-review.yml (cd.yml, CD_REVIEW=true)"]
     direction TB
     scope{"scope: the pull request as it is now"}
-    scope -- "Dependabot, or cd-kit's update App,<br/>with every commit theirs" --> skipped("no review needed")
-    scope -- "documentation only" --> skipped
-    scope -- "draft, or no API key or OAuth token" --> none("no review")
-    scope -- "this commit already reviewed<br/>(a re-run reviews again)" --> prior("its verdict comment")
+    scope -- "Dependabot or cd-kit's update App,<br/>every commit theirs" --> skipped("no review, no move")
+    scope -- "documentation only" --> docs("no review needed")
+    scope -- "labelled needs-human" --> halted("no review")
+    scope -- "the same change already reviewed:<br/>this commit, or the base branch merged in<br/>(a full re-run reviews again)" --> prior("its earlier verdict")
     scope -- "risky path, more than 400 lines,<br/>or the risky label" --> critical("critical review (opus)")
     scope -- "anything else" --> standard("standard review (sonnet)")
-    critical --> claude("Claude reads the diff, the description and linked issues<br/>read-only, inline comments, structured verdict")
+    critical --> claude("Claude reads the diff, the linked issues,<br/>the previous review and what changed since:<br/>read-only, inline comments, structured verdict")
     standard --> claude
-    claude --> verdict
-    skipped --> verdict
-    none --> verdict
+    claude --> verdict{"verdict comment, then:<br/>blocking findings?"}
     prior --> verdict
-    verdict("verdict: write the comment, then judge")
   end
 
-  verdict --> gate{"review-gate"}
-  gate -- "skipped, documentation, or no blocking findings<br/>(critical: only with auto-merge off)" --> pass(["passes: may merge"])
-  gate -- "blocking findings, draft, review missing or crashed,<br/>critical with auto-merge on" --> fail(["fails: merge blocked"])
+  verdict -- "yes, round below the cap (5)" --> draft("back to draft; gate fails")
+  draft --> fix("the author fixes every blocking<br/>finding in one push")
+  fix --> push
+  verdict -- "yes, at the cap" --> human(["labelled needs-human; gate fails:<br/>a person decides, and removing the<br/>label starts the rounds again"])
+  halted --> human
+  verdict -- no --> ready("marked ready for review<br/>(by the repository's App); gate passes")
+  docs --> ready
+  ready --> crit{"critical?"}
+  crit -- yes --> person(["auto-merge off: a person merges"])
+  crit -- no --> auto(["CD_REVIEW_AUTO_MERGE=true: auto-merge on,<br/>merged once every required check passes;<br/>otherwise a person merges"])
 
   classDef event fill:#f1f5f9,stroke:#62748e,color:#1d293d
   classDef decision fill:#fef3c6,stroke:#e17100,color:#7b3306
   classDef ci fill:#dff2fe,stroke:#0084d1,color:#024a70
   classDef deploy fill:#d0fae5,stroke:#009966,color:#004f3b
   classDef refused fill:#ffe4e6,stroke:#ec003f,color:#8b0836
-  class event event
-  class scope,gate decision
-  class skipped,none,prior,critical,standard,claude,verdict ci
-  class pass deploy
-  class fail refused
+  class push,skipped event
+  class ci,scope,verdict,crit decision
+  class docs,halted,prior,critical,standard,claude,fix,fixci ci
+  class ready,person,auto deploy
+  class draft,human refused
 ```
 
+- **CI first.** The review runs only once every CI job has passed, so the reviewer never reads code that does not build, and its cost goes to changes that work.
 - **Critical or standard.** A pull request is critical when it touches a risky path, changes more than 400 lines (additions plus deletions), or carries the `risky` label. cd-kit's risky paths are `.github/`, agent instructions (`AGENTS.md`, `CLAUDE.md`, `.claude/` and similar), wrangler configs, `package.json` and lockfiles, migrations and SQL. `CD_REVIEW_RISKY_PATHS` adds a regular expression of the repository's own; it cannot remove cd-kit's. A critical pull request is reviewed with the `opus` alias, the rest with `sonnet`; each alias follows the newest model of its family. If the changed files cannot be listed, the pull request counts as critical.
-- **Not reviewed.** Dependabot, and cd-kit's update pull requests (opened by the repository's App on `cd-kit/update`), as long as every commit is theirs: an agent that pushes onto such a branch gets reviewed. Documentation alone (`docs/`, `README.md`, `CHANGELOG.md`, `CONTRIBUTING.md`) passes without a review unless the pull request is critical. A draft fails until it is marked ready for review.
+- **Not reviewed.** Dependabot, and cd-kit's update pull requests (opened by the repository's App on `cd-kit/update`), as long as every commit is theirs: an agent that pushes onto such a branch gets reviewed. Documentation alone (`docs/`, `README.md`, `CHANGELOG.md`, `CONTRIBUTING.md`) passes without a review unless the pull request is critical. Drafts are reviewed: that is where the loop runs.
 - **The review.** Before the pull request's code is checked out, the workflow writes the prompt: cd-kit's rules ([`scripts/ai-review-prompt.md`](scripts/ai-review-prompt.md)), then the repository's own from `.github/ai-review-prompt.md` at the base commit, so a pull request cannot rewrite its reviewer's instructions. cd-kit's rules check correctness, security, data, whether the change deploys safely on its own (code that needs a migration from the same pull request is blocking, ch. 10), weakened gates, tests, and whether the change does what its issue asks. The reviewer reads the diff, the description and the issues the pull request closes. It can read the checkout and leave inline comments, nothing else, and it answers with a structured verdict: `pass` or `block`, with findings.
-- **The verdict.** A fixed step, not the model, writes one comment per pull request and updates it in place. Its first line records the commit, the tier and the verdict. A later run for the same commit, such as a label or auto-merge turned on, reads it instead of paying for another review; re-running the workflow asks for a fresh one. The comment counts only if `github-actions` alone wrote it, and a blocking finding blocks even if the verdict says `pass`.
-- **Critical pull requests need a person.** `review-gate` fails a critical pull request while auto-merge is on. Turn auto-merge off: the gate runs again, and a person merges once the review passes. Whether the request itself is right stays a person's call (ch. 4, "Frequent Code Reviews").
-- **Auto-merge for the rest.** With `gate` and `review-gate` required, an agent can turn on auto-merge when it opens a non-critical pull request, and GitHub merges once both pass.
+- **Rounds that converge.** Each review after a block is the next round. The reviewer gets the previous review and what changed since that commit. It first checks the previous blocking findings and lists the ones this commit fixes ("Fixed since the last review"); one that still stands stays blocking. It reports every blocking finding at once, so the author fixes them in one push, and it blocks on code it already read only for a real defect, not a preference. After `CD_REVIEW_MAX_ROUNDS` (5) blocking reviews in a row, the pull request is labelled `needs-human` and reviews stop: `gate` fails until a person removes the label and pushes or re-runs the workflow, which starts the rounds again.
+- **The verdict and the moves.** A fixed step, not the model, writes one comment per reviewed commit. Its first line records the commit, the tier, the verdict, the round and a fingerprint of the change. Then it moves the pull request: a pass marks it ready, a block on a ready one sends it back to draft, the last round adds `needs-human`. The comment is posted first, so whoever is told about the move finds the findings already there. The comment counts only if `github-actions` alone wrote it, and a blocking finding blocks even if the verdict says `pass`. Moves are made with the repository's App when it has one (`CD_APP_CLIENT_ID`, `CD_APP_PRIVATE_KEY`): moves made with `GITHUB_TOKEN` start no other workflow. GitHub's server errors are tried again; if a pass still cannot mark the pull request ready, `gate` fails, and re-running the failed jobs repeats only the verdict. A run whose commit is no longer the head moves nothing.
+- **The same change keeps its verdict.** The fingerprint covers each file's patch without line numbers. When the base branch is merged into a pull request (`keep-prs-current.yml`) and the change itself is the same, the earlier verdict counts: no second review, no flip-flop. A change that differs, or a full re-run of the workflow, is reviewed again.
+- **Critical pull requests need a person.** Before a critical pull request is marked ready, auto-merge is turned off; if it cannot be, nothing moves and `gate` fails. A person merges it. Whether the request itself is right stays a person's call (ch. 4, "Frequent Code Reviews").
+- **Auto-merge for the rest.** With `CD_REVIEW_AUTO_MERGE=true` and the App, a pass turns auto-merge on for a pull request that is not critical, and GitHub merges it once every required check passes. Only the App can do this: a merge enabled with `GITHUB_TOKEN` starts no deploy.
 
-`install.sh --ai-review` writes the standard caller, `cd-ai-review.yml`. Then:
+**The author's side of the loop.** The loop closes only if the author answers it. Put this in the repository's agent instructions (`AGENTS.md` or similar):
 
-1. Add the repository secret `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`). The API key wins when both are set. Without either, `review-gate` fails.
-2. Require the status check `review-gate` in the branch ruleset, next to `gate`.
-3. Optionally, write `.github/ai-review-prompt.md` with the repository's own rules, such as the paths that matter and its design agreements. cd-kit's prompt sets the answer format.
+1. Open the pull request as a draft. Do not mark it ready and do not turn on auto-merge: a passing review does both.
+2. After each push, wait for `gate` (`gh pr checks <number> --watch`, or a subscription to the pull request's activity).
+3. If `ci` failed, read the failing job's log, fix it and push.
+4. If the review blocked, read the newest comment that starts with `<!-- cd-kit:ai-review` and the inline comments. Fix every blocking finding in one push. If a finding is wrong, say why in the pull request's description; the next round reads it.
+5. If the pull request carries `needs-human`, stop and ask a person.
 
-Optional repository variables: `CD_REVIEW_RISKY_PATHS`, `CD_REVIEW_MAX_LINES`, `CD_REVIEW_SKIP_AUTHORS` (comma-separated logins, skipped while every commit is theirs), `CD_REVIEW_MODEL`, `CD_REVIEW_CRITICAL_MODEL`.
+`install.sh --ai-review` sets `CD_REVIEW=true`. Then:
+
+1. Add the repository secret `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`). The API key wins when both are set. Without either, `gate` fails on every pull request.
+2. Optionally, write `.github/ai-review-prompt.md` with the repository's own rules, such as the paths that matter and its design agreements. cd-kit's prompt sets the answer format.
+3. Optionally, with the repository's App (it needs Contents, Pull requests and Issues: read and write), set `CD_REVIEW_AUTO_MERGE=true` and allow auto-merge in the repository's settings.
+
+Optional repository variables: `CD_REVIEW_RISKY_PATHS`, `CD_REVIEW_MAX_LINES`, `CD_REVIEW_MAX_ROUNDS`, `CD_REVIEW_AUTO_MERGE`, `CD_REVIEW_MERGE_METHOD` (`merge`, `squash` or `rebase`; default: the first the repository allows), `CD_REVIEW_SKIP_AUTHORS` (comma-separated logins, skipped while every commit is theirs), `CD_REVIEW_MODEL`, `CD_REVIEW_CRITICAL_MODEL`.
 
 | Input | Default | |
 | --- | --- | --- |
 | `runs-on` | `"ubuntu-latest"` | JSON runner spec |
 | `risky-paths` | | regular expression of more critical paths, added to cd-kit's |
 | `max-lines` | `400` | changed lines above which a pull request is critical |
+| `max-rounds` | `5` | blocking reviews in a row before `needs-human` |
+| `auto-merge` | `false` | `"true"`: auto-merge on when a pull request that is not critical passes (needs the App) |
+| `merge-method` | | `merge`, `squash` or `rebase`; default: the first the repository allows |
 | `skip-authors` | | logins not reviewed, while every commit is theirs |
 | `model` | `sonnet` | model for standard reviews |
 | `critical-model` | `opus` | model for critical reviews |
 | `prompt-file` | `.github/ai-review-prompt.md` | the repository's rules, read from the base commit |
+| `app-client-id` | | the repository's App, for the moves; empty uses `GITHUB_TOKEN`, without auto-merge |
 
 | Secret | | |
 | --- | --- | --- |
 | `ANTHROPIC_API_KEY` | one of the two | used when set |
 | `CLAUDE_CODE_OAUTH_TOKEN` | one of the two | used when no API key is set |
+| `APP_PRIVATE_KEY` | with `app-client-id` | the App's private key |
 
 What it does not stop:
 
-- A pull request runs its own copy of the caller file, so one that changes `.github/workflows/` can change what its own `review-gate` checks. `.github/` is critical for that reason, so a person merges it.
-- A person, or an agent signed in as one, can still merge a critical pull request by hand once its checks are green.
+- A pull request runs its own copy of `cd.yml`, so one that changes `.github/workflows/` can change what its own review checks. `.github/` is critical for that reason, so a person merges it.
+- Agents act under a person's GitHub account, and GitHub cannot tell the two apart. An agent can still mark a pull request ready, merge a critical one by hand once its checks are green, or remove `needs-human`. The author's side of the loop rests on instructions.
+- An author whose session has ended does not come back: its pull request stays a blocked draft. That is safe and visible, but stuck until someone picks it up.
+- A fork's pull request gets no secrets, so with the review on, its `gate` fails.
 - The reviewer is a model reading text the pull request's author wrote. It is a second set of eyes, not a proof.
 
-**Experimental.** It becomes part of the default install only after a repository has run it for two weeks with every pull request reviewed before its merge, real findings, and no false block that a person had to work around. That change is a major release.
+**Experimental.** It becomes part of the default install only after a repository has run it for two weeks with every pull request reviewed before its merge, real findings, rounds that end in a pass without a person stepping in, and no false block that a person had to work around. That change is a major release.
 
 ### `pick-runner.yml`
 

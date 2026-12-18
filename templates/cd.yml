@@ -9,6 +9,14 @@
 # Required check for rulesets: `gate` (one stable name). CI runs on every
 # event; `gate` always runs and fails unless CI succeeded. On __BRANCH__, files that
 # a pull request run already checked, exactly as they are, are only built.
+# AI review (experimental): with the repository variable CD_REVIEW=true, pull
+# requests to __BRANCH__ are reviewed once CI passes, and `gate` also requires the
+# review. A blocking review sends the pull request back to draft with its
+# findings; its author fixes them and pushes. A passing review marks it ready.
+# Needs the secret ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN; optional
+# variables CD_REVIEW_RISKY_PATHS, CD_REVIEW_MAX_LINES, CD_REVIEW_MAX_ROUNDS,
+# CD_REVIEW_AUTO_MERGE, CD_REVIEW_MERGE_METHOD, CD_REVIEW_SKIP_AUTHORS,
+# CD_REVIEW_MODEL, CD_REVIEW_CRITICAL_MODEL.
 # Deploys: pushes to __BRANCH__ and vX.Y.Z tags (an older tag is a rollback).
 # Hold deploys with the repository variable CD_DEPLOY_ENABLED=false.
 # Post-deploy command: set the repository variable CD_MIGRATE_COMMAND.
@@ -72,8 +80,34 @@ jobs:
       APP_PRIVATE_KEY: ${{ secrets.CD_APP_PRIVATE_KEY }}
       BILLING_READ_TOKEN: ${{ secrets.BILLING_READ_TOKEN }}
 
-  gate:
+  # The second loop, after CI: an AI reviews the pull request, and a blocking
+  # review sends it back to its author (ai-review.yml).
+  review:
     needs: ci
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && github.base_ref == '__BRANCH__' && vars.CD_REVIEW == 'true' && needs.ci.result == 'success' }}
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    uses: hashorva/cd-kit/.github/workflows/ai-review.yml@__CD_KIT_REF__
+    with:
+      runs-on: ${{ github.event.repository.visibility != 'public' && vars.CD_RUNS_ON || '"ubuntu-latest"' }}
+      risky-paths: ${{ vars.CD_REVIEW_RISKY_PATHS }}
+      max-lines: ${{ vars.CD_REVIEW_MAX_LINES }}
+      max-rounds: ${{ vars.CD_REVIEW_MAX_ROUNDS }}
+      auto-merge: ${{ vars.CD_REVIEW_AUTO_MERGE }}
+      merge-method: ${{ vars.CD_REVIEW_MERGE_METHOD }}
+      skip-authors: ${{ vars.CD_REVIEW_SKIP_AUTHORS }}
+      model: ${{ vars.CD_REVIEW_MODEL }}
+      critical-model: ${{ vars.CD_REVIEW_CRITICAL_MODEL }}
+      app-client-id: ${{ vars.CD_APP_CLIENT_ID }}
+    secrets:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      APP_PRIVATE_KEY: ${{ secrets.CD_APP_PRIVATE_KEY }}
+
+  gate:
+    needs: [ci, review]
     if: always()
     runs-on: ${{ fromJSON(github.event.repository.visibility != 'public' && vars.CD_RUNS_ON || '"ubuntu-latest"') }}
     timeout-minutes: 5
@@ -84,6 +118,19 @@ jobs:
         run: |
           if [ "$CI_RESULT" != success ]; then
             echo "::error::ci finished as $CI_RESULT"
+            exit 1
+          fi
+
+      - name: Require a passing AI review
+        if: github.event_name == 'pull_request' && github.base_ref == '__BRANCH__' && vars.CD_REVIEW == 'true'
+        env:
+          REVIEW_RESULT: ${{ needs.review.result }}
+        run: |
+          if [ "$REVIEW_RESULT" = skipped ]; then
+            echo "::error::the AI review did not run in this run, so nothing was reviewed. Push a commit to start a review"
+            exit 1
+          elif [ "$REVIEW_RESULT" != success ]; then
+            echo "::error::the AI review finished as $REVIEW_RESULT. Its findings are in the newest review comment on the pull request; the job review / verdict says why"
             exit 1
           fi
 

@@ -11,7 +11,7 @@ Status: ✅ covered · 🟡 partly · 🔴 missing · ⚠️ cd-kit contradicts 
 | 1 | Issue and slicing | 🔴 | No story template, and no deployment plan before coding |
 | 2 | Coding | 🟡 | The rules are prose in each repository; agents drift from prose |
 | 3 | Pull request and CI | 🟡 | No check that the new schema works with the code still serving; no flake check |
-| 4 | Review | 🟡 | Experimental `ai-review.yml` with a required, fail-closed `review-gate`; not yet proven in a repository |
+| 4 | Review | 🟡 | Experimental review loop (`ai-review.yml` inside `cd.yml`, required by `gate`); not yet proven in a repository |
 | 5 | Merge | 🟡 | Agent pull requests wait for a click, at any hour |
 | 6 | Deploy | ⚠️ | Code is covered. `migrate:ci` can deploy a migration together with the code that uses it |
 | 7 | Test in production | 🟡 | Smoke tests never run code behind a flag |
@@ -91,15 +91,15 @@ cd-kit is a library that four repositories call through the moving `@v0` tag, so
 - Owner review can be tiered by risk, enforced only on sensitive paths (case study: TravelPerk).
 - One exception: a team merges some changes unreviewed, but only behind a toggle that is off, and reviews them before the toggle goes on. Users never see unreviewed code (case study: AutoScout24, "Code review process").
 
-**cd-kit today:** experimental [`ai-review.yml`](../README.md#ai-reviewyml-experimental), installed with `install.sh --ai-review`. Before it, cd-kit had no review.
+**cd-kit today:** the experimental review loop, [`ai-review.yml`](../README.md#ai-reviewyml-experimental), which `cd.yml` runs after CI when `CD_REVIEW=true` (`install.sh --ai-review`). Before it, cd-kit had no review.
 
-**Gap.** An advisory review does not stop a merge. It can finish minutes after the merge, and a review that crashes looks the same as one that passed.
+**Gap.** An advisory review does not stop a merge. It can finish minutes after the merge, and a review that crashes looks the same as one that passed. A review that only blocks is not enough either: its first version ran after a pull request was marked ready, and nothing handed its findings back to the agent that wrote the code.
 
-**Piece (built, experimental):** a reusable `ai-review.yml`. It is proven once a repository has run it for two weeks with every pull request reviewed before its merge, real findings, and no false block that a person had to work around.
+**Piece (built, experimental):** the review loop. It is proven once a repository has run it for two weeks with every pull request reviewed before its merge, real findings, rounds that end in a pass without a person stepping in, and no false block that a person had to work around.
 
 **Our addition**
-- An AI review runs on every pull request, as the second set of eyes.
-- A required `review-gate` fails closed: a missing, crashed or unfinished review counts as red.
+- Two loops before a merge: CI, then an AI review, as the second set of eyes. `gate` requires both and fails closed: a missing, crashed or unfinished review counts as red.
+- The review is a loop with the author. A block sends the pull request back to draft with its findings; the agent fixes them and pushes; the next round starts from the previous review. Only a pass marks the pull request ready. After five blocking rounds in a row, a person decides (`needs-human`).
 - Critical pull requests also need a person. They are the ones on risky paths, over a size limit, or labelled risky.
 
 The book's point that only a person can judge requirement fit stays true, which is why critical pull requests keep a human. Decisions already taken:
@@ -121,7 +121,7 @@ The book's point that only a person can judge requirement fit stays true, which 
 **Gap.** Agent pull requests wait for a person to click merge, and agents merge at any hour.
 
 **Next pieces**
-- **Auto-merge.** A non-critical pull request merges once `gate` and `review-gate` pass. This is part of the review piece.
+- **Auto-merge (built, experimental).** With `CD_REVIEW_AUTO_MERGE=true`, a passing review turns auto-merge on for a non-critical pull request, with the repository's App, so the merge deploys. This is part of the review loop.
 - **Our addition:** an on-call agent (stage 6) does the watching at night. An optional merge window (experimental) holds auto-merge outside core hours for repositories that want it.
 
 ## 6. Deploy ⚠️
@@ -223,7 +223,7 @@ The book's point that only a person can judge requirement fit stays true, which 
 
 ## Order
 
-1. **Review gate, failing closed, plus auto-merge for non-critical pull requests.** This ends merges ahead of review.
+1. **Review loop, failing closed, plus auto-merge for non-critical pull requests (built, experimental).** This ends merges ahead of review, and hands findings back to the author.
 2. **Migration alone, plus the schema compatibility check.** This resolves v0.9.0's conflict with chapter 10.
 3. **Scorecard.** Every later step then shows up as a number that moves.
 4. **Ramp workflow and flag-age check.** Deployed features then reach users, and old flags get removed.

@@ -65,8 +65,9 @@ import sys, yaml
 jobs = yaml.safe_load(open(sys.argv[1]))["jobs"]
 assert all(job.get("secrets") != "inherit" for job in jobs.values())
 with_secrets = {name for name, job in jobs.items() if "secrets" in job}
-assert with_secrets == {"pick", "deploy", "release", "migrate"}, with_secrets
+assert with_secrets == {"pick", "review", "deploy", "release", "migrate"}, with_secrets
 assert set(jobs["pick"]["secrets"]) == {"APP_PRIVATE_KEY", "BILLING_READ_TOKEN"}
+assert set(jobs["review"]["secrets"]) == {"ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "APP_PRIVATE_KEY"}
 deploy = {"CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "CD_DEPLOY_SECRETS"}
 assert set(jobs["deploy"]["secrets"]) == deploy and set(jobs["release"]["secrets"]) == deploy
 assert set(jobs["migrate"]["secrets"]) == {"CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"}
@@ -184,17 +185,18 @@ check "keep-prs-current has no placeholders left" not grep -q '__[A-Z_]*__' "$kp
 check "--update keeps keep-prs-current" bash "$installer" --update --target "$repo"
 check "keep-prs-current still there after --update" test -f "$kp"
 repo=$(new_repo)
-expect_ok "--ai-review writes cd-ai-review.yml" bash "$installer" --ref v0 --target "$repo" --ai-review
-ar="$repo/.github/workflows/cd-ai-review.yml"
-check "ai-review calls ai-review.yml pinned to the ref" grep -qF 'hashorva/cd-kit/.github/workflows/ai-review.yml@v0' "$ar"
-check "ai-review runs on pull requests to the production branch" grep -q 'branches: \[main\]' "$ar"
-check "ai-review runs-on comes from the variable" grep -qF "$RUNS_ON_INPUT" "$ar"
-check "ai-review has the required review-gate job" grep -qE '^  review-gate:$' "$ar"
-check "ai-review has no placeholders left" not grep -q '__[A-Z_]*__' "$ar"
-check "ai-review never uses pull_request_target" not grep -q pull_request_target "$ar"
-check "ai-review also writes cd.yml" test -f "$repo/.github/workflows/cd.yml"
-check "--update keeps ai-review" bash "$installer" --update --target "$repo"
-check "ai-review still there after --update" test -f "$ar"
+out=$(bash "$installer" --ref v0 --target "$repo" --ai-review --dry-run 2>&1)
+check "--ai-review sets CD_REVIEW=true" grep -qxF '# repository variable CD_REVIEW=true' <<<"$out"
+check "--ai-review writes no extra workflow" not grep -q 'cd-ai-review.yml' <<<"$out"
+out=$(bash "$installer" --ref v0 --target "$(new_repo)" --dry-run 2>&1)
+check "without --ai-review, CD_REVIEW is not set" not grep -qE '^# repository variable CD_REVIEW=' <<<"$out"
+expect_ok "--ai-review installs" bash "$installer" --ref v0 --target "$repo" --ai-review
+wf="$repo/.github/workflows/cd.yml"
+check "cd.yml calls ai-review.yml pinned to the ref" grep -qF 'uses: hashorva/cd-kit/.github/workflows/ai-review.yml@v0' "$wf"
+check "the review runs only on pull requests to the production branch, with CD_REVIEW" \
+  grep -qF "if: \${{ !cancelled() && github.event_name == 'pull_request' && github.base_ref == 'main' && vars.CD_REVIEW == 'true' && needs.ci.result == 'success' }}" "$wf"
+check "gate waits for CI and the review" grep -qxF '    needs: [ci, review]' "$wf"
+check "cd.yml never uses pull_request_target" not grep -q pull_request_target "$wf"
 repo=$(new_repo)
 expect_ok "--catch-up writes cd-catch-up.yml" bash "$installer" --ref v0 --target "$repo" --catch-up
 cu="$repo/.github/workflows/cd-catch-up.yml"
