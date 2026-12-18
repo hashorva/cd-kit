@@ -66,6 +66,22 @@ on:
           ships what CI checked. Empty uploads nothing.
         type: string
         default: ""
+      migrations-paths:
+        description: >-
+          Experimental. Regular expression matching the repository's migration files,
+          as paths from the repository root, e.g. '^supabase/migrations/'. Set, a pull
+          request that adds a migration may change nothing else but Markdown and
+          migrations-allow, and none may change a migration already on the base branch.
+          Empty skips the check.
+        type: string
+        default: ""
+      migrations-allow:
+        description: >-
+          Experimental. Regular expression of the other files a pull request that adds a
+          migration may change, such as its database tests ('^supabase/tests/'). Markdown
+          is always allowed.
+        type: string
+        default: ""
     outputs:
       package-manager:
         description: Detected package manager (npm, pnpm, yarn or bun).
@@ -259,3 +275,38 @@ jobs:
       - name: Run the script
         env: { PM: "${{ steps.pm.outputs.name }}", SCRIPT: "${{ matrix.script }}" }
         run: '"$PM" run "$SCRIPT"'
+
+  # Experimental: a migration ships alone (Servile, Continuous Deployment, ch. 10,
+  # "Simultaneous Change"). Then the pull request's code is the code that is live, so
+  # every test in this run checks the live code against the new schema.
+  migrations:
+    if: ${{ github.event_name == 'pull_request' && inputs.migrations-paths != '' }}
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 5
+    steps:
+      # GitHub's merge commit and its first parent, the base branch: the diff between
+      # them is what the pull request changes there.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Check out cd-kit's scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .cd-kit
+          sparse-checkout: scripts
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+
+      - name: A migration ships alone
+        env:
+          MIGRATIONS: ${{ inputs.migrations-paths }}
+          ALLOW: ${{ inputs.migrations-allow }}
+          BASE_REF: ${{ github.base_ref }}
+        run: node .cd-kit/scripts/migration-alone.mjs

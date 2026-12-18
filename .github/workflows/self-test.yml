@@ -70,6 +70,9 @@ jobs:
       - name: ai-review tests
         run: bash tests/ai-review.sh
 
+      - name: migration-alone tests
+        run: bash tests/migration-alone.sh
+
       - name: Templates pass Biome's YAML formatter
         run: bash tests/templates-format.sh
 
@@ -92,6 +95,9 @@ jobs:
       working-directory: tests/fixtures/app
       test-scripts: '["test:e2e","test:db"]'
       build-artifact-path: out .gen/deploy
+      # On a pull request, runs the migrations job as GitHub runs it: the merge
+      # commit, its parent, and cd-kit's script at this workflow's commit.
+      migrations-paths: ^tests/fixtures/app/migrations/
 
   e2e-deploy:
     needs: e2e-ci

@@ -10,10 +10,10 @@ Status: ✅ covered · 🟡 partly · 🔴 missing · ⚠️ cd-kit contradicts 
 |---|---|---|---|
 | 1 | Issue and slicing | 🔴 | No story template, and no deployment plan before coding |
 | 2 | Coding | 🟡 | The rules are prose in each repository; agents drift from prose |
-| 3 | Pull request and CI | 🟡 | No check that the new schema works with the code still serving; no flake check |
-| 4 | Review | 🟡 | Experimental review loop (`ai-review.yml` inside `cd.yml`, required by `gate`); not yet proven in a repository |
+| 3 | Pull request and CI | 🟡 | The live-code check on a new schema is only as strong as each repository's database test; no flake check |
+| 4 | Review | 🟡 | Experimental review loop (`ai-review.yml` inside `cd.yml`, required by `gate`); one repository has run it since 2026-12-18 |
 | 5 | Merge | 🟡 | Agent pull requests wait for a click, at any hour |
-| 6 | Deploy | ⚠️ | Code is covered. `migrate:ci` can deploy a migration together with the code that uses it |
+| 6 | Deploy | 🟡 | Code is covered. Migrations deploy alone only where the experimental migration-alone check is on |
 | 7 | Test in production | 🟡 | Smoke tests never run code behind a flag |
 | 8 | Release | 🔴 | No ramp in cd-kit; deployed code waits behind flags |
 | 9 | Cleanup | 🔴 | Nothing finds a flag that should already be gone |
@@ -73,12 +73,12 @@ cd-kit is a library that four repositories call through the moving `@v0` tag, so
 **cd-kit today:** `ci.yml` runs lint, build and the repository's test scripts, with `gate` as the required check. `already-checked.yml` skips checks the pull request already passed. `keep-prs-current.yml` keeps open pull requests up to date.
 
 **Gaps**
-- Nothing checks that a pull request's migrations still work with the code that is serving, version N.
+- A pull request's migrations are checked against the code that is serving, version N, only through the repository's own database test (see below), and only where migration alone is on.
 - A new test can pass once in CI and then fail every few runs on `main`.
 - Nothing exercises the flag-ON paths.
 
 **Next pieces (experimental)**
-- **Schema compatibility check.** CI fetches the commit being replaced, and a repository test script runs that commit's code against the pull request's migrated throwaway database.
+- **Schema compatibility check (comes with migration alone).** The plan was a separate job that fetches the commit being replaced and runs its code against the pull request's migrated throwaway database. Once a pull request that adds a migration may change nothing else, its code *is* the code being replaced: GitHub's merge commit holds the base branch's code plus the migration. So every test in that pull request's CI already runs version N against the new schema, and a second job would repeat it. What decides the check's strength is the repository's database test: it has to start the application on the migrated database and exercise the paths that read and write it, not only a health check.
 - **Repeat new tests.** A workflow input runs new or changed test files several times in parallel.
 
 ## 4. Review 🔴
@@ -143,12 +143,13 @@ The book's point that only a person can judge requirement fit stays true, which 
 - `migrate:ci`, since v0.9.0.
 
 **Gaps**
-- **v0.9.0 contradicts chapter 10.** `migrate:ci` runs inside the same deploy as the code. A pull request that carries both a migration and the code that uses it is a Simultaneous Change. A second path leads to the same result: when a deploy stands aside for a newer commit, a migration commit and the code commit after it deploy together.
+- **v0.9.0 contradicted chapter 10, unless migration alone is on.** `migrate:ci` runs inside the same deploy as the code, so a pull request that carries both a migration and the code that uses it is a Simultaneous Change. The experimental migration-alone check (`CD_MIGRATIONS_PATHS`) fails such a pull request.
+- **When a deploy stands aside for a newer commit**, a migration commit and the code commit after it deploy together. With migration alone this is safe: the migration was checked against the code that was live, the code commit was checked against the new schema, and `migrate:ci` applies the migration before the new code gets traffic, so a rollback returns to code that works with it. The hole that remains is a check run on an older base: required checks are not strict, so a pull request can merge on a run from before the base branch moved. `keep-prs-current.yml` narrows it.
 - No record connects a deploy to its issue, pull request, review and test run.
 
 **Next pieces (experimental)**
-- **Migration alone.** A CI check fails a pull request that adds a migration and also changes application code.
-- **Split the deploy.** When the range being deployed contains new migrations, the deploy applies them, smoke-tests the live version against the new schema, and only then uploads new code. This needs design first.
+- **Migration alone (built, experimental).** A CI check fails a pull request that adds a migration and also changes application code, and one that changes a migration already on the base branch.
+- **Split the deploy (not needed while migration alone holds).** The idea was to apply new migrations, smoke-test the live version against the new schema, and only then upload new code. With migration alone, the pull request's CI has already run the live code against that schema, and the deploy already migrates before new code gets traffic.
 - **Deploy summary.** The summary links the issue, the pull request, the review and the test run.
 
 ## 7. Test in production 🟡
@@ -224,7 +225,7 @@ The book's point that only a person can judge requirement fit stays true, which 
 ## Order
 
 1. **Review loop, failing closed, plus auto-merge for non-critical pull requests (built, experimental).** This ends merges ahead of review, and hands findings back to the author.
-2. **Migration alone, plus the schema compatibility check.** This resolves v0.9.0's conflict with chapter 10.
+2. **Migration alone, which brings the schema compatibility check with it (built, experimental).** This resolves v0.9.0's conflict with chapter 10. Each repository then makes its database test exercise the application's database paths.
 3. **Scorecard.** Every later step then shows up as a number that moves.
 4. **Ramp workflow and flag-age check.** Deployed features then reach users, and old flags get removed.
 5. **Flag-ON smoke and scheduled smoke.**
