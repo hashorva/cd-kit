@@ -194,7 +194,7 @@ expect_ok "--ai-review installs" bash "$installer" --ref v0 --target "$repo" --a
 wf="$repo/.github/workflows/cd.yml"
 check "cd.yml calls ai-review.yml pinned to the ref" grep -qF 'uses: hashorva/cd-kit/.github/workflows/ai-review.yml@v0' "$wf"
 check "the review runs only on pull requests to the production branch, with CD_REVIEW" \
-  grep -qF "if: github.event_name == 'pull_request' && github.base_ref == 'main' && vars.CD_REVIEW == 'true' && needs.ci.result == 'success'" "$wf"
+  grep -qF "if: \${{ !cancelled() && github.event_name == 'pull_request' && github.base_ref == 'main' && vars.CD_REVIEW == 'true' && needs.ci.result == 'success' }}" "$wf"
 check "gate waits for CI and the review" grep -qxF '    needs: [ci, review]' "$wf"
 check "cd.yml never uses pull_request_target" not grep -q pull_request_target "$wf"
 repo=$(new_repo)

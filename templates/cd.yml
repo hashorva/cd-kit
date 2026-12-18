@@ -84,7 +84,7 @@ jobs:
   # review sends it back to its author (ai-review.yml).
   review:
     needs: ci
-    if: github.event_name == 'pull_request' && github.base_ref == '__BRANCH__' && vars.CD_REVIEW == 'true' && needs.ci.result == 'success'
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && github.base_ref == '__BRANCH__' && vars.CD_REVIEW == 'true' && needs.ci.result == 'success' }}
     permissions:
       contents: read
       issues: write
@@ -127,7 +127,7 @@ jobs:
           REVIEW_RESULT: ${{ needs.review.result }}
         run: |
           if [ "$REVIEW_RESULT" = skipped ]; then
-            echo "::error::the AI review did not run: CD_REVIEW was not true when this run started, and a re-run keeps that. Push a commit to start a review"
+            echo "::error::the AI review did not run in this run, so nothing was reviewed. Push a commit to start a review"
             exit 1
           elif [ "$REVIEW_RESULT" != success ]; then
             echo "::error::the AI review finished as $REVIEW_RESULT. Its findings are in the newest review comment on the pull request; the job review / verdict says why"

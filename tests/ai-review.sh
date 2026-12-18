@@ -34,7 +34,7 @@ check("a push cancels the run of the commit it replaces",
       caller["concurrency"]["cancel-in-progress"] == "${{ github.event_name == 'pull_request' }}")
 check("the review runs after CI passes, on pull requests to the production branch, with CD_REVIEW",
       call["needs"] == "ci"
-      and call["if"] == "github.event_name == 'pull_request' && github.base_ref == '__BRANCH__' && vars.CD_REVIEW == 'true' && needs.ci.result == 'success'")
+      and call["if"] == "${{ !cancelled() && github.event_name == 'pull_request' && github.base_ref == '__BRANCH__' && vars.CD_REVIEW == 'true' && needs.ci.result == 'success' }}")
 check("the review calls ai-review.yml at the pinned ref", call["uses"] == "hashorva/cd-kit/.github/workflows/ai-review.yml@__CD_KIT_REF__")
 check("the review passes both credentials and the App key",
       set(call["secrets"]) == {"ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "APP_PRIVATE_KEY"}
@@ -50,7 +50,12 @@ check("the review job grants only what the verdict needs",
 check("gate always runs after CI and the review", gate["needs"] == ["ci", "review"] and gate["if"] == "always()")
 require = next(s for s in gate["steps"] if s["name"] == "Require a passing AI review")
 check("gate requires the review exactly where the review runs",
-      require["if"] == call["if"].replace(" && needs.ci.result == 'success'", ""))
+      "${{ !cancelled() && " + require["if"] + " && needs.ci.result == 'success' }}" == call["if"])
+# `checked` is skipped on pull requests, and a job condition without a status function gets an
+# implicit success(), which is false when any job up the chain was skipped: the review would never run.
+check("every cd.yml job that needs another names its status function",
+      all(any(f in str(j.get("if", "")) for f in ("always()", "!cancelled()", "failure()", "success()"))
+          for j in caller["jobs"].values() if j.get("needs")))
 check("gate fails unless the review succeeded", 'REVIEW_RESULT" != success' in require["run"]
       and require["env"]["REVIEW_RESULT"] == "${{ needs.review.result }}" and "continue-on-error" not in require)
 import subprocess
