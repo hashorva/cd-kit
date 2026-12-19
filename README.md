@@ -16,6 +16,73 @@ Deploying hurts when it is rare and big. Done for every small change, it becomes
 - **The pipeline is the only way to production, and it is fast.** CI runs on every push, and `gate` is the one required check.
 - **Roll back by deploying an older tag.** Database changes expand first and contract later, so a rollback never breaks the data.
 
+## From issue to everyone: where cd-kit stands
+
+The book describes the whole chain, from slicing an issue to learning from what reached production. cd-kit covers part of it today. The chart shows each stage, the chapters it rests on, what cd-kit does now and what is missing. [`docs/gap-map.md`](docs/gap-map.md) gives the details and the book's sections for every stage.
+
+The book assumes people write and review the code. In the repositories that use cd-kit, AI agents write most of it, so the chart also shows where AI works in the chain. Those pieces (🤖) are our additions, not the book's: solid when built, dashed when planned. A new piece starts as an opt-in experiment and becomes a default only after a repository has proved it.
+
+```mermaid
+%%{init: {"theme": "base", "themeVariables": {"fontFamily": "ui-sans-serif, system-ui, sans-serif", "lineColor": "#62748e", "primaryTextColor": "#0f172b", "edgeLabelBackground": "#f1f5f9", "clusterBkg": "#f8fafc", "clusterBorder": "#cad5e2", "titleColor": "#314158"}}}%%
+flowchart TD
+  subgraph book ["The chain: what the book asks, what cd-kit does today"]
+    direction TB
+    s1("🔴 1 · Issue and slicing · ch. 6–8<br/>small vertical slices, a story template,<br/>a deployment plan before the first commit<br/><b>missing:</b> template and plan")
+    s2("🟡 2 · Coding · ch. 3, 4, 7, 8<br/>flag in the first commit, expand and contract,<br/>tests in the same change<br/><b>today:</b> rules are prose in each repository")
+    s3("🟡 3 · Pull request and CI · ch. 1, 3, 4, 9, 10<br/><b>today:</b> ci.yml and gate on every push;<br/>migration alone runs the live code<br/>on the new schema (experimental)<br/><b>missing:</b> flake check, flag-ON tests")
+    s4("🟡 4 · Review · ch. 4, 5<br/>reviewed before the merge, never after<br/><b>today:</b> review loop inside gate (experimental);<br/>critical pull requests also need a person")
+    s5("🟡 5 · Merge · ch. 1, 2, 5<br/>no manual step after the main branch<br/><b>today:</b> auto-merge after a passing review<br/>for non-critical pull requests (experimental)<br/><b>missing:</b> merge window, someone on watch")
+    s6("🟡 6 · Deploy · ch. 1, 4, 8, 10<br/>every merge deploys; a migration deploys alone<br/><b>today:</b> dark deploy, automatic rollback,<br/>migrations before traffic with CD_MIGRATE=true<br/><b>missing:</b> a record linking deploy, issue and review")
+    s7("🟡 7 · Test in production · ch. 11<br/><b>today:</b> smoke paths in the dark deploy, 5xx watch<br/><b>missing:</b> flag-ON smoke, scheduled smoke")
+    s8("🔴 8 · Release to everyone · ch. 3, 12<br/>a flag change, not a deploy: ramp from a few percent<br/>to everyone in hours; flagged code is inventory<br/><b>missing:</b> a ramp workflow")
+    s9("🔴 9 · Cleanup · ch. 8, 9<br/>remove a flag a week or two after 100%<br/><b>missing:</b> a flag-age check")
+    s10("🔴 10 · Learn · ch. 2, 4<br/>DORA metrics, flow ratio, readiness inventory<br/><b>missing:</b> a scorecard; incidents do not become checks")
+    s1 --> s2 --> s3 --> s4 --> s5 --> s6 --> s7 --> s8 --> s9 --> s10
+  end
+
+  subgraph ai ["🤖 AI in the chain: our additions, not in the book"]
+    direction TB
+    a1("🤖 planned: the agent posts the deployment plan<br/>before coding; the review checks the pull request against it")
+    a2("🤖 in use: coding agents write the code<br/>planned: each written rule becomes a CI check")
+    a4("🤖 built: AI review loop, required by gate<br/>blocks: back to draft with findings, the agent fixes and pushes<br/>passes: marked ready · 5 blocks in a row: a person decides")
+    a5("🤖 built: a passing review turns on auto-merge<br/>(critical pull requests: a person merges)")
+    a6("🤖 planned: on-call agent watches after a merge at night<br/>and opens the smallest revert first")
+    a8("🤖 planned: release agent proposes the next ramp step<br/>from the metrics; a person approves it")
+    a9("🤖 planned: cleanup agent opens the flag-removal pull request")
+    a10("🤖 planned: retrospective agent reads the scorecard<br/>and proposes the one check to add")
+    a1 ~~~ a2 ~~~ a4 ~~~ a5 ~~~ a6 ~~~ a8 ~~~ a9 ~~~ a10
+  end
+
+  s10 -. "the next issue" .-> s1
+  s1 -.- a1
+  s2 -.- a2
+  s4 -.- a4
+  s5 -.- a5
+  s6 -.- a6
+  s8 -.- a8
+  s9 -.- a9
+  s10 -.- a10
+
+  subgraph legend ["Legend"]
+    direction LR
+    k1("🟡 partly covered")
+    k2("🔴 missing")
+    k3("🤖 built: our addition")
+    k4("🤖 planned: our addition")
+  end
+
+  classDef partly fill:#fef3c6,stroke:#e17100,color:#7b3306
+  classDef missing fill:#ffe4e6,stroke:#ec003f,color:#8b0836
+  classDef aibuilt fill:#ede9fe,stroke:#7c3aed,color:#3b0764
+  classDef aiplanned fill:#f5f3ff,stroke:#a78bfa,color:#4c1d95,stroke-dasharray:5 4
+  class s2,s3,s4,s5,s6,s7,k1 partly
+  class s1,s8,s9,s10,k2 missing
+  class a2,a4,a5,k3 aibuilt
+  class a1,a6,a8,a9,a10,k4 aiplanned
+```
+
+In short: cd-kit ships every merge to production safely, and it has started to put an AI review and a person where the book puts review. It does not yet take a feature from deployed to released, clean up after it, or measure the flow. The order of the next pieces is at the end of the gap map.
+
 ## The standard
 
 cd-kit is a standard, not a menu. Every repository that uses it is built, checked and deployed the same way, and stays **portable**: it can move from a personal account to an organization, back again, or to another organization with a plain GitHub transfer, and keep working with no change to its files or settings. A repository follows the standard when all of this holds:
@@ -41,7 +108,7 @@ Known gaps in cd-kit, to be replaced:
 
 ## How it works
 
-The installer writes one caller workflow, `cd.yml`, into the consuming repository. It calls cd-kit's reusable workflows at the pinned tag: `ci.yml` on every run; on a pull request with `CD_REVIEW=true`, the AI review loop once CI passes (see [`ai-review.yml`](#ai-reviewyml-experimental)); an always-running `gate` job that reports CI's result, and the review's, under one stable name; then `deploy-cloudflare.yml` for a push to the production branch or a `vX.Y.Z` tag. An older tag is a rollback. On the production branch, files that already passed every check in a pull request, exactly as they are, are only built (see [`already-checked.yml`](#already-checkedyml)). In a private repository with `CD_RUNS_ON`, a `pick` job runs in parallel with CI and chooses where the deploy runs: GitHub-hosted while the owner's included minutes last, then `CD_RUNS_ON` (see `pick-runner.yml` below; without a credential it answers `CD_RUNS_ON`). A deploy can be held with the repository variable `CD_DEPLOY_ENABLED=false` (unset deploys). With `CD_MIGRATIONS_PATHS` (experimental), a pull request that adds a database migration may change nothing else, so the migration deploys on its own (see [Migration alone](#migration-alone)). Before any new code gets traffic, a `migrate:ci` script in `package.json` applies the repository's database migrations (see [`migrate:ci`](#migrate-ci)). After a successful deploy, `post-deploy.yml` runs the optional command in `CD_MIGRATE_COMMAND`.
+The installer writes one caller workflow, `cd.yml`, into the consuming repository. It calls cd-kit's reusable workflows at the pinned tag: `ci.yml` on every run; on a pull request with `CD_REVIEW=true`, the AI review loop once CI passes (see [`ai-review.yml`](#ai-reviewyml-experimental)); an always-running `gate` job that reports CI's result, and the review's, under one stable name; then `deploy-cloudflare.yml` for a push to the production branch or a `vX.Y.Z` tag. An older tag is a rollback. On the production branch, files that already passed every check in a pull request, exactly as they are, are only built (see [`already-checked.yml`](#already-checkedyml)). In a private repository with `CD_RUNS_ON`, a `pick` job runs in parallel with CI and chooses where the deploy runs: GitHub-hosted while the owner's included minutes last, then `CD_RUNS_ON` (see `pick-runner.yml` below; without a credential it answers `CD_RUNS_ON`). A deploy can be held with the repository variable `CD_DEPLOY_ENABLED=false` (unset deploys). With `CD_MIGRATIONS_PATHS` (experimental), a pull request that adds a database migration may change nothing else, so the migration deploys on its own (see [Migration alone](#migration-alone)). Before any new code gets traffic, a `migrate:ci` script in `package.json` applies the repository's database migrations, once the repository turns that on with `CD_MIGRATE=true` (see [`migrate:ci`](#migrate-ci)). After a successful deploy, `post-deploy.yml` runs the optional command in `CD_MIGRATE_COMMAND`.
 
 ```mermaid
 %%{init: {"theme": "base", "themeVariables": {"fontFamily": "ui-sans-serif, system-ui, sans-serif", "lineColor": "#62748e", "primaryTextColor": "#0f172b", "edgeLabelBackground": "#f1f5f9", "clusterBkg": "#f8fafc", "clusterBorder": "#cad5e2", "titleColor": "#314158"}}}%%
@@ -66,7 +133,7 @@ flowchart TD
   suites --> askreview
   alone --> askreview
   phases --> askreview{"pull request to main<br/>and CD_REVIEW=true?"}
-  askreview -- "yes, once CI passed" --> airev("ai-review.yml: the AI review loop<br/>blocks: back to draft, the author fixes and pushes<br/>passes: marked ready")
+  askreview -- "yes, once CI passed" --> airev("🤖 ai-review.yml: the AI review loop<br/>blocks: back to draft, the author fixes and pushes<br/>passes: marked ready")
   askreview -- no --> gate{"gate (always runs):<br/>did CI succeed, and the AI review<br/>where it runs?"}
   airev --> gate
   gate -- no --> blocked(["gate fails:<br/>merge and deploy blocked"])
@@ -213,7 +280,7 @@ flowchart LR
 
   subgraph caller ["templates/dependabot-auto-merge.yml"]
     direction TB
-    meta("dependabot/fetch-metadata<br/>on pull_request") --> call("workflow_call reusable<br/>with metadata + PR ids")
+    meta("dependabot/fetch-metadata<br/>on pull_request") --> callwf("workflow_call reusable<br/>with metadata + PR ids")
   end
 
   subgraph kit ["dependabot-auto-merge.yml (GITHUB_TOKEN)"]
@@ -223,7 +290,7 @@ flowchart LR
     allow -- yes --> enable("enablePullRequestAutoMerge<br/>or direct merge at checked<br/>head sha when unstable")
   end
 
-  call --> policy
+  callwf --> policy
   enable --> checks(["required checks<br/>+ Dependabot cooldown"])
   checks --> merged(["merged into base"])
   merged -. "no push workflow<br/>from GITHUB_TOKEN" .-> gap(["cd-catch-up-event.yml<br/>or cd-catch-up.yml"])
@@ -234,7 +301,7 @@ flowchart LR
   classDef event fill:#f1f5f9,stroke:#62748e,color:#1d293d
   classDef refused fill:#ffe4e6,stroke:#ec003f,color:#8b0836
   class depbot,allow decision
-  class meta,call,policy,enable deploy
+  class meta,callwf,policy,enable deploy
   class pr,skip,refuse,checks,merged,gap event
 ```
 

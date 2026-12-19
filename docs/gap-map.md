@@ -12,8 +12,8 @@ Status: ✅ covered · 🟡 partly · 🔴 missing · ⚠️ cd-kit contradicts 
 | 2 | Coding | 🟡 | The rules are prose in each repository; agents drift from prose |
 | 3 | Pull request and CI | 🟡 | The live-code check on a new schema is only as strong as each repository's database test; no flake check |
 | 4 | Review | 🟡 | Experimental review loop (`ai-review.yml` inside `cd.yml`, required by `gate`); one repository has run it since 2026-12-18 |
-| 5 | Merge | 🟡 | Agent pull requests wait for a click, at any hour |
-| 6 | Deploy | 🟡 | Code is covered. Migrations deploy alone only where the experimental migration-alone check is on |
+| 5 | Merge | 🟡 | Auto-merge after a passing review is experimental; no merge window, nobody on watch at night |
+| 6 | Deploy | 🟡 | Code is covered. Migrations deploy alone only where the experimental migration-alone check is on, and run only with `CD_MIGRATE=true` |
 | 7 | Test in production | 🟡 | Smoke tests never run code behind a flag |
 | 8 | Release | 🔴 | No ramp in cd-kit; deployed code waits behind flags |
 | 9 | Cleanup | 🔴 | Nothing finds a flag that should already be gone |
@@ -81,7 +81,7 @@ cd-kit is a library that four repositories call through the moving `@v0` tag, so
 - **Schema compatibility check (comes with migration alone).** The plan was a separate job that fetches the commit being replaced and runs its code against the pull request's migrated throwaway database. Once a pull request that adds a migration may change nothing else, its code *is* the code being replaced: GitHub's merge commit holds the base branch's code plus the migration. So every test in that pull request's CI already runs version N against the new schema, and a second job would repeat it. What decides the check's strength is the repository's database test: it has to start the application on the migrated database and exercise the paths that read and write it, not only a health check.
 - **Repeat new tests.** A workflow input runs new or changed test files several times in parallel.
 
-## 4. Review 🔴
+## 4. Review 🟡
 
 **The book**
 - In a branch flow, the change is reviewed and approved, then merged, and merging means production (ch. 4, "Frequent Code Reviews").
@@ -124,7 +124,7 @@ The book's point that only a person can judge requirement fit stays true, which 
 - **Auto-merge (built, experimental).** With `CD_REVIEW_AUTO_MERGE=true`, a passing review turns auto-merge on for a non-critical pull request, with the repository's App, so the merge deploys. This is part of the review loop.
 - **Our addition:** an on-call agent (stage 6) does the watching at night. An optional merge window (experimental) holds auto-merge outside core hours for repositories that want it.
 
-## 6. Deploy ⚠️
+## 6. Deploy 🟡
 
 **The book**
 - Every merge to the main branch ends in a production deploy, with no manual step (ch. 1, "Deploying Continuously", "Implementation").
