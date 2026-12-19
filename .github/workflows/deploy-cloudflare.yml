@@ -19,7 +19,9 @@
 # once install and build are done and before any new code gets traffic, with
 # the same variables and secrets (no GitHub token) and DEPLOY_REF_TYPE ("branch"
 # or "tag"). It applies the repository's database migrations; a non-zero exit
-# stops the deploy with the old code still live.
+# stops the deploy with the old code still live. It runs only when the variable
+# CD_MIGRATE (or the migrate input) is "true": writing to the database is a
+# switch the repository turns on, not something a script's name decides.
 #
 # Repository variables reach the build (and the deploy:ci script) as
 # environment variables, as in ci.yml.
@@ -87,6 +89,14 @@ on:
           commit has since landed on it, the run stands aside before installing
           and deploys nothing. Empty (default) never stands aside; leave it
           empty for tag deploys so an older tag can roll back.
+        type: string
+        default: ""
+      migrate:
+        description: >-
+          Whether the repository's migrate:ci script runs against the
+          environment's database: "true" or "false". Empty (default) reads the
+          CD_MIGRATE variable. A migrate:ci script with neither set, or "true"
+          without the script, fails the deploy before anything changes.
         type: string
         default: ""
     secrets:
@@ -254,6 +264,52 @@ jobs:
             echo 'No "build" script in package.json; skipping.'
           fi
 
+      # migrate:ci runs only when the switch says so. Script and switch must agree:
+      # a script without the switch, or the switch without a script, stops here,
+      # before any migration (EmDash's included) or new code, rather than deploying
+      # with a database that silently was or was not migrated.
+      - name: Find deploy:ci and migrate:ci scripts
+        id: hook
+        if: steps.tip.outputs.stale == 'false'
+        env:
+          CD_MIGRATE: ${{ inputs.migrate || vars.CD_MIGRATE }}
+          DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
+        run: |
+          set -euo pipefail
+          if node -e 'process.exit(require("./package.json").scripts?.["deploy:ci"] ? 0 : 1)'; then
+            echo "script=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Deploying with the repository's deploy:ci script"
+          else
+            echo "script=false" >> "$GITHUB_OUTPUT"
+          fi
+          has_migrate=false
+          if node -e 'process.exit(require("./package.json").scripts?.["migrate:ci"] ? 0 : 1)'; then
+            has_migrate=true
+          fi
+          case "${CD_MIGRATE:-}" in
+            true)
+              if [ "$has_migrate" != true ]; then
+                echo "::error::CD_MIGRATE is true, but package.json has no migrate:ci script, so there is nothing to migrate with. Add the script, or delete the variable."
+                exit 1
+              fi
+              echo "migrate=true" >> "$GITHUB_OUTPUT"
+              echo "::notice::CD_MIGRATE is true: the migrate:ci script migrates the $DEPLOY_ENVIRONMENT database before any new code goes live" ;;
+            false)
+              echo "migrate=false" >> "$GITHUB_OUTPUT"
+              if [ "$has_migrate" = true ]; then
+                echo "::warning::CD_MIGRATE is false: the migrate:ci script does not run, so this deploy applies none of the repository's migrations."
+              fi ;;
+            "")
+              if [ "$has_migrate" = true ]; then
+                echo "::error::package.json has a migrate:ci script, but CD_MIGRATE is not set. The deploy runs that script against the $DEPLOY_ENVIRONMENT database only when the repository variable CD_MIGRATE is true; set it to false to deploy without migrating."
+                exit 1
+              fi
+              echo "migrate=false" >> "$GITHUB_OUTPUT" ;;
+            *)
+              echo "::error::CD_MIGRATE must be true or false (lower case)."
+              exit 1 ;;
+          esac
+
       # EmDash's deployment-managed migrations, as its docs codify them
       # (docs.emdashcms.com/deployment/core-migrations): migrate before the new
       # code gets traffic, check after. Core migrations only go forward, so a D1
@@ -295,22 +351,6 @@ jobs:
           "${emdash[@]}" --status --json
           "${emdash[@]}" --expected-target-fingerprint "$EMDASH_TARGET_FINGERPRINT"
 
-      - name: Find deploy:ci and migrate:ci scripts
-        id: hook
-        if: steps.tip.outputs.stale == 'false'
-        run: |
-          if node -e 'process.exit(require("./package.json").scripts?.["deploy:ci"] ? 0 : 1)'; then
-            echo "script=true" >> "$GITHUB_OUTPUT"
-            echo "::notice::Deploying with the repository's deploy:ci script"
-          else
-            echo "script=false" >> "$GITHUB_OUTPUT"
-          fi
-          if node -e 'process.exit(require("./package.json").scripts?.["migrate:ci"] ? 0 : 1)'; then
-            echo "migrate=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "migrate=false" >> "$GITHUB_OUTPUT"
-          fi
-
       # Extension point, migrate:ci: the repository's own database migrations, run
       # before any new code gets traffic, so a migration lands before the code that
       # needs it and must keep working with the version that is live now (expand
@@ -318,7 +358,8 @@ jobs:
       # and a run that stands aside migrates nothing. A non-zero exit stops the
       # deploy with the old code still live. The script gets what deploy:ci gets,
       # except the GitHub token, plus DEPLOY_REF_TYPE: "tag" for a tag deploy, where
-      # an older tag is a rollback and the database stays ahead of it.
+      # an older tag is a rollback and the database stays ahead of it. Only with
+      # CD_MIGRATE=true (the step above).
       - name: Migrate with the migrate:ci script
         if: steps.tip.outputs.stale == 'false' && steps.hook.outputs.migrate == 'true'
         env:

@@ -70,6 +70,9 @@ jobs:
       - name: ai-review tests
         run: bash tests/ai-review.sh
 
+      - name: migration-alone tests
+        run: bash tests/migration-alone.sh
+
       - name: Templates pass Biome's YAML formatter
         run: bash tests/templates-format.sh
 
@@ -92,6 +95,9 @@ jobs:
       working-directory: tests/fixtures/app
       test-scripts: '["test:e2e","test:db"]'
       build-artifact-path: out .gen/deploy
+      # On a pull request, runs the migrations job as GitHub runs it: the merge
+      # commit, its parent, and cd-kit's script at this workflow's commit.
+      migrations-paths: ^tests/fixtures/app/migrations/
 
   e2e-deploy:
     needs: e2e-ci
@@ -100,6 +106,9 @@ jobs:
       working-directory: tests/fixtures/app
       environment: cd-kit-self-test
       build-artifact-path: out .gen/deploy
+      # The fixture has a migrate:ci script; callers turn it on with CD_MIGRATE=true.
+      # An expression, because actionlint reads a bare "true" as a boolean.
+      migrate: ${{ 'true' }}
     # Must match the deploy job of templates/cd.yml (tests/install.sh checks it).
     secrets:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

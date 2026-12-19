@@ -18,6 +18,10 @@
 # CD_REVIEW_AUTO_MERGE, CD_REVIEW_MERGE_METHOD, CD_REVIEW_SKIP_AUTHORS,
 # CD_REVIEW_MODEL, CD_REVIEW_CRITICAL_MODEL.
 # Deploys: pushes to __BRANCH__ and vX.Y.Z tags (an older tag is a rollback).
+# Migration alone (experimental): with the repository variable CD_MIGRATIONS_PATHS
+# (a regular expression of migration files), a pull request that adds a migration
+# changes nothing else but Markdown and CD_MIGRATIONS_ALLOW, and none changes a
+# migration already on __BRANCH__.
 # Hold deploys with the repository variable CD_DEPLOY_ENABLED=false.
 # Post-deploy command: set the repository variable CD_MIGRATE_COMMAND.
 # Hosted minutes first: in a private repository with CD_RUNS_ON, deploys run on
@@ -67,6 +71,9 @@ jobs:
       build-only: ${{ needs.checked.outputs.checked == 'true' }}
       # The deploy ships what CI built and checked; pull requests deploy nothing.
       build-artifact-path: ${{ github.event_name != 'pull_request' && vars.CD_BUILD_OUTPUT || '' }}
+      # Experimental: a pull request that adds a migration changes nothing else.
+      migrations-paths: ${{ vars.CD_MIGRATIONS_PATHS }}
+      migrations-allow: ${{ vars.CD_MIGRATIONS_ALLOW }}
 
   # After `checked`, so the short jobs do not all ask for a runner before CI does.
   pick:

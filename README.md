@@ -16,6 +16,73 @@ Deploying hurts when it is rare and big. Done for every small change, it becomes
 - **The pipeline is the only way to production, and it is fast.** CI runs on every push, and `gate` is the one required check.
 - **Roll back by deploying an older tag.** Database changes expand first and contract later, so a rollback never breaks the data.
 
+## From issue to everyone: where cd-kit stands
+
+The book describes the whole chain, from slicing an issue to learning from what reached production. cd-kit covers part of it today. The chart shows each stage, the chapters it rests on, what cd-kit does now and what is missing. [`docs/gap-map.md`](docs/gap-map.md) gives the details and the book's sections for every stage.
+
+The book assumes people write and review the code. In the repositories that use cd-kit, AI agents write most of it, so the chart also shows where AI works in the chain. Those pieces (🤖) are our additions, not the book's: solid when built, dashed when planned. A new piece starts as an opt-in experiment and becomes a default only after a repository has proved it.
+
+```mermaid
+%%{init: {"theme": "base", "themeVariables": {"fontFamily": "ui-sans-serif, system-ui, sans-serif", "lineColor": "#62748e", "primaryTextColor": "#0f172b", "edgeLabelBackground": "#f1f5f9", "clusterBkg": "#f8fafc", "clusterBorder": "#cad5e2", "titleColor": "#314158"}}}%%
+flowchart TD
+  subgraph book ["The chain: what the book asks, what cd-kit does today"]
+    direction TB
+    s1("🔴 1 · Issue and slicing · ch. 6–8<br/>small vertical slices, a story template,<br/>a deployment plan before the first commit<br/><b>missing:</b> template and plan")
+    s2("🟡 2 · Coding · ch. 3, 4, 7, 8<br/>flag in the first commit, expand and contract,<br/>tests in the same change<br/><b>today:</b> rules are prose in each repository")
+    s3("🟡 3 · Pull request and CI · ch. 1, 3, 4, 9, 10<br/><b>today:</b> ci.yml and gate on every push;<br/>migration alone runs the live code<br/>on the new schema (experimental)<br/><b>missing:</b> flake check, flag-ON tests")
+    s4("🟡 4 · Review · ch. 4, 5<br/>reviewed before the merge, never after<br/><b>today:</b> review loop inside gate (experimental);<br/>critical pull requests also need a person")
+    s5("🟡 5 · Merge · ch. 1, 2, 5<br/>no manual step after the main branch<br/><b>today:</b> auto-merge after a passing review<br/>for non-critical pull requests (experimental)<br/><b>missing:</b> merge window, someone on watch")
+    s6("🟡 6 · Deploy · ch. 1, 4, 8, 10<br/>every merge deploys; a migration deploys alone<br/><b>today:</b> dark deploy, automatic rollback,<br/>migrations before traffic with CD_MIGRATE=true<br/><b>missing:</b> a record linking deploy, issue and review")
+    s7("🟡 7 · Test in production · ch. 11<br/><b>today:</b> smoke paths in the dark deploy, 5xx watch<br/><b>missing:</b> flag-ON smoke, scheduled smoke")
+    s8("🔴 8 · Release to everyone · ch. 3, 12<br/>a flag change, not a deploy: ramp from a few percent<br/>to everyone in hours; flagged code is inventory<br/><b>missing:</b> a ramp workflow")
+    s9("🔴 9 · Cleanup · ch. 8, 9<br/>remove a flag a week or two after 100%<br/><b>missing:</b> a flag-age check")
+    s10("🔴 10 · Learn · ch. 2, 4<br/>DORA metrics, flow ratio, readiness inventory<br/><b>missing:</b> a scorecard; incidents do not become checks")
+    s1 --> s2 --> s3 --> s4 --> s5 --> s6 --> s7 --> s8 --> s9 --> s10
+  end
+
+  subgraph ai ["🤖 AI in the chain: our additions, not in the book"]
+    direction TB
+    a1("🤖 planned: the agent posts the deployment plan<br/>before coding; the review checks the pull request against it")
+    a2("🤖 in use: coding agents write the code<br/>planned: each written rule becomes a CI check")
+    a4("🤖 built: AI review loop, required by gate<br/>blocks: back to draft with findings, the agent fixes and pushes<br/>passes: marked ready · 5 blocks in a row: a person decides")
+    a5("🤖 built: a passing review turns on auto-merge<br/>(critical pull requests: a person merges)")
+    a6("🤖 planned: on-call agent watches after a merge at night<br/>and opens the smallest revert first")
+    a8("🤖 planned: release agent proposes the next ramp step<br/>from the metrics; a person approves it")
+    a9("🤖 planned: cleanup agent opens the flag-removal pull request")
+    a10("🤖 planned: retrospective agent reads the scorecard<br/>and proposes the one check to add")
+    a1 ~~~ a2 ~~~ a4 ~~~ a5 ~~~ a6 ~~~ a8 ~~~ a9 ~~~ a10
+  end
+
+  s10 -. "the next issue" .-> s1
+  s1 -.- a1
+  s2 -.- a2
+  s4 -.- a4
+  s5 -.- a5
+  s6 -.- a6
+  s8 -.- a8
+  s9 -.- a9
+  s10 -.- a10
+
+  subgraph legend ["Legend"]
+    direction LR
+    k1("🟡 partly covered")
+    k2("🔴 missing")
+    k3("🤖 built: our addition")
+    k4("🤖 planned: our addition")
+  end
+
+  classDef partly fill:#fef3c6,stroke:#e17100,color:#7b3306
+  classDef missing fill:#ffe4e6,stroke:#ec003f,color:#8b0836
+  classDef aibuilt fill:#ede9fe,stroke:#7c3aed,color:#3b0764
+  classDef aiplanned fill:#f5f3ff,stroke:#a78bfa,color:#4c1d95,stroke-dasharray:5 4
+  class s2,s3,s4,s5,s6,s7,k1 partly
+  class s1,s8,s9,s10,k2 missing
+  class a2,a4,a5,k3 aibuilt
+  class a1,a6,a8,a9,a10,k4 aiplanned
+```
+
+In short: cd-kit ships every merge to production safely, and it has started to put an AI review and a person where the book puts review. It does not yet take a feature from deployed to released, clean up after it, or measure the flow. The order of the next pieces is at the end of the gap map.
+
 ## The standard
 
 cd-kit is a standard, not a menu. Every repository that uses it is built, checked and deployed the same way, and stays **portable**: it can move from a personal account to an organization, back again, or to another organization with a plain GitHub transfer, and keep working with no change to its files or settings. A repository follows the standard when all of this holds:
@@ -23,7 +90,7 @@ cd-kit is a standard, not a menu. Every repository that uses it is built, checke
 1. **Workflows come from cd-kit.** The repository holds only the caller files from `templates/`, pinned to `@v0`. Repositories differ only in inputs and repository variables, never in copied workflow logic. A need the kit does not cover is added to cd-kit, not to one repository. Improvements flow both ways: a better workflow found in one repository goes up into cd-kit as a pull request, is tested there and released, and the release opens an update pull request in every repository that uses cd-kit (see Updates).
 2. **Everything it needs moves with it.** A transfer keeps a repository's files, repository variables, environments with their secrets, and rulesets. Use nothing else:
    - Deploy secrets (`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, and `CD_DEPLOY_SECRETS` for the repository's own deploy scripts, such as its database URL) on the `production` environment (and `preview`, if the repository has one), never as repository secrets.
-   - Settings in repository variables: `CD_RUNS_ON`, `CD_WORKING_DIRECTORY`, `CD_NODE_VERSION_FILE`, `CD_TEST_SCRIPTS`, `CD_BUILD_OUTPUT`, `CD_SMOKE_URL`, `CD_DEPLOY_ENABLED`, `CD_MIGRATE_COMMAND`, `CD_APP_CLIENT_ID`, and `CD_REVIEW` with the `CD_REVIEW_*` settings of the AI review; the App key in the repository secret `CD_APP_PRIVATE_KEY`, and the AI review's key in `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`.
+   - Settings in repository variables: `CD_RUNS_ON`, `CD_WORKING_DIRECTORY`, `CD_NODE_VERSION_FILE`, `CD_TEST_SCRIPTS`, `CD_BUILD_OUTPUT`, `CD_SMOKE_URL`, `CD_DEPLOY_ENABLED`, `CD_MIGRATE` (a `migrate:ci` script writes to the database only with `true`), `CD_MIGRATE_COMMAND`, `CD_MIGRATIONS_PATHS` and `CD_MIGRATIONS_ALLOW`, `CD_APP_CLIENT_ID`, and `CD_REVIEW` with the `CD_REVIEW_*` settings of the AI review; the App key in the repository secret `CD_APP_PRIVATE_KEY`, and the AI review's key in `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`.
    - Branch rules as repository rulesets: the production branch requires the `gate` check. With the AI review on, `gate` also requires it, so the ruleset stays the same.
    - No organization-level secrets or variables, no personal access tokens and no runners registered on the repository. None of them move with a transfer.
 3. **Runners by label only.** Private repositories run on the owner's self-hosted labels, served by an ephemeral pool that registers one runner per job. Any owner can connect the same pool, so no runner is tied to one repository. Public repositories run on GitHub-hosted runners. Deploys use the owner's included hosted minutes first and then the self-hosted labels: `cd.yml` asks `pick-runner.yml`, in parallel with CI.
@@ -41,7 +108,7 @@ Known gaps in cd-kit, to be replaced:
 
 ## How it works
 
-The installer writes one caller workflow, `cd.yml`, into the consuming repository. It calls cd-kit's reusable workflows at the pinned tag: `ci.yml` on every run; on a pull request with `CD_REVIEW=true`, the AI review loop once CI passes (see [`ai-review.yml`](#ai-reviewyml-experimental)); an always-running `gate` job that reports CI's result, and the review's, under one stable name; then `deploy-cloudflare.yml` for a push to the production branch or a `vX.Y.Z` tag. An older tag is a rollback. On the production branch, files that already passed every check in a pull request, exactly as they are, are only built (see [`already-checked.yml`](#already-checkedyml)). In a private repository with `CD_RUNS_ON`, a `pick` job runs in parallel with CI and chooses where the deploy runs: GitHub-hosted while the owner's included minutes last, then `CD_RUNS_ON` (see `pick-runner.yml` below; without a credential it answers `CD_RUNS_ON`). A deploy can be held with the repository variable `CD_DEPLOY_ENABLED=false` (unset deploys). Before any new code gets traffic, a `migrate:ci` script in `package.json` applies the repository's database migrations (see [`migrate:ci`](#migrate-ci)). After a successful deploy, `post-deploy.yml` runs the optional command in `CD_MIGRATE_COMMAND`.
+The installer writes one caller workflow, `cd.yml`, into the consuming repository. It calls cd-kit's reusable workflows at the pinned tag: `ci.yml` on every run; on a pull request with `CD_REVIEW=true`, the AI review loop once CI passes (see [`ai-review.yml`](#ai-reviewyml-experimental)); an always-running `gate` job that reports CI's result, and the review's, under one stable name; then `deploy-cloudflare.yml` for a push to the production branch or a `vX.Y.Z` tag. An older tag is a rollback. On the production branch, files that already passed every check in a pull request, exactly as they are, are only built (see [`already-checked.yml`](#already-checkedyml)). In a private repository with `CD_RUNS_ON`, a `pick` job runs in parallel with CI and chooses where the deploy runs: GitHub-hosted while the owner's included minutes last, then `CD_RUNS_ON` (see `pick-runner.yml` below; without a credential it answers `CD_RUNS_ON`). A deploy can be held with the repository variable `CD_DEPLOY_ENABLED=false` (unset deploys). With `CD_MIGRATIONS_PATHS` (experimental), a pull request that adds a database migration may change nothing else, so the migration deploys on its own (see [Migration alone](#migration-alone)). Before any new code gets traffic, a `migrate:ci` script in `package.json` applies the repository's database migrations, once the repository turns that on with `CD_MIGRATE=true` (see [`migrate:ci`](#migrate-ci)). After a successful deploy, `post-deploy.yml` runs the optional command in `CD_MIGRATE_COMMAND`.
 
 ```mermaid
 %%{init: {"theme": "base", "themeVariables": {"fontFamily": "ui-sans-serif, system-ui, sans-serif", "lineColor": "#62748e", "primaryTextColor": "#0f172b", "edgeLabelBackground": "#f1f5f9", "clusterBkg": "#f8fafc", "clusterBorder": "#cad5e2", "titleColor": "#314158"}}}%%
@@ -60,11 +127,13 @@ flowchart TD
     install --> phases("lint → typecheck → test → build<br/>each runs only if its script exists<br/>(already checked: only build)")
     install --> suites("CD_TEST_SCRIPTS: one parallel job per script<br/>(browser, database; not if already checked)")
     phases -.-> artifact("build artifact: the CD_BUILD_OUTPUT paths, packed<br/>(not on pull requests)")
+    alone("CD_MIGRATIONS_PATHS (pull requests, experimental):<br/>a new migration ships alone,<br/>and no applied migration changes")
   end
 
   suites --> askreview
+  alone --> askreview
   phases --> askreview{"pull request to main<br/>and CD_REVIEW=true?"}
-  askreview -- "yes, once CI passed" --> airev("ai-review.yml: the AI review loop<br/>blocks: back to draft, the author fixes and pushes<br/>passes: marked ready")
+  askreview -- "yes, once CI passed" --> airev("🤖 ai-review.yml: the AI review loop<br/>blocks: back to draft, the author fixes and pushes<br/>passes: marked ready")
   askreview -- no --> gate{"gate (always runs):<br/>did CI succeed, and the AI review<br/>where it runs?"}
   airev --> gate
   gate -- no --> blocked(["gate fails:<br/>merge and deploy blocked"])
@@ -84,13 +153,15 @@ flowchart TD
     setup --> reuse{"CD_BUILD_OUTPUT set?"}
     reuse -- yes --> download("Unpack CI's build<br/>(no second build)")
     reuse -- no --> rebuild("Build")
-    download --> emdash{"EmDash site with D1_DATABASE_ID and<br/>EMDASH_TARGET_FINGERPRINT?"}
-    rebuild --> emdash
+    download --> mighook{"migrate:ci script<br/>and CD_MIGRATE agree?"}
+    rebuild --> mighook
+    mighook -- "script but not set,<br/>or true but no script" --> migstop("stop before any change:<br/>the old code stays live")
+    mighook -- yes --> emdash{"EmDash site with D1_DATABASE_ID and<br/>EMDASH_TARGET_FINGERPRINT?"}
     emdash -- yes --> emmigrate("D1 restore point, then<br/>emdash migrate")
-    emdash -- no --> mighook
-    emmigrate --> mighook{"migrate:ci script<br/>in package.json?"}
-    mighook -- yes --> migrun("npm run migrate:ci<br/>with the variables and<br/>CD_DEPLOY_SECRETS<br/>(fails: the old code stays live)")
-    mighook -- no --> hook
+    emdash -- no --> migon
+    emmigrate --> migon{"CD_MIGRATE=true?"}
+    migon -- yes --> migrun("npm run migrate:ci<br/>with the variables and<br/>CD_DEPLOY_SECRETS<br/>(fails: the old code stays live)")
+    migon -- "no (false, or no script)" --> hook
     migrun --> hook{"deploy:ci script<br/>in package.json?"}
     hook -- no --> dark{"CD_SMOKE_URL set?"}
     dark -- no --> wrangler("wrangler deploy")
@@ -116,11 +187,11 @@ flowchart TD
   classDef target fill:#ffedd4,stroke:#f54900,color:#7e2a0c
   classDef refused fill:#ffe4e6,stroke:#ec003f,color:#8b0836
   class pr_event,push_main,push_tag,dispatch_event,done,held,aside,end_,hostedrun,labelrun event
-  class detect,install,phases,suites,artifact,airev ci
+  class detect,install,phases,suites,artifact,airev,alone ci
   class dinstall,setup,download,rebuild,wrangler,script,post,emmigrate,emcheck,darkrun,migrun deploy
-  class checked,askreview,gate,which,hold,where,tip,reuse,hook,migrate,emdash,dark,mighook decision
+  class checked,askreview,gate,which,hold,where,tip,reuse,hook,migrate,emdash,dark,mighook,migon decision
   class workers target
-  class blocked refused
+  class blocked,migstop refused
 ```
 
 Merges made with `GITHUB_TOKEN` (such as Dependabot auto-merge) start no workflow on `main`. The opt-in catch-up closes that gap, and the runner picker (built into `cd.yml`) chooses hosted or self-hosted runners for a private repository's deploy:
@@ -209,7 +280,7 @@ flowchart LR
 
   subgraph caller ["templates/dependabot-auto-merge.yml"]
     direction TB
-    meta("dependabot/fetch-metadata<br/>on pull_request") --> call("workflow_call reusable<br/>with metadata + PR ids")
+    meta("dependabot/fetch-metadata<br/>on pull_request") --> callwf("workflow_call reusable<br/>with metadata + PR ids")
   end
 
   subgraph kit ["dependabot-auto-merge.yml (GITHUB_TOKEN)"]
@@ -219,7 +290,7 @@ flowchart LR
     allow -- yes --> enable("enablePullRequestAutoMerge<br/>or direct merge at checked<br/>head sha when unstable")
   end
 
-  call --> policy
+  callwf --> policy
   enable --> checks(["required checks<br/>+ Dependabot cooldown"])
   checks --> merged(["merged into base"])
   merged -. "no push workflow<br/>from GITHUB_TOKEN" .-> gap(["cd-catch-up-event.yml<br/>or cd-catch-up.yml"])
@@ -230,7 +301,7 @@ flowchart LR
   classDef event fill:#f1f5f9,stroke:#62748e,color:#1d293d
   classDef refused fill:#ffe4e6,stroke:#ec003f,color:#8b0836
   class depbot,allow decision
-  class meta,call,policy,enable deploy
+  class meta,callwf,policy,enable deploy
   class pr,skip,refuse,checks,merged,gap event
 ```
 
@@ -434,8 +505,17 @@ Detects the package manager from the lockfile (npm, pnpm, yarn, bun), installs w
 | `test-scripts` | | JSON array of `package.json` scripts, each run in its own job in parallel with the phases; a listed script that is missing fails CI |
 | `build-only` | `false` | skip lint, typecheck, test and `test-scripts`: for files that already passed them |
 | `build-artifact-path` | | paths the deploy needs from the build (spaces or newlines, hidden folders included), packed with `tar` into the `build` artifact; a missing path fails CI |
+| `migrations-paths` | | experimental: a regular expression of the migration files, as paths from the repository root; turns on [Migration alone](#migration-alone) |
+| `migrations-allow` | | experimental: a regular expression of the other files a pull request that adds a migration may change, such as its database tests |
 
 Browser and database tests go in `test-scripts` (`cd.yml` passes the repository variable `CD_TEST_SCRIPTS`), so they do not slow the phases down; `gate` waits for them too. The job installs the dependencies and runs the script. The script brings what else it needs, such as a browser or a throwaway database in Docker, so it also runs on a laptop.
+
+**Migration alone (experimental).** <a id="migration-alone"></a>A database and the code that uses it are deployed in separate steps, and the code that is live keeps serving while a migration lands. So a migration and the code that needs it in one change open a window in which the two do not fit: the failure *Continuous Deployment* calls Simultaneous Change, with its rule that a migration always deploys on its own (Servile, ch. 10). Set the repository variable `CD_MIGRATIONS_PATHS` to a regular expression of the migration files, such as `^supabase/migrations/` (`cd.yml` passes it as `migrations-paths`). Then, on every pull request, a job of `ci.yml` compares GitHub's merge commit with the base branch, and fails when:
+
+- the pull request adds a migration and changes any other file, except Markdown and the files `CD_MIGRATIONS_ALLOW` matches, such as `^supabase/tests/`. The code that needs the migration goes in the next pull request, merged after it.
+- it changes, moves or deletes a migration that is already on the base branch. The base branch deploys on every merge, so the database has applied that file and will not apply it again: fix forward with a new migration.
+
+Each offending file gets an annotation that says why. The rule does more than keep changes apart. A pull request that adds only a migration carries the code that is live, so every test in its CI checks the live code against the new schema. A database test in `CD_TEST_SCRIPTS` that starts the application on the migrated throwaway database becomes the check that the migration works with the code still serving, version N. It is only as strong as the paths that test runs.
 
 ### `already-checked.yml`
 
@@ -473,6 +553,7 @@ Installs, builds (or downloads the `build` artifact from `ci.yml`) and runs wran
 | `build-command` | | as in `ci.yml` |
 | `build-artifact-path` | | the same paths: unpack CI's `build` artifact into the working directory and skip the build |
 | `production-branch` | | branch whose tip deploys; empty never stands aside (use it for tags) |
+| `migrate` | | `true` or `false`: whether a `migrate:ci` script runs; empty reads the variable `CD_MIGRATE` |
 
 Secrets: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `CD_DEPLOY_SECRETS`. Keep them on the GitHub Environment and have the caller name them (`CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}`, as `cd.yml` does): inside the job GitHub then fills them from the environment. A caller with no `secrets:` block passes none, environment secrets included. Outputs: `deployment-url` (wrangler only), `deployed`.
 
@@ -480,7 +561,8 @@ Secrets: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `CD_DEPLOY_SECRETS`. K
 
 **Extension point, `migrate:ci`.** <a id="migrate-ci"></a>A repository with its own database puts its migration command in a `migrate:ci` script in `package.json`. It runs after install and build (and after EmDash's migrations) and before any new code gets traffic, whichever way the deploy goes on (`deploy:ci`, dark deploy or `wrangler deploy`). It gets what `deploy:ci` gets except the GitHub token: the repository variables, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, every key of `CD_DEPLOY_SECRETS`, `DEPLOY_REF`, `DEPLOY_SHA`, and `DEPLOY_REF_TYPE` (`branch`, or `tag` for a tag deploy). What that means:
 
-- A migration lands before the code that needs it, so it must also work with the version that is live now: add first, remove in a later change once nothing reads the old shape (expand and contract).
+- It runs only when the repository variable `CD_MIGRATE` is `true` (a variable on the deploy's environment, or the `migrate` input, also works). Writing to the production database is a switch you turn on, not something a script's name decides. Script and switch must agree: a `migrate:ci` script without `CD_MIGRATE`, or `CD_MIGRATE=true` without the script, stops the deploy before anything changes. `CD_MIGRATE=false` deploys without migrating and says so in a warning.
+- A migration lands before the code that needs it, so it must also work with the version that is live now: add first, remove in a later change once nothing reads the old shape (expand and contract). Ship it in a pull request of its own; [Migration alone](#migration-alone) checks that.
 - It runs inside the deploy queue, so two migrations never run at once, and a run that stands aside because the branch moved on migrates nothing: the newer run applies its migrations too.
 - A non-zero exit stops the deploy with the old code still live, and `cd-notify.yml` opens the issue. Each later deploy tries again, so fixing forward (a new migration, or the corrected file before it was ever applied) unblocks it.
 - The workflow never undoes a migration; a rollback deploys code only. An older tag is a rollback, so the script should leave the database alone when `DEPLOY_REF_TYPE` is `tag` and the database is ahead of the commit.
