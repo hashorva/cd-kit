@@ -106,6 +106,9 @@ jobs:
       working-directory: tests/fixtures/app
       environment: cd-kit-self-test
       build-artifact-path: out .gen/deploy
+      # The fixture has a migrate:ci script; callers turn it on with CD_MIGRATE=true.
+      # An expression, because actionlint reads a bare "true" as a boolean.
+      migrate: ${{ 'true' }}
     # Must match the deploy job of templates/cd.yml (tests/install.sh checks it).
     secrets:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

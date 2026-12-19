@@ -23,7 +23,7 @@ cd-kit is a standard, not a menu. Every repository that uses it is built, checke
 1. **Workflows come from cd-kit.** The repository holds only the caller files from `templates/`, pinned to `@v0`. Repositories differ only in inputs and repository variables, never in copied workflow logic. A need the kit does not cover is added to cd-kit, not to one repository. Improvements flow both ways: a better workflow found in one repository goes up into cd-kit as a pull request, is tested there and released, and the release opens an update pull request in every repository that uses cd-kit (see Updates).
 2. **Everything it needs moves with it.** A transfer keeps a repository's files, repository variables, environments with their secrets, and rulesets. Use nothing else:
    - Deploy secrets (`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, and `CD_DEPLOY_SECRETS` for the repository's own deploy scripts, such as its database URL) on the `production` environment (and `preview`, if the repository has one), never as repository secrets.
-   - Settings in repository variables: `CD_RUNS_ON`, `CD_WORKING_DIRECTORY`, `CD_NODE_VERSION_FILE`, `CD_TEST_SCRIPTS`, `CD_BUILD_OUTPUT`, `CD_SMOKE_URL`, `CD_DEPLOY_ENABLED`, `CD_MIGRATE_COMMAND`, `CD_MIGRATIONS_PATHS` and `CD_MIGRATIONS_ALLOW`, `CD_APP_CLIENT_ID`, and `CD_REVIEW` with the `CD_REVIEW_*` settings of the AI review; the App key in the repository secret `CD_APP_PRIVATE_KEY`, and the AI review's key in `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`.
+   - Settings in repository variables: `CD_RUNS_ON`, `CD_WORKING_DIRECTORY`, `CD_NODE_VERSION_FILE`, `CD_TEST_SCRIPTS`, `CD_BUILD_OUTPUT`, `CD_SMOKE_URL`, `CD_DEPLOY_ENABLED`, `CD_MIGRATE` (a `migrate:ci` script writes to the database only with `true`), `CD_MIGRATE_COMMAND`, `CD_MIGRATIONS_PATHS` and `CD_MIGRATIONS_ALLOW`, `CD_APP_CLIENT_ID`, and `CD_REVIEW` with the `CD_REVIEW_*` settings of the AI review; the App key in the repository secret `CD_APP_PRIVATE_KEY`, and the AI review's key in `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`.
    - Branch rules as repository rulesets: the production branch requires the `gate` check. With the AI review on, `gate` also requires it, so the ruleset stays the same.
    - No organization-level secrets or variables, no personal access tokens and no runners registered on the repository. None of them move with a transfer.
 3. **Runners by label only.** Private repositories run on the owner's self-hosted labels, served by an ephemeral pool that registers one runner per job. Any owner can connect the same pool, so no runner is tied to one repository. Public repositories run on GitHub-hosted runners. Deploys use the owner's included hosted minutes first and then the self-hosted labels: `cd.yml` asks `pick-runner.yml`, in parallel with CI.
@@ -86,13 +86,15 @@ flowchart TD
     setup --> reuse{"CD_BUILD_OUTPUT set?"}
     reuse -- yes --> download("Unpack CI's build<br/>(no second build)")
     reuse -- no --> rebuild("Build")
-    download --> emdash{"EmDash site with D1_DATABASE_ID and<br/>EMDASH_TARGET_FINGERPRINT?"}
-    rebuild --> emdash
+    download --> mighook{"migrate:ci script<br/>and CD_MIGRATE agree?"}
+    rebuild --> mighook
+    mighook -- "script but not set,<br/>or true but no script" --> migstop("stop before any change:<br/>the old code stays live")
+    mighook -- yes --> emdash{"EmDash site with D1_DATABASE_ID and<br/>EMDASH_TARGET_FINGERPRINT?"}
     emdash -- yes --> emmigrate("D1 restore point, then<br/>emdash migrate")
-    emdash -- no --> mighook
-    emmigrate --> mighook{"migrate:ci script<br/>in package.json?"}
-    mighook -- yes --> migrun("npm run migrate:ci<br/>with the variables and<br/>CD_DEPLOY_SECRETS<br/>(fails: the old code stays live)")
-    mighook -- no --> hook
+    emdash -- no --> migon
+    emmigrate --> migon{"CD_MIGRATE=true?"}
+    migon -- yes --> migrun("npm run migrate:ci<br/>with the variables and<br/>CD_DEPLOY_SECRETS<br/>(fails: the old code stays live)")
+    migon -- "no (false, or no script)" --> hook
     migrun --> hook{"deploy:ci script<br/>in package.json?"}
     hook -- no --> dark{"CD_SMOKE_URL set?"}
     dark -- no --> wrangler("wrangler deploy")
@@ -120,9 +122,9 @@ flowchart TD
   class pr_event,push_main,push_tag,dispatch_event,done,held,aside,end_,hostedrun,labelrun event
   class detect,install,phases,suites,artifact,airev,alone ci
   class dinstall,setup,download,rebuild,wrangler,script,post,emmigrate,emcheck,darkrun,migrun deploy
-  class checked,askreview,gate,which,hold,where,tip,reuse,hook,migrate,emdash,dark,mighook decision
+  class checked,askreview,gate,which,hold,where,tip,reuse,hook,migrate,emdash,dark,mighook,migon decision
   class workers target
-  class blocked refused
+  class blocked,migstop refused
 ```
 
 Merges made with `GITHUB_TOKEN` (such as Dependabot auto-merge) start no workflow on `main`. The opt-in catch-up closes that gap, and the runner picker (built into `cd.yml`) chooses hosted or self-hosted runners for a private repository's deploy:
@@ -484,6 +486,7 @@ Installs, builds (or downloads the `build` artifact from `ci.yml`) and runs wran
 | `build-command` | | as in `ci.yml` |
 | `build-artifact-path` | | the same paths: unpack CI's `build` artifact into the working directory and skip the build |
 | `production-branch` | | branch whose tip deploys; empty never stands aside (use it for tags) |
+| `migrate` | | `true` or `false`: whether a `migrate:ci` script runs; empty reads the variable `CD_MIGRATE` |
 
 Secrets: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `CD_DEPLOY_SECRETS`. Keep them on the GitHub Environment and have the caller name them (`CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}`, as `cd.yml` does): inside the job GitHub then fills them from the environment. A caller with no `secrets:` block passes none, environment secrets included. Outputs: `deployment-url` (wrangler only), `deployed`.
 
@@ -491,6 +494,7 @@ Secrets: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `CD_DEPLOY_SECRETS`. K
 
 **Extension point, `migrate:ci`.** <a id="migrate-ci"></a>A repository with its own database puts its migration command in a `migrate:ci` script in `package.json`. It runs after install and build (and after EmDash's migrations) and before any new code gets traffic, whichever way the deploy goes on (`deploy:ci`, dark deploy or `wrangler deploy`). It gets what `deploy:ci` gets except the GitHub token: the repository variables, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, every key of `CD_DEPLOY_SECRETS`, `DEPLOY_REF`, `DEPLOY_SHA`, and `DEPLOY_REF_TYPE` (`branch`, or `tag` for a tag deploy). What that means:
 
+- It runs only when the repository variable `CD_MIGRATE` is `true` (a variable on the deploy's environment, or the `migrate` input, also works). Writing to the production database is a switch you turn on, not something a script's name decides. Script and switch must agree: a `migrate:ci` script without `CD_MIGRATE`, or `CD_MIGRATE=true` without the script, stops the deploy before anything changes. `CD_MIGRATE=false` deploys without migrating and says so in a warning.
 - A migration lands before the code that needs it, so it must also work with the version that is live now: add first, remove in a later change once nothing reads the old shape (expand and contract). Ship it in a pull request of its own; [Migration alone](#migration-alone) checks that.
 - It runs inside the deploy queue, so two migrations never run at once, and a run that stands aside because the branch moved on migrates nothing: the newer run applies its migrations too.
 - A non-zero exit stops the deploy with the old code still live, and `cd-notify.yml` opens the issue. Each later deploy tries again, so fixing forward (a new migration, or the corrected file before it was ever applied) unblocks it.

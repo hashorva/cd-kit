@@ -140,7 +140,7 @@ The book's point that only a person can judge requirement fit stays true, which 
 **cd-kit today**
 - Dark deploy: upload at 0%, smoke test, promote, and roll back automatically on failure.
 - A post-deploy watch, and a notice when a run fails.
-- `migrate:ci`, since v0.9.0.
+- `migrate:ci`, since v0.9.0, and only with `CD_MIGRATE=true` since v0.11.0.
 
 **Gaps**
 - **v0.9.0 contradicted chapter 10, unless migration alone is on.** `migrate:ci` runs inside the same deploy as the code, so a pull request that carries both a migration and the code that uses it is a Simultaneous Change. The experimental migration-alone check (`CD_MIGRATIONS_PATHS`) fails such a pull request.

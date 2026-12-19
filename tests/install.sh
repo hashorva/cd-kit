@@ -471,6 +471,54 @@ assert "::add-mask::" in mig["run"]
 assert mig["run"].rstrip().endswith('"$PM" run migrate:ci')
 PY
 
+check "migrate:ci runs only with CD_MIGRATE=true; script and switch must agree" python3 -I - "$root/.github/workflows/deploy-cloudflare.yml" "$root/.github/workflows/self-test.yml" <<'PY'
+import json, os, shutil, subprocess, sys, tempfile, yaml
+wf = yaml.safe_load(open(sys.argv[1]))
+inputs = wf[True]["workflow_call"]["inputs"]
+assert inputs["migrate"]["default"] == "" and inputs["migrate"]["type"] == "string"
+steps = {s.get("name"): s for s in wf["jobs"]["deploy"]["steps"]}
+names = list(steps)
+hook = steps["Find deploy:ci and migrate:ci scripts"]
+# The switch is checked before anything is migrated, EmDash's migrations included.
+assert names.index("Find deploy:ci and migrate:ci scripts") < names.index("EmDash restore point and migrations")
+assert hook["env"]["CD_MIGRATE"] == "${{ inputs.migrate || vars.CD_MIGRATE }}"
+assert yaml.safe_load(open(sys.argv[2]))["jobs"]["e2e-deploy"]["with"]["migrate"] == "${{ 'true' }}"
+node = os.path.dirname(shutil.which("node"))
+
+def run(scripts, switch):
+    with tempfile.TemporaryDirectory() as d:
+        json.dump({"scripts": scripts}, open(os.path.join(d, "package.json"), "w"))
+        out = os.path.join(d, "out")
+        open(out, "w").close()
+        env = {"PATH": node + ":/usr/bin:/bin", "GITHUB_OUTPUT": out, "CD_MIGRATE": switch, "DEPLOY_ENVIRONMENT": "production"}
+        p = subprocess.run(["bash", "-c", hook["run"]], cwd=d, env=env, capture_output=True, text=True)
+        got = dict(l.split("=", 1) for l in open(out).read().split())
+        return p.returncode, got, p.stdout
+
+mig = {"migrate:ci": "true"}
+for scripts, switch, code, migrate, says in [
+    ({}, "", 0, "false", None),
+    ({}, "false", 0, "false", None),
+    ({}, "true", 1, None, "::error::CD_MIGRATE is true, but package.json has no migrate:ci script"),
+    (mig, "true", 0, "true", "::notice::CD_MIGRATE is true: the migrate:ci script migrates the production database"),
+    (mig, "false", 0, "false", "::warning::CD_MIGRATE is false"),
+    (mig, "", 1, None, "::error::package.json has a migrate:ci script, but CD_MIGRATE is not set"),
+    (mig, "True", 1, None, "::error::CD_MIGRATE must be true or false"),
+    ({}, "yes", 1, None, "::error::CD_MIGRATE must be true or false"),
+]:
+    case = (sorted(scripts), switch)
+    rc, got, stdout = run(scripts, switch)
+    assert rc == code, (case, rc, stdout)
+    assert got.get("migrate") == migrate, (case, got)
+    assert got.get("script") == "false", (case, got)
+    if says:
+        assert says in stdout, (case, stdout)
+    else:
+        assert "::" not in stdout, (case, stdout)
+rc, got, _ = run({"deploy:ci": "true", **mig}, "true")
+assert rc == 0 and got == {"script": "true", "migrate": "true"}, got
+PY
+
 check "deploy runs a deploy:ci script with named secrets and CD_DEPLOY_SECRETS" python3 -I - "$root/.github/workflows/deploy-cloudflare.yml" <<'PY'
 import sys, yaml
 steps = yaml.safe_load(open(sys.argv[1]))["jobs"]["deploy"]["steps"]
