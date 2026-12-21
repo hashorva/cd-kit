@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Changed: the deploy runs a `migrate:ci` script only when the repository variable `CD_MIGRATE` is `true`, so writing to a database is a switch each repository turns on, not something a script's name decides. A script without the variable, or `CD_MIGRATE=true` without a script, stops the deploy before anything changes; `false` deploys without migrating, with a warning. New `deploy-cloudflare.yml` input `migrate`, empty by default, which reads the variable. No repository using cd-kit had a `migrate:ci` script, so none changes; one that adds the script sets `CD_MIGRATE=true` with it.
+- Added: an experimental migration-alone check. With the repository variable `CD_MIGRATIONS_PATHS` (a regular expression of the migration files), `ci.yml` fails a pull request that adds a migration and changes anything else but Markdown and the files in `CD_MIGRATIONS_ALLOW`, and one that changes, moves or deletes a migration already on the base branch. A migration then deploys on its own (*Continuous Deployment*, ch. 10), and the pull request's tests run the live code against the new schema. New `ci.yml` inputs `migrations-paths` and `migrations-allow`, empty by default: nothing changes for a repository without the variable.
+
 ## v0.10.0 (2026-12-18)
 
 - Added: `docs/gap-map.md` checks cd-kit against Valentina Servile's *Continuous Deployment*, stage by stage from the issue to learning, and lists the next piece for each gap. New pieces start as opt-in experiments and become defaults only once a repository has proved them.
