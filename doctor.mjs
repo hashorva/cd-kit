@@ -284,10 +284,11 @@ export function diagnose(s, { runsOn = null, now = Date.now() } = {}) {
   });
   using("the production secrets", s.environments, (environments) => {
     if (!has(environments, "production")) return problem(`the production environment has no ${DEPLOY_SECRETS.join(" and ")}`, DEPLOY_SECRETS.map((n) => `gh secret set ${n} --env production -R ${s.repo}`));
-    using("the production secrets", s.environmentSecrets, (secrets) => {
-      const missing = DEPLOY_SECRETS.filter((n) => !has(secrets, n));
+    using("the production secrets", [s.environmentSecrets, s.variables], (secrets) => {
+      // The account ID is no credential: the deploy also takes it from a repository variable.
+      const missing = DEPLOY_SECRETS.filter((n) => !has(secrets, n) && !(n === "CLOUDFLARE_ACCOUNT_ID" && value(n)));
       if (missing.length > 0) problem(`the production environment has no ${missing.join(" and ")}`, missing.map((n) => `gh secret set ${n} --env production -R ${s.repo}`));
-      else ok("the Cloudflare secrets are on the production environment");
+      else ok("the production deploy has its Cloudflare token and account ID");
     });
   });
   using("the repository secrets", s.secrets, (secrets) => {
@@ -298,14 +299,20 @@ export function diagnose(s, { runsOn = null, now = Date.now() } = {}) {
       ]);
     } else ok("no deploy secret is a repository secret");
   });
-  using("organization secrets and variables", [s.orgSecrets, s.orgVariables], (secrets, variables) => {
+  using("organization secrets and variables", [s.orgSecrets, s.orgVariables, s.secrets, s.variables], (secrets, variables, ownSecrets, ownVariables) => {
     const text = sources.map(([, t]) => t).join("\n");
+    // The repository's own value wins over the organization's. That does not help for a deploy
+    // secret: the environment's wins in the deploy, but pull requests' workflows read the other.
     const used = [
-      ...secrets.filter((x) => KIT_SECRETS.includes(x.name) || new RegExp(`secrets\\.${x.name}\\b`).test(text)),
-      ...variables.filter((x) => KIT_VARIABLES.includes(x.name) || new RegExp(`vars\\.${x.name}\\b`).test(text)),
-    ].map((x) => x.name);
-    if (used.length > 0) problem(`it uses ${used.join(", ")} from the organization, which does not move with a transfer`, "Set each on the repository (deploy secrets on the production environment)");
-    else if (s.org) ok("nothing it uses is set on the organization");
+      ...secrets.filter((x) => KIT_SECRETS.includes(x.name) || new RegExp(`secrets\\.${x.name}\\b`).test(text))
+        .map((x) => ({ name: x.name, own: has(ownSecrets, x.name) && !ENVIRONMENT_SECRETS.includes(x.name) })),
+      ...variables.filter((x) => KIT_VARIABLES.includes(x.name) || new RegExp(`vars\\.${x.name}\\b`).test(text))
+        .map((x) => ({ name: x.name, own: has(ownVariables, x.name) })),
+    ];
+    const names = (own) => used.filter((x) => x.own === own).map((x) => x.name);
+    if (names(false).length > 0) problem(`it uses ${names(false).join(", ")} from the organization, which does not move with a transfer`, "Set each on the repository (deploy secrets on the production environment)");
+    if (names(true).length > 0) advice(`the organization also has ${names(true).join(", ")}; this repository uses its own`, "Nothing to do here. Before you delete the organization's, check that no other repository relies on it");
+    if (used.length === 0 && s.org) ok("nothing it uses is set on the organization");
   });
   using("the GitHub App", [s.variables, s.secrets], (variables, secrets) => {
     const id = has(variables, "CD_APP_CLIENT_ID");
