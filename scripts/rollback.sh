@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Point the vX tag at an earlier (or later) release of the same major version.
+# Point the vX tag, and vX-next, at an earlier (or later) release of the same major
+# version.
 #
 #   scripts/rollback.sh <vX.Y.Z>
 #
@@ -33,6 +34,13 @@ if ((${#newer[@]})); then
     die "$major cannot go back to $version: a repository that merged a newer update pull request could not start its workflows (listed above). Undo the change on main instead, keep the inputs, and release a patch (README, Undoing a release)."
 fi
 
+# The trial repository's tag moves with it, or that repository would keep the
+# release everyone else just left.
+moved=("$major")
 git tag -f "$major" "$target" >/dev/null
-git push -q -f origin "refs/tags/$major"
+if git rev-parse -q --verify "refs/tags/$major-next" >/dev/null; then
+  git tag -f "$major-next" "$target" >/dev/null
+  moved+=("$major-next")
+fi
+git push -q -f --atomic origin "${moved[@]/#/refs/tags/}"
 echo "::notice::$major moved from ${now:0:7} to $version (${target:0:7}). Repositories run it from their next workflow run."
