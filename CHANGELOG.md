@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.15.0 (2026-12-22)
+
 - Added: the environment secret `CD_MIGRATE_SECRETS`, a JSON object whose keys only the `migrate:ci` script gets, such as a database URL. The deploy script and the smoke test no longer have to share it, and adding a key does not mean entering the values of `CD_DEPLOY_SECRETS` again. `cd.yml` passes it on, so a repository gets it with its next cd-kit update. `CD_DEPLOY_SECRETS` works as before.
 
 ## v0.14.0 (2026-12-22)
