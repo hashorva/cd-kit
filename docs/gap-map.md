@@ -210,7 +210,7 @@ The book's point that only a person can judge requirement fit stays true, which 
 - An escaped bug improves the test suite instead of adding slow gates (case study: OTTO).
 - Adoption is tracked per system (case study: REA).
 
-**cd-kit today:** nothing.
+**cd-kit today:** `doctor.mjs` lists which parts of the standard a repository has in place, when someone runs it. Nothing measures the flow, or whether a check was bypassed.
 
 **Next piece (experimental):** a weekly scorecard workflow that keeps one issue per repository up to date. It covers:
 - the four DORA metrics and the flow ratio;

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Added: `doctor.mjs` checks repositories against the standard: the cd-kit files, the ruleset, the `production` environment, where each secret is, the runner labels, the App, and settings that contradict each other and would stop a deploy. It prints how to fix each finding. With `--fix` it makes the changes that only add or turn on something. What the login cannot read is reported as not checked. Runs on Node or Bun. README, "Check a repository".
+- Changed: the standard names a rule that the install steps already had: only the production branch and `v*.*.*` tags can use the `production` environment.
+
 ## v0.12.0 (2026-12-22)
 
 - Added: each release is tried on one repository before the others get it. The `release` workflow moves a new `v0-next` tag, deploys the trial repository, which pins `@v0-next`, and moves `v0` only when that run used exactly this release and really deployed. A failed trial leaves `v0` where it was. Set the trial repository in cd-kit's secret `TRIAL_REPOSITORY`; without it, a release works as before, with a warning.

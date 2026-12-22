@@ -80,6 +80,13 @@ jobs:
       - name: release and rollback tests
         run: bash tests/release.sh
 
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4 # the doctor also runs on Bun
+
+      - name: doctor tests
+        run: bash tests/doctor.sh
+
       - name: Templates pass Biome's YAML formatter
         run: bash tests/templates-format.sh
 
