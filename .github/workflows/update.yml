@@ -141,10 +141,11 @@ jobs:
             if (!method) return byHand('its settings and rules leave no merge method');
             for (let attempt = 1; ; attempt++) {
               try {
-                // expectedHeadOid: only the commit this run pushed.
+                // expectedHeadOid: only the commit this run pushed. The client library refuses a
+                // variable named method, query or url.
                 await github.graphql(
-                  'mutation($id: ID!, $method: PullRequestMergeMethod!, $head: GitObjectID!) { enablePullRequestAutoMerge(input: { pullRequestId: $id, mergeMethod: $method, expectedHeadOid: $head }) { clientMutationId } }',
-                  { id: pr.node_id, method: method.toUpperCase(), head: process.env.HEAD });
+                  'mutation($id: ID!, $mergeMethod: PullRequestMergeMethod!, $head: GitObjectID!) { enablePullRequestAutoMerge(input: { pullRequestId: $id, mergeMethod: $mergeMethod, expectedHeadOid: $head }) { clientMutationId } }',
+                  { id: pr.node_id, mergeMethod: method.toUpperCase(), head: process.env.HEAD });
                 return core.notice(`pull request #${pr.number} merges itself (${method}) once gate passes`);
               } catch (error) {
                 // GitHub may not have seen the push yet.
