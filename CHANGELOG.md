@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.14.0 (2026-12-22)
+
 - Added: the trial also covers a release's caller files. After the deploy of the live code, the release starts the trial repository's `cd-kit-update.yml`. If a caller file changed, its update pull request has to merge itself and deploy before `vX` moves. After a failed trial the release starts the update again, to put the earlier files back. The trial repository now needs `CD_UPDATE_AUTO_MERGE=true`. README, "Trial repository".
 - Added: `doctor.mjs` reports a repository pinned at `vX-next` whose update pull requests wait for a person.
 - Changed: when the cd-kit files are current, the update workflow closes an update pull request that is still open. Merging it would install another version's files.
