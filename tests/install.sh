@@ -137,6 +137,7 @@ PY
 check "no catch-up file by default" test ! -e "$repo/.github/workflows/cd-catch-up.yml"
 check "no keep-prs-current file by default" test ! -e "$repo/.github/workflows/cd-keep-prs-current.yml"
 check "no ai-review file by default" test ! -e "$repo/.github/workflows/cd-ai-review.yml"
+check "no fixer file by default" test ! -e "$repo/.github/workflows/cd-fixer.yml"
 check "writes cd-kit-update.yml by default" test -f "$repo/.github/workflows/cd-kit-update.yml"
 upd="$repo/.github/workflows/cd-kit-update.yml"
 check "update can be started by cd-kit's notify App (workflow_dispatch)" grep -qE '^  workflow_dispatch:' "$upd"
@@ -184,6 +185,19 @@ check "keep-prs-current signs in with the repository App only" grep -qF "APP_PRI
 check "keep-prs-current has no placeholders left" not grep -q '__[A-Z_]*__' "$kp"
 check "--update keeps keep-prs-current" bash "$installer" --update --target "$repo"
 check "keep-prs-current still there after --update" test -f "$kp"
+
+# In a repository of its own, so that the checks below see the default files only.
+fixer_repo="$repo-fixer"
+mkdir -p "$fixer_repo"
+expect_ok "--fixer writes cd-fixer.yml" bash "$installer" --ref v0 --target "$fixer_repo" --fixer
+fx="$fixer_repo/.github/workflows/cd-fixer.yml"
+check "the fixer has no placeholders left" not grep -q '__[A-Z_]*__' "$fx"
+check "the fixer calls ai-fixer.yml pinned to the ref" grep -qF 'uses: hashorva/cd-kit/.github/workflows/ai-fixer.yml@v0' "$fx"
+out=$(bash "$installer" --ref v0 --target "$fixer_repo" --force --fixer --dry-run 2>&1)
+check "--fixer sets CD_FIXER=true" grep -qxF '# repository variable CD_FIXER=true' <<<"$out"
+out=$(bash "$installer" --update --target "$fixer_repo" --dry-run 2>&1)
+check "--update keeps the fixer" grep -qF 'cd-fixer.yml ---' <<<"$out"
+check "--update does not switch it on again" not grep -q 'CD_FIXER=true' <<<"$out"
 repo=$(new_repo)
 out=$(bash "$installer" --ref v0 --target "$repo" --ai-review --dry-run 2>&1)
 check "--ai-review sets CD_REVIEW=true" grep -qxF '# repository variable CD_REVIEW=true' <<<"$out"

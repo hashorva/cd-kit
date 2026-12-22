@@ -1,0 +1,369 @@
+# Reusable AI fixer for red Dependabot pull requests (experimental). The caller,
+# templates/cd-fixer.yml, starts it when the `cd` run of such a pull request
+# fails, and the repository variable CD_FIXER is true. An AI reads the failed
+# logs and edits the code; the edit is checked and pushed, and CI runs again. If
+# CI is still red the next try starts from the new log. After max-tries, or when
+# the AI finds nothing it may fix, the pull request is labelled `needs-human`
+# and the fixer stops until a person removes the label. It never merges.
+# The logic is in scripts/ai-fixer.mjs, tested by tests/ai-fixer.sh.
+#
+#   scope    Fix this pull request, and which try is it? Not when a person or
+#            another agent pushed to it, and not when it moved on.
+#   fix      The AI, in a checkout of the pull request. It has its own login and
+#            nothing that can write to GitHub. The updated packages are
+#            installed for it to read, and none of their code runs: this job
+#            holds a login, and a bad package version could take it. CI is what
+#            runs them, without secrets.
+#   publish  Has the write access, and takes the fix as untrusted input: it
+#            refuses one that touches workflows, agent instructions, the deploy
+#            configuration or migrations, adds a package, or silences a check.
+#            Then it writes the lockfile, turns auto-merge off, pushes with the
+#            repository's App (a push with GITHUB_TOKEN starts no CI), and says
+#            on the pull request what it did.
+#
+# Which AI is a setting. The default is Claude (agents/claude). With `command`
+# it is any program that edits the files in its working directory, with the keys
+# of CD_FIXER_SECRETS as its environment: README, "Another AI".
+#
+#   uses: hashorva/cd-kit/.github/workflows/ai-fixer.yml@v0
+name: ai-fixer
+
+on:
+  workflow_call:
+    inputs:
+      runs-on:
+        description: JSON runner spec, e.g. '"ubuntu-latest"' or '["self-hosted","linux"]'.
+        type: string
+        default: '"ubuntu-latest"'
+      pull-request:
+        description: Number of the pull request to fix. Empty means the one whose CI run started this workflow (workflow_run).
+        type: string
+        default: ""
+      base-branch:
+        description: Only pull requests into this branch. Empty means any.
+        type: string
+        default: ""
+      working-directory:
+        description: The folder CI runs in, with package.json and the lockfile.
+        type: string
+        default: "."
+      node-version-file:
+        description: File in working-directory that names the Node.js version, such as .nvmrc. Empty means Node.js 24.
+        type: string
+        default: ""
+      command:
+        description: >-
+          Another AI instead of Claude: a shell command, started in the pull
+          request's checkout, that reads the task from $CD_FIXER_PROMPT_FILE,
+          edits files, writes its last message to $CD_FIXER_SUMMARY_FILE and
+          exits 0. Empty means Claude.
+        type: string
+        default: ""
+      model:
+        description: The model, passed on as $CD_FIXER_MODEL. Empty means `opus` for Claude.
+        type: string
+        default: ""
+      max-tries:
+        description: Fixes pushed in a row before a person takes over. Empty means 3.
+        type: string
+        default: ""
+      app-client-id:
+        description: Client ID of the repository's GitHub App (Contents and Pull requests write). The fixer does nothing without it.
+        type: string
+        default: ""
+    secrets:
+      ANTHROPIC_API_KEY:
+        description: For Claude, an Anthropic API key. Used when set.
+        required: false
+      CLAUDE_CODE_OAUTH_TOKEN:
+        description: For Claude, a Claude Code OAuth token (claude setup-token). Used when no API key is set.
+        required: false
+      CD_FIXER_SECRETS:
+        description: >-
+          For another AI, a JSON object on one line whose keys only the command
+          gets, e.g. {"OPENAI_API_KEY": "..."}.
+        required: false
+      APP_PRIVATE_KEY:
+        description: The private key of the App named by app-client-id.
+        required: false
+
+permissions: {}
+
+jobs:
+  scope:
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      fix: ${{ steps.scope.outputs.fix }}
+      stop: ${{ steps.scope.outputs.stop }}
+      try: ${{ steps.scope.outputs.try }}
+      max-tries: ${{ steps.scope.outputs.max-tries }}
+      pr: ${{ steps.scope.outputs.pr }}
+      sha: ${{ steps.scope.outputs.sha }}
+      ref: ${{ steps.scope.outputs.ref }}
+      run: ${{ steps.scope.outputs.run }}
+      failed: ${{ steps.scope.outputs.failed }}
+    steps:
+      - &kit
+        name: Load cd-kit's scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .cd-kit
+          sparse-checkout: |
+            scripts
+            agents
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Fix or not, and which try
+        id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pull-request }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          BASE_BRANCH: ${{ inputs.base-branch }}
+          MAX_TRIES: ${{ inputs.max-tries }}
+          HAS_APP: ${{ inputs.app-client-id != '' && secrets.APP_PRIVATE_KEY != '' }}
+          HAS_AGENT: ${{ inputs.command != '' || secrets.ANTHROPIC_API_KEY != '' || secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
+        run: node .cd-kit/scripts/ai-fixer.mjs scope
+
+  fix:
+    needs: scope
+    if: needs.scope.outputs.fix == 'true'
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 45
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      changed: ${{ steps.collect.outputs.changed }}
+      patch: ${{ steps.collect.outputs.patch }}
+      summary: ${{ steps.collect.outputs.summary }}
+      cost: ${{ steps.collect.outputs.cost }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - *kit
+
+      # Next to cd-kit's scripts, not around them: the AI cannot reach out of it.
+      - &pull
+        name: Check out the pull request
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.scope.outputs.sha }}
+          path: repo
+          persist-credentials: false
+
+      - &detect
+        name: Detect package manager
+        id: pm
+        working-directory: repo/${{ inputs.working-directory }}
+        run: |
+          if   [[ -f pnpm-lock.yaml ]]; then pm=pnpm
+          elif [[ -f yarn.lock ]]; then pm=yarn
+          elif [[ -f bun.lock || -f bun.lockb ]]; then pm=bun
+          else pm=npm
+          fi
+          echo "name=$pm" >> "$GITHUB_OUTPUT"
+
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ inputs.node-version-file == '' && '24' || '' }}
+          node-version-file: ${{ inputs.node-version-file != '' && format('repo/{0}/{1}', inputs.working-directory, inputs.node-version-file) || '' }}
+          package-manager-cache: false
+
+      - &corepack
+        name: Enable corepack (pnpm, yarn)
+        if: steps.pm.outputs.name == 'pnpm' || steps.pm.outputs.name == 'yarn'
+        run: corepack enable
+
+      - &bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        if: steps.pm.outputs.name == 'bun'
+
+      # A failed install may be the very thing to fix, so the AI starts anyway.
+      - name: Install the packages for the AI to read, without running their scripts
+        continue-on-error: true
+        working-directory: repo/${{ inputs.working-directory }}
+        env:
+          PM: ${{ steps.pm.outputs.name }}
+        run: |
+          case "$PM" in
+            npm)  npm ci --ignore-scripts --no-audit --no-fund ;;
+            pnpm) pnpm install --frozen-lockfile --ignore-scripts ;;
+            yarn)
+              if [[ "$(yarn --version)" == 1.* ]]; then
+                yarn install --frozen-lockfile --ignore-scripts
+              else
+                YARN_ENABLE_SCRIPTS=false yarn install --immutable
+              fi
+              ;;
+            bun)  bun install --frozen-lockfile --ignore-scripts ;;
+          esac
+
+      - name: Gather the failed logs, the diff and the earlier tries
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ needs.scope.outputs.pr }}
+          RUN_ID: ${{ needs.scope.outputs.run }}
+          HEAD_SHA: ${{ needs.scope.outputs.sha }}
+          TRY: ${{ needs.scope.outputs.try }}
+          MAX_TRIES: ${{ needs.scope.outputs.max-tries }}
+          WORKING_DIRECTORY: ${{ inputs.working-directory }}
+          REPO_DIR: repo
+        run: node .cd-kit/scripts/ai-fixer.mjs context
+
+      - name: Install Claude
+        if: inputs.command == ''
+        run: npm ci --prefix .cd-kit/agents/claude --no-audit --no-fund
+
+      - name: Fix with Claude
+        if: inputs.command == ''
+        timeout-minutes: 30
+        working-directory: repo
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          CD_FIXER_MODEL: ${{ inputs.model }}
+          CD_FIXER_PROMPT_FILE: ${{ github.workspace }}/repo/.cd-kit-fixer/prompt.md
+          CD_FIXER_SUMMARY_FILE: ${{ runner.temp }}/cd-fixer-summary
+          CD_FIXER_COST_FILE: ${{ runner.temp }}/cd-fixer-cost
+        run: node ../.cd-kit/agents/claude/run.mjs
+
+      # The same contract as Claude's step. Only the keys of CD_FIXER_SECRETS
+      # reach the command: not Claude's login, and no GitHub token.
+      - name: Fix with the command of CD_FIXER_COMMAND
+        if: inputs.command != ''
+        timeout-minutes: 30
+        working-directory: repo
+        env:
+          COMMAND: ${{ inputs.command }}
+          SECRETS: ${{ secrets.CD_FIXER_SECRETS }}
+          CD_FIXER_MODEL: ${{ inputs.model }}
+          CD_FIXER_PROMPT_FILE: ${{ github.workspace }}/repo/.cd-kit-fixer/prompt.md
+          CD_FIXER_SUMMARY_FILE: ${{ runner.temp }}/cd-fixer-summary
+          CD_FIXER_COST_FILE: ${{ runner.temp }}/cd-fixer-cost
+        run: |
+          set -euo pipefail
+          if [ -n "$SECRETS" ]; then
+            # GitHub masks each line of a secret, and a line that is only "{"
+            # would make it drop every fix with a brace in it.
+            case "$SECRETS" in *$'\n'*) echo "::error::CD_FIXER_SECRETS must be JSON on one line"; exit 1 ;; esac
+            printf '%s' "$SECRETS" | jq -e 'type == "object"' >/dev/null \
+              || { echo "::error::CD_FIXER_SECRETS must be a JSON object, e.g. {\"OPENAI_API_KEY\": \"...\"}"; exit 1; }
+            to_env='to_entries[] | select(.key | test("^[A-Za-z_][A-Za-z0-9_]*$")) | "\(.key)\t\(.value | tostring | @base64)"'
+            while IFS=$'\t' read -r key value; do
+              [ -n "$key" ] || continue
+              value=$(printf '%s' "$value" | base64 -d)
+              while IFS= read -r line; do
+                [ -z "$line" ] || echo "::add-mask::$line"
+              done <<<"$value"
+              export "$key=$value"
+            done < <(printf '%s' "$SECRETS" | jq -r "$to_env")
+          fi
+          command=$COMMAND
+          unset SECRETS COMMAND
+          bash -euo pipefail -c "$command" </dev/null
+
+      # GitHub drops a job output that holds a secret of this job.
+      - name: Collect the fix
+        id: collect
+        env:
+          REPO_DIR: repo
+          SUMMARY_FILE: ${{ runner.temp }}/cd-fixer-summary
+          COST_FILE: ${{ runner.temp }}/cd-fixer-cost
+        run: node .cd-kit/scripts/ai-fixer.mjs collect
+
+  publish:
+    needs: [scope, fix]
+    if: ${{ !cancelled() && needs.scope.result == 'success' && (needs.scope.outputs.fix == 'true' || needs.scope.outputs.stop == 'true') }}
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - *kit
+      - *pull
+      - *detect
+      - *node
+      - *corepack
+      - *bun
+
+      - name: Check the fix
+        id: apply
+        env:
+          REPO_DIR: repo
+          CHANGED: ${{ needs.fix.outputs.changed }}
+          PATCH: ${{ needs.fix.outputs.patch }}
+        run: node .cd-kit/scripts/ai-fixer.mjs apply
+
+      # Before the App signs in, and without the packages' scripts.
+      - name: Write the lockfile
+        if: steps.apply.outputs.manifest == 'true'
+        working-directory: repo/${{ inputs.working-directory }}
+        env:
+          PM: ${{ steps.pm.outputs.name }}
+        run: |
+          case "$PM" in
+            npm)  npm install --package-lock-only --ignore-scripts --no-audit --no-fund ;;
+            pnpm) pnpm install --lockfile-only --ignore-scripts ;;
+            yarn)
+              if [[ "$(yarn --version)" == 1.* ]]; then
+                yarn install --ignore-scripts --non-interactive
+              else
+                YARN_ENABLE_SCRIPTS=false yarn install --mode=update-lockfile
+              fi
+              ;;
+            bun)  bun install --lockfile-only --ignore-scripts ;;
+          esac
+
+      - name: Sign in as the GitHub App
+        id: app
+        if: steps.apply.outputs.apply == 'ok'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ inputs.app-client-id }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      # The comment is written with GITHUB_TOKEN: only github-actions authors
+      # the fixer's comments, so no one else can forge a try.
+      - name: Push the fix, or hand over to a person
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+          REPO_DIR: repo
+          PR: ${{ needs.scope.outputs.pr }}
+          HEAD_SHA: ${{ needs.scope.outputs.sha }}
+          HEAD_REF: ${{ needs.scope.outputs.ref }}
+          TRY: ${{ needs.scope.outputs.try }}
+          MAX_TRIES: ${{ needs.scope.outputs.max-tries }}
+          STOP: ${{ needs.scope.outputs.stop }}
+          FAILED: ${{ needs.scope.outputs.failed }}
+          FIX_RESULT: ${{ needs.fix.result }}
+          PATCH: ${{ needs.fix.outputs.patch }}
+          SUMMARY: ${{ needs.fix.outputs.summary }}
+          COST: ${{ needs.fix.outputs.cost }}
+          APPLY: ${{ steps.apply.outputs.apply }}
+          REASON: ${{ steps.apply.outputs.reason }}
+          LOOK: ${{ steps.apply.outputs.look }}
+        run: node .cd-kit/scripts/ai-fixer.mjs publish

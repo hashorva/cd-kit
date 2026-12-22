@@ -6,6 +6,9 @@ paths:
   .github/workflows/deploy-cloudflare.yml:
     ignore:
       - 'property "workflow_(repository|sha)" is not defined in object type'
+  .github/workflows/ai-fixer.yml:
+    ignore:
+      - 'property "workflow_(repository|sha)" is not defined in object type'
   .github/workflows/ai-review.yml:
     ignore:
       - 'property "workflow_(repository|sha)" is not defined in object type'

@@ -126,6 +126,7 @@ const {
 
 const PR = { owner: "o", repo: "r", number: 42 };
 const HEAD_SHA = "abc123deadbeef4567890123456789012345678";
+const labels = (...names) => ({ listLabelsOnIssue: async () => ({ data: names.map((name) => ({ name })) }) });
 
 test("unstable GraphQL error is recognised from mocked message", () => {
   const err = new Error("GraphqlResponseError: Pull request is in unstable status");
@@ -218,6 +219,7 @@ test("unstable enable falls back to direct merge when required checks are green"
     },
   };
 
+  github.rest.issues = labels("dependencies");
   const outcome = await enableDependabotAutoMerge(github, core, {
     pullRequestId: "PR_1",
     prNumber: PR.number,
@@ -257,6 +259,18 @@ test("direct merge fails clearly when head moves (HTTP 409)", async () => {
   assert.ok(logs.some(([, m]) => /head moved/i.test(m)));
 });
 
+test("a pull request with an AI's fix is left to a person", async () => {
+  const github = {
+    graphql: async () => assert.fail("must not enable auto-merge"),
+    rest: { issues: labels("dependencies", "ai-fix"), pulls: { merge: async () => assert.fail("must not merge") } },
+  };
+  const notices = [];
+  const core = { info() {}, notice: (m) => notices.push(m) };
+  const options = { pullRequestId: "PR_1", prNumber: PR.number, owner: PR.owner, repo: PR.repo };
+  assert.equal(await enableDependabotAutoMerge(github, core, options), "ai-fix");
+  assert.match(notices[0], /a person merges it/);
+});
+
 test("unstable enable still fails when a required check is red", async () => {
   const github = {
     graphql: async (query) => {
@@ -290,7 +304,7 @@ test("unstable enable still fails when a required check is red", async () => {
         },
       };
     },
-    rest: { pulls: { merge: async () => assert.fail("must not merge") } },
+    rest: { issues: labels(), pulls: { merge: async () => assert.fail("must not merge") } },
   };
   await assert.rejects(
     () =>

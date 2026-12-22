@@ -31,6 +31,7 @@ catch_up=0
 notify=0
 keep_prs=0
 ai_review=0
+fixer=0
 app_client_id=""
 update=0
 app_key_file=""
@@ -97,6 +98,13 @@ Options:
                            requires a pass. A blocking review sends the pull request back
                            to draft; a pass marks it ready. Needs the repository secret
                            ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN. Off by default.
+  --fixer                  Experimental. Also write cd-fixer.yml and set the repository
+                           variable CD_FIXER=true: when CI fails on a Dependabot pull
+                           request, an AI fixes the code and pushes, at most three times,
+                           then hands over to a person. It never merges. Needs the App
+                           (--app-client-id) and the login of the AI: for Claude the secret
+                           CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY, for any other
+                           CD_FIXER_COMMAND (README, Another AI). Off by default.
   --force                  Overwrite existing workflow files
   --update                 Re-render the installed cd-kit files from this release:
                            reads the pinned ref, the production branch and the
@@ -129,6 +137,7 @@ while [ $# -gt 0 ]; do
     --notify) notify=1; shift ;;
     --keep-prs-current) keep_prs=1; shift ;;
     --ai-review) ai_review=1; shift ;;
+    --fixer) fixer=1; shift ;;
     --force) force=1; shift ;;
     --dry-run) dry_run=1; shift ;;
     --update) update=1; shift ;;
@@ -157,6 +166,7 @@ if [ "$update" -eq 1 ]; then
     notify_list=$(sed -n '/^    workflows:/,/^    types:/{/^    types:/!p;}' "$target/.github/workflows/cd-notify.yml")
   fi
   [ ! -f "$target/.github/workflows/cd-keep-prs-current.yml" ] || keep_prs=1
+  [ ! -f "$target/.github/workflows/cd-fixer.yml" ] || fixer=1
   force=1
 fi
 
@@ -361,6 +371,7 @@ templates="$TEMPLATES"
 [ "$catch_up" -eq 1 ] && templates="$templates cd-catch-up.yml"
 [ "$notify" -eq 1 ] && templates="$templates cd-notify.yml"
 [ "$keep_prs" -eq 1 ] && templates="$templates cd-keep-prs-current.yml"
+[ "$fixer" -eq 1 ] && templates="$templates cd-fixer.yml"
 
 dest_dir="$target/.github/workflows"
 for name in $templates; do
@@ -407,6 +418,10 @@ fi
 if [ "$ai_review" -eq 1 ]; then
   variables="${variables:+$variables
 }CD_REVIEW=true"
+fi
+if [ "$fixer" -eq 1 ]; then
+  variables="${variables:+$variables
+}CD_FIXER=true"
 fi
 
 repo_name() {
@@ -496,6 +511,16 @@ EOF
      With the App (--app-client-id), CD_REVIEW_AUTO_MERGE=true also turns on
      auto-merge for pull requests that are not critical. Rules of your own for
      the reviewer go in .github/ai-review-prompt.md.
+EOF
+  fi
+  if [ "$fixer" -eq 1 ]; then
+    cat >&2 <<EOF
+  AI fixer (experimental): it starts once cd-fixer.yml is on $branch. It needs the
+     App (--app-client-id) and the repository secret CLAUDE_CODE_OAUTH_TOKEN or
+     ANTHROPIC_API_KEY. For another AI, set the variable CD_FIXER_COMMAND and the
+     secret CD_FIXER_SECRETS (README, Another AI). To try it on a pull request that
+     is already red:
+       gh workflow run cd-fixer.yml -f pull-request=<number>
 EOF
   fi
 fi

@@ -35,6 +35,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const RISKY_LABEL = "risky";
+/** On a pull request that holds an AI's fix (ai-fixer.mjs). It is always critical, so a person merges it. */
+export const FIX_LABEL = "ai-fix";
 /** Added after max-rounds blocking reviews in a row: reviews stop until a person removes it. */
 export const HALT_LABEL = "needs-human";
 export const MAX_ROUNDS = 5;
@@ -308,7 +310,8 @@ export function scope({ pr, eventSha, files, commits, comments, runAttempt = 1, 
 	const lines = (files ?? []).reduce((sum, f) => sum + (Number(f.additions) || 0) + (Number(f.deletions) || 0), 0);
 	const paths = (files ?? []).flatMap((f) => [f.filename, f.previous_filename].filter(Boolean));
 	const riskyPath = paths.find((path) => config.risky.some((re) => re.test(path)));
-	if (pr.labels.includes(RISKY_LABEL)) why = `labelled ${RISKY_LABEL}`;
+	const label = [RISKY_LABEL, FIX_LABEL].find((name) => pr.labels.includes(name));
+	if (label) why = `labelled ${label}`;
 	else if (!files) why = "the changed files could not be listed (fail safe)";
 	else if (riskyPath) why = `touches ${riskyPath}`;
 	else if (lines > config.maxLines) why = `${lines} changed lines, more than ${config.maxLines}`;
@@ -463,9 +466,9 @@ export function renderPullRequest({ title, body, issues }) {
 
 // --- GitHub ---------------------------------------------------------------------------
 
-const message = (error) => (error instanceof Error ? error.message : String(error));
+export const message = (error) => (error instanceof Error ? error.message : String(error));
 
-function github(env) {
+export function github(env) {
 	const api = env.GITHUB_API_URL || "https://api.github.com";
 	const headers = (accept) => ({
 		authorization: `Bearer ${env.GH_TOKEN}`,

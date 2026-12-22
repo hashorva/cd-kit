@@ -21,17 +21,18 @@ const ACTIONS_APP = 15368; // GitHub Actions, so that only a workflow can report
 const DEPLOY_SECRETS = ["CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"];
 const ENVIRONMENT_SECRETS = [...DEPLOY_SECRETS, "CD_DEPLOY_SECRETS", "CD_MIGRATE_SECRETS"];
 const REVIEW_KEYS = ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"];
-const KIT_SECRETS = [...ENVIRONMENT_SECRETS, "CD_APP_PRIVATE_KEY", ...REVIEW_KEYS];
+const KIT_SECRETS = [...ENVIRONMENT_SECRETS, "CD_APP_PRIVATE_KEY", "CD_FIXER_SECRETS", ...REVIEW_KEYS];
 /** Every CD_* variable cd-kit reads (tests/doctor.test.mjs compares this with the workflows). */
 export const KIT_VARIABLES = [
-  "CD_APP_CLIENT_ID", "CD_BUILD_OUTPUT", "CD_DEPLOY_ENABLED", "CD_MIGRATE", "CD_MIGRATE_COMMAND",
+  "CD_APP_CLIENT_ID", "CD_BUILD_OUTPUT", "CD_DEPLOY_ENABLED", "CD_FIXER", "CD_FIXER_COMMAND",
+  "CD_FIXER_MAX_TRIES", "CD_FIXER_MODEL", "CD_MIGRATE", "CD_MIGRATE_COMMAND",
   "CD_MIGRATIONS_ALLOW", "CD_MIGRATIONS_PATHS", "CD_NODE_VERSION_FILE", "CD_REVIEW", "CD_REVIEW_AUTO_MERGE",
   "CD_REVIEW_CRITICAL_MODEL", "CD_REVIEW_MAX_LINES", "CD_REVIEW_MAX_ROUNDS", "CD_REVIEW_MERGE_METHOD",
   "CD_REVIEW_MODEL", "CD_REVIEW_RISKY_PATHS", "CD_REVIEW_SKIP_AUTHORS", "CD_RUNS_ON", "CD_SMOKE_PATHS",
   "CD_SMOKE_URL", "CD_TEST_SCRIPTS", "CD_UPDATE_AUTO_MERGE", "CD_WORKING_DIRECTORY",
 ];
 /** Files install.sh writes, and files copied by hand from templates/. */
-const INSTALLED = ["cd.yml", "cd-kit-update.yml", "cd-catch-up.yml", "cd-notify.yml", "cd-keep-prs-current.yml"];
+const INSTALLED = ["cd.yml", "cd-kit-update.yml", "cd-catch-up.yml", "cd-notify.yml", "cd-keep-prs-current.yml", "cd-fixer.yml"];
 const COPIED = ["dependabot-auto-merge.yml", "cd-catch-up-event.yml"];
 
 // --- GitHub ------------------------------------------------------------------
@@ -383,6 +384,16 @@ export function diagnose(s, { runsOn = null, now = Date.now() } = {}) {
       if (REVIEW_KEYS.some((n) => has(secrets, n))) ok("the AI review has a key");
       else problem("CD_REVIEW is on without a key, so no pull request can pass gate", `gh secret set ANTHROPIC_API_KEY -R ${s.repo}`);
     });
+  }
+  if (value("CD_FIXER") === "true") {
+    if (!s.files["cd-fixer.yml"]) problem("CD_FIXER is on but cd-fixer.yml is not installed, so nothing fixes a red pull request", "Install with --fixer (README, ai-fixer.yml)");
+    using("the AI fixer's key", s.secrets, (secrets) => {
+      if (value("CD_FIXER_COMMAND")) ok("the AI fixer runs a command of its own");
+      else if (REVIEW_KEYS.some((n) => has(secrets, n))) ok("the AI fixer has a key");
+      else problem("CD_FIXER is on without an AI, so the fixer does nothing", [`gh secret set CLAUDE_CODE_OAUTH_TOKEN -R ${s.repo}`, "(or ANTHROPIC_API_KEY, or CD_FIXER_COMMAND for another AI)"]);
+    });
+  } else if (s.files["cd-fixer.yml"]) {
+    using("whether the AI fixer is on", s.variables, () => advice("cd-fixer.yml is installed but CD_FIXER is not true, so it does nothing", setVariable("CD_FIXER", "true")));
   }
   const merges = s.files["dependabot-auto-merge.yml"] ? "dependabot-auto-merge.yml" : ["CD_REVIEW_AUTO_MERGE", "CD_UPDATE_AUTO_MERGE"].find((n) => value(n) === "true");
   if (merges && s.autoMerge === undefined) add("unknown", "whether the repository allows auto-merge", "needs an administrator's login");

@@ -44,18 +44,20 @@ flowchart TD
     direction TB
     a1("🤖 planned: the agent posts the deployment plan<br/>before coding; the review checks the pull request against it")
     a2("🤖 in use: coding agents write the code<br/>planned: each written rule becomes a CI check")
+    a3("🤖 built: AI fixer repairs red Dependabot pull requests<br/>and pushes, at most 3 tries · a person merges")
     a4("🤖 built: AI review loop, required by gate<br/>blocks: back to draft with findings, the agent fixes and pushes<br/>passes: marked ready · 5 blocks in a row: a person decides")
     a5("🤖 built: a passing review turns on auto-merge<br/>(critical pull requests: a person merges)")
     a6("🤖 planned: on-call agent watches after a merge at night<br/>and opens the smallest revert first")
     a8("🤖 planned: release agent proposes the next ramp step<br/>from the metrics; a person approves it")
     a9("🤖 planned: cleanup agent opens the flag-removal pull request")
     a10("🤖 planned: retrospective agent reads the scorecard<br/>and proposes the one check to add")
-    a1 ~~~ a2 ~~~ a4 ~~~ a5 ~~~ a6 ~~~ a8 ~~~ a9 ~~~ a10
+    a1 ~~~ a2 ~~~ a3 ~~~ a4 ~~~ a5 ~~~ a6 ~~~ a8 ~~~ a9 ~~~ a10
   end
 
   s10 -. "the next issue" .-> s1
   s1 -.- a1
   s2 -.- a2
+  s3 -.- a3
   s4 -.- a4
   s5 -.- a5
   s6 -.- a6
@@ -77,7 +79,7 @@ flowchart TD
   classDef aiplanned fill:#f5f3ff,stroke:#a78bfa,color:#4c1d95,stroke-dasharray:5 4
   class s2,s3,s4,s5,s6,s7,k1 partly
   class s1,s8,s9,s10,k2 missing
-  class a2,a4,a5,k3 aibuilt
+  class a2,a3,a4,a5,k3 aibuilt
   class a1,a6,a8,a9,a10,k4 aiplanned
 ```
 
@@ -90,7 +92,7 @@ cd-kit is a standard, not a menu. Every repository that uses it is built, checke
 1. **Workflows come from cd-kit.** The repository holds only the caller files from `templates/`, pinned to `@v0` (one repository may be the [trial repository](#trial-repository), pinned to `@v0-next`). Repositories differ only in inputs and repository variables, never in copied workflow logic. A need the kit does not cover is added to cd-kit, not to one repository. Improvements flow both ways: a better workflow found in one repository goes up into cd-kit as a pull request, is tested there and released, and the release opens an update pull request in every repository that uses cd-kit (see Updates).
 2. **Everything it needs moves with it.** A transfer keeps a repository's files, repository variables, environments with their secrets, and rulesets. Use nothing else:
    - Deploy secrets (`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, and `CD_DEPLOY_SECRETS` for the repository's own deploy scripts, and `CD_MIGRATE_SECRETS` for its `migrate:ci` script alone, such as its database URL) on the `production` environment (and `preview`, if the repository has one), never as repository secrets. Only the production branch and `v*.*.*` tags can use the `production` environment. The account ID is no credential, so it may be a repository variable instead.
-   - Settings in repository variables: `CD_RUNS_ON`, `CD_WORKING_DIRECTORY`, `CD_NODE_VERSION_FILE`, `CD_TEST_SCRIPTS`, `CD_BUILD_OUTPUT`, `CD_SMOKE_URL`, `CD_DEPLOY_ENABLED`, `CD_MIGRATE` (a `migrate:ci` script writes to the database only with `true`), `CD_MIGRATE_COMMAND`, `CD_MIGRATIONS_PATHS` and `CD_MIGRATIONS_ALLOW`, `CD_APP_CLIENT_ID`, and `CD_REVIEW` with the `CD_REVIEW_*` settings of the AI review; the App key in the repository secret `CD_APP_PRIVATE_KEY`, and the AI review's key in `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`.
+   - Settings in repository variables: `CD_RUNS_ON`, `CD_WORKING_DIRECTORY`, `CD_NODE_VERSION_FILE`, `CD_TEST_SCRIPTS`, `CD_BUILD_OUTPUT`, `CD_SMOKE_URL`, `CD_DEPLOY_ENABLED`, `CD_MIGRATE` (a `migrate:ci` script writes to the database only with `true`), `CD_MIGRATE_COMMAND`, `CD_MIGRATIONS_PATHS` and `CD_MIGRATIONS_ALLOW`, `CD_APP_CLIENT_ID`, `CD_REVIEW` with the `CD_REVIEW_*` settings of the AI review, and `CD_FIXER` with the `CD_FIXER_*` settings of the AI fixer; the App key in the repository secret `CD_APP_PRIVATE_KEY`, the key of the AI review and of the fixer in `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`, and the keys of another fixer AI in `CD_FIXER_SECRETS`.
    - Branch rules as repository rulesets: the production branch requires the `gate` check. With the AI review on, `gate` also requires it, so the ruleset stays the same.
    - No organization-level secrets or variables, no personal access tokens and no runners registered on the repository. None of them move with a transfer.
 3. **Runners by label only.** Private repositories run on the owner's self-hosted labels, served by an ephemeral pool that registers one runner per job. Any owner can connect the same pool, so no runner is tied to one repository. Public repositories run on GitHub-hosted runners. Deploys use the owner's included hosted minutes first and then the self-hosted labels: `cd.yml` asks `pick-runner.yml`, in parallel with CI.
@@ -106,7 +108,7 @@ Known gaps in cd-kit, to be replaced:
 - `doctor.mjs` runs when someone starts it. Nothing checks the settings of a repository on a schedule yet.
 - Caller files copied by hand (`dependabot-auto-merge.yml`, `cd-catch-up-event.yml`) carry hand-filled values and are not updated automatically.
 - A release is tried on one repository, with that repository's own settings and optional files. What it does not use is not tried: with a trial repository that is not an EmDash site, a fault in the EmDash migrations still reaches the others first. The AI review is not tried either, because it skips update pull requests. A release that changes no caller file starts no pull request, so its pull-request jobs are not tried.
-- `ai-review.yml` accepts `CLAUDE_CODE_OAUTH_TOKEN`, which is tied to one person's Claude account. An `ANTHROPIC_API_KEY` from the organization's own Anthropic account removes that tie; switch once its cost is known.
+- `ai-review.yml` and `ai-fixer.yml` accept `CLAUDE_CODE_OAUTH_TOKEN`, which is tied to one person's Claude account. An `ANTHROPIC_API_KEY` from the organization's own Anthropic account removes that tie; switch once its cost is known.
 
 ## How it works
 
@@ -289,7 +291,9 @@ flowchart LR
     direction TB
     policy("inline policy gate<br/>(bash in workflow, no checkout)") --> allow{"merge?"}
     allow -- no --> refuse(["refuse, exit 0"])
-    allow -- yes --> enable("enablePullRequestAutoMerge<br/>or direct merge at checked<br/>head sha when unstable")
+    allow -- yes --> aifix{"labelled ai-fix?"}
+    aifix -- yes --> byperson(["left alone:<br/>a person merges"])
+    aifix -- no --> enable("enablePullRequestAutoMerge<br/>or direct merge at checked<br/>head sha when unstable")
   end
 
   callwf --> policy
@@ -302,9 +306,9 @@ flowchart LR
   classDef decision fill:#fef3c6,stroke:#e17100,color:#7b3306
   classDef event fill:#f1f5f9,stroke:#62748e,color:#1d293d
   classDef refused fill:#ffe4e6,stroke:#ec003f,color:#8b0836
-  class depbot,allow decision
+  class depbot,allow,aifix decision
   class meta,callwf,policy,enable deploy
-  class pr,skip,refuse,checks,merged,gap event
+  class pr,skip,refuse,byperson,checks,merged,gap event
 ```
 
 Merges made with `GITHUB_TOKEN` do not start your `push` workflows on the base branch. Copy `templates/cd-catch-up-event.yml` for event-driven catch-up after Dependabot PR CI, or use `install.sh --catch-up` for hourly `templates/cd-catch-up.yml`.
@@ -379,6 +383,7 @@ flowchart LR
     cd -. "--catch-up" .-> cu("cd-catch-up.yml<br/>or cd-catch-up-event.yml")
     cd -. "--notify" .-> nt("cd-notify.yml")
     cd -. "--ai-review" .-> ar("repository variable CD_REVIEW=true:<br/>the AI review loop inside cd.yml")
+    cd -. "--fixer" .-> fx("cd-fixer.yml and CD_FIXER=true:<br/>an AI fixes red Dependabot pull requests")
   end
 
   passed -. "install.sh and templates fetched at vX" .-> run
@@ -389,7 +394,7 @@ flowchart LR
   classDef decision fill:#fef3c6,stroke:#e17100,color:#7b3306
   classDef refused fill:#ffe4e6,stroke:#ec003f,color:#8b0836
   class cut,back,release,passed,major release
-  class run,hosted,selfhosted,cd,cu,nt,ar install
+  class run,hosted,selfhosted,cd,cu,nt,ar,fx install
   class runner,visibility,detect,tested,trial,newfiles,fits decision
   class refused,untested,kept,forward refused
 ```
@@ -487,6 +492,7 @@ Then:
 | `--catch-up` | off | also write hourly `cd-catch-up.yml` (see below); event-driven `cd-catch-up-event.yml` is copied from `templates/` |
 | `--notify` | off | also write `cd-notify.yml` (see below) |
 | `--ai-review` | off | experimental: set `CD_REVIEW=true`, so pull requests go through the AI review loop after CI and `gate` requires a pass (see [`ai-review.yml`](#ai-reviewyml-experimental)) |
+| `--fixer` | off | experimental: also write `cd-fixer.yml` and set `CD_FIXER=true`, so an AI repairs red Dependabot pull requests (see [`ai-fixer.yml`](#ai-fixeryml-experimental)) |
 | `--force` | | overwrite an existing `cd.yml` (use to upgrade) |
 | `--update` | | re-render the installed files with their own ref, branch and options; implies `--force`, sets no variables (used by `cd-kit-update.yml`) |
 | `--dry-run` | | print instead of writing |
@@ -689,7 +695,7 @@ Inputs: `branch` (`main`), `workflow` (`cd.yml`, used when `workflows` is empty)
 
 ### `dependabot-auto-merge.yml`
 
-Enables GitHub auto-merge with a **merge commit** for Dependabot pull requests when policy allows: patch and minor updates in any dependency group; semver-major updates only for groups listed in `major-ok-groups`. The job runs only when `author` is `dependabot[bot]`; policy is **inline bash** in the reusable workflow (no checkout of the PR or cd-kit). Required branch checks and Dependabot's release cooldown still gate the merge. The `auto-merge` job uses `GITHUB_TOKEN` with `contents: write` and `pull-requests: write` (`enablePullRequestAutoMerge` requires both); workflow-level permissions stay `contents: read`. If `enablePullRequestAutoMerge` rejects the pull request for **unstable status** (for example a stale failed run of this same job on the commit) but every **required** check on the head commit is green, the step merges the pull request directly with a merge commit at the head `sha` read in that same check query (fails clearly, without retry, if the head moves with HTTP 409).
+Enables GitHub auto-merge with a **merge commit** for Dependabot pull requests when policy allows: patch and minor updates in any dependency group; semver-major updates only for groups listed in `major-ok-groups`. A pull request labelled `ai-fix`, which holds a fix by the [AI fixer](#ai-fixeryml-experimental), is left to a person. The job runs only when `author` is `dependabot[bot]`; policy is **inline bash** in the reusable workflow (no checkout of the PR or cd-kit). Required branch checks and Dependabot's release cooldown still gate the merge. The `auto-merge` job uses `GITHUB_TOKEN` with `contents: write` and `pull-requests: write` (`enablePullRequestAutoMerge` requires both); workflow-level permissions stay `contents: read`. If `enablePullRequestAutoMerge` rejects the pull request for **unstable status** (for example a stale failed run of this same job on the commit) but every **required** check on the head commit is green, the step merges the pull request directly with a merge commit at the head `sha` read in that same check query (fails clearly, without retry, if the head moves with HTTP 409).
 
 Merges completed via `GITHUB_TOKEN` do not trigger `push` workflows on the base branch. Copy `templates/cd-catch-up-event.yml` for event-driven catch-up after Dependabot merges, or `install.sh --catch-up` for hourly `templates/cd-catch-up.yml`.
 
@@ -792,7 +798,7 @@ flowchart TD
 ```
 
 - **CI first.** The review runs only once every CI job has passed, so the reviewer never reads code that does not build, and its cost goes to changes that work.
-- **Critical or standard.** A pull request is critical when it touches a risky path, changes more than 400 lines (additions plus deletions), or carries the `risky` label. cd-kit's risky paths are `.github/`, agent instructions (`AGENTS.md`, `CLAUDE.md`, `.claude/` and similar), wrangler configs, `package.json` and lockfiles, migrations and SQL. `CD_REVIEW_RISKY_PATHS` adds a regular expression of the repository's own; it cannot remove cd-kit's. A critical pull request is reviewed with the `opus` alias, the rest with `sonnet`; each alias follows the newest model of its family. If the changed files cannot be listed, the pull request counts as critical.
+- **Critical or standard.** A pull request is critical when it touches a risky path, changes more than 400 lines (additions plus deletions), or carries the label `risky` or `ai-fix`. cd-kit's risky paths are `.github/`, agent instructions (`AGENTS.md`, `CLAUDE.md`, `.claude/` and similar), wrangler configs, `package.json` and lockfiles, migrations and SQL. `CD_REVIEW_RISKY_PATHS` adds a regular expression of the repository's own; it cannot remove cd-kit's. A critical pull request is reviewed with the `opus` alias, the rest with `sonnet`; each alias follows the newest model of its family. If the changed files cannot be listed, the pull request counts as critical.
 - **Not reviewed.** Dependabot, and cd-kit's update pull requests (opened by the repository's App on `cd-kit/update`), as long as every commit is theirs: an agent that pushes onto such a branch gets reviewed. Documentation alone (`docs/`, `README.md`, `CHANGELOG.md`, `CONTRIBUTING.md`) passes without a review unless the pull request is critical. Drafts are reviewed: that is where the loop runs.
 - **The review.** Before the pull request's code is checked out, the workflow writes the prompt: cd-kit's rules ([`scripts/ai-review-prompt.md`](scripts/ai-review-prompt.md)), then the repository's own from `.github/ai-review-prompt.md` at the base commit, so a pull request cannot rewrite its reviewer's instructions. cd-kit's rules check correctness, security, data, whether the change deploys safely on its own (code that needs a migration from the same pull request is blocking, ch. 10), weakened gates, tests, and whether the change does what its issue asks. The reviewer reads the diff, the description and the issues the pull request closes. It can read the checkout and leave inline comments, nothing else, and it answers with a structured verdict: `pass` or `block`, with findings.
 - **Rounds that converge.** Each review after a block is the next round. The reviewer gets the previous review and what changed since that commit. It first checks the previous blocking findings and lists the ones this commit fixes ("Fixed since the last review"); one that still stands stays blocking. It reports every blocking finding at once, so the author fixes them in one push, and it blocks on code it already read only for a real defect, not a preference. After `CD_REVIEW_MAX_ROUNDS` (5) blocking reviews in a row, the pull request is labelled `needs-human` and reviews stop: `gate` fails until a person removes the label and pushes or re-runs the workflow, which starts the rounds again.
@@ -847,6 +853,122 @@ What it does not stop:
 
 **Experimental.** It becomes part of the default install only after a repository has run it for two weeks with every pull request reviewed before its merge, real findings, rounds that end in a pass without a person stepping in, and no false block that a person had to work around. That change is a major release.
 
+### `ai-fixer.yml` (experimental)
+
+A Dependabot pull request that breaks something stays red until someone looks at it. With the fixer on, an AI looks first: it reads the failed CI log, corrects the code and pushes, and CI runs again. If CI is still red, it tries again from the new log. After three tries, or as soon as it finds nothing it may fix, it says why on the pull request, adds the label `needs-human` and stops. It never merges, and it is off by default.
+
+```mermaid
+%%{init: {"theme": "base", "themeVariables": {"fontFamily": "ui-sans-serif, system-ui, sans-serif", "lineColor": "#62748e", "primaryTextColor": "#0f172b", "edgeLabelBackground": "#f1f5f9", "clusterBkg": "#f8fafc", "clusterBorder": "#cad5e2", "titleColor": "#314158"}}}%%
+flowchart TD
+  red(["cd fails on a Dependabot pull request,<br/>or you start cd-fixer.yml with its number"]) --> on{"CD_FIXER=true?"}
+  on -- no --> off(["nothing happens"])
+  on -- yes --> scope
+
+  subgraph wf ["ai-fixer.yml (called by cd-fixer.yml)"]
+    direction TB
+    scope{"scope: may it try?"}
+    scope -- yes --> read("fix, with no write access:<br/>failed logs, diff, earlier tries,<br/>packages installed but never run")
+    read --> which{"CD_FIXER_COMMAND set?"}
+    which -- no --> claude("Claude: file tools in the checkout only")
+    which -- yes --> other("your command, with the keys<br/>of CD_FIXER_SECRETS")
+    claude --> patch("a patch and an explanation")
+    other --> patch
+    patch --> check{"publish, with no AI in it:<br/>is the patch allowed?"}
+    check -- yes --> push("lockfile written, label ai-fix,<br/>auto-merge off, pushed by the App")
+  end
+
+  scope -- "a person pushed, the branch moved on,<br/>it is labelled needs-human, or no App or AI is set up" --> back(["it stands back"])
+  scope -- "three fixes, still red" --> human
+  patch -- "it changed nothing" --> human
+  check -- "no: a workflow, a test skipped,<br/>a new package, deploy settings, …" --> human
+  push --> ci{"CI runs on the fix"}
+  ci -- "red again" --> red
+  ci -- green --> person(["a person reads it and merges"])
+  human(["labelled needs-human, with the reason:<br/>a person decides"])
+
+  classDef event fill:#f1f5f9,stroke:#62748e,color:#1d293d
+  classDef decision fill:#fef3c6,stroke:#e17100,color:#7b3306
+  classDef ci fill:#dff2fe,stroke:#0084d1,color:#024a70
+  classDef deploy fill:#d0fae5,stroke:#009966,color:#004f3b
+  classDef refused fill:#ffe4e6,stroke:#ec003f,color:#8b0836
+  class red,off,back event
+  class on,scope,which,check,ci decision
+  class read,claude,other,patch,push ci
+  class person deploy
+  class human refused
+```
+
+- **Which pull requests.** Dependabot's, from this repository, into the production branch, red on their newest commit. If anyone else pushed a commit to the branch, the fixer leaves it to them; merging the base branch in is fine. cd-kit's own update pull requests are never touched.
+- **What the AI gets.** The full log of each failed job, the diff without lockfiles, the pull request's text with its release notes, its own earlier fixes, and the AI review if that is what blocked. The updated packages are installed for it to read, with their install scripts off. None of their code runs next to the AI's login. CI is what runs it.
+- **What a fix may change.** A fixed script checks the patch, not the AI. It refuses a patch that touches `.github/`, agent instructions, wrangler and other deploy settings, migrations and SQL, environment files, or package manager and git settings; that deletes or skips a test or adds an ignore comment; that adds a package or changes anything in `package.json` but versions; or that is larger than 20 files or 400 lines. A refused patch is not pushed. It is shown in the comment, for a person to take over. cd-kit writes the lockfile itself.
+- **Who may do what.** The job with the AI has no write access and never sees the App's key. The job that pushes has no AI in it and treats the patch as untrusted.
+- **A person merges.** Before it pushes, the fixer turns auto-merge off and adds the label `ai-fix`. `dependabot-auto-merge.yml` leaves a pull request with that label alone, and the AI review counts it as critical. If Dependabot later replaces the branch, the label stays; remove it to let auto-merge work again.
+- **Its memory.** Each try is one comment written by `github-actions`; its first line records the commit and the try. Comments by anyone else do not count. Removing `needs-human` starts the tries again.
+- **When the fixer itself fails** (no login, no quota, a crash), its run is red in the Actions tab, and the pull request gets no comment and no label. Re-run it.
+
+To turn it on, run `install.sh --fixer`. It writes `cd-fixer.yml` and sets `CD_FIXER=true`. Then:
+
+1. Use the repository's App (`CD_APP_CLIENT_ID`, `CD_APP_PRIVATE_KEY`; Contents and Pull requests: read and write). A push made with `GITHUB_TOKEN` would not start CI, so the fixer does nothing without the App.
+2. For Claude, add the repository secret `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) or `ANTHROPIC_API_KEY`. The API key wins when both are set. Any other AI: see below.
+3. Merge `cd-fixer.yml` into the production branch; GitHub starts it only from there. To try it on a pull request that is already red: `gh workflow run cd-fixer.yml -f pull-request=<number>`.
+
+Each comment names the cost of its try at API prices, when the AI reports one. One try with Claude stops at $5.
+
+#### Another AI
+
+Claude is the default, not a requirement. Choosing which pull request, gathering the logs, checking the patch, counting tries, pushing and commenting are cd-kit's, and the same for every AI. To use another one, set two things on the repository:
+
+- the variable `CD_FIXER_COMMAND`: the shell command that starts it;
+- the secret `CD_FIXER_SECRETS`: a JSON object **on one line** with its keys. The command gets them as environment variables, and nothing else in cd-kit does. It gets no GitHub token and not Claude's login.
+
+```sh
+gh variable set CD_FIXER_COMMAND --body 'npx --yes <agent>@<exact version> <its options> < "$CD_FIXER_PROMPT_FILE" > "$CD_FIXER_SUMMARY_FILE"'
+gh secret set CD_FIXER_SECRETS   # {"<NAME OF ITS KEY>": "<key>"}
+```
+
+The command is any program that keeps this contract:
+
+| | |
+| --- | --- |
+| It starts in | a checkout of the pull request, packages installed |
+| `CD_FIXER_PROMPT_FILE` | the task, as text; it names the log and diff files to read |
+| `CD_FIXER_MODEL` | the repository variable of that name, or empty |
+| It answers by | editing files in that folder; changing nothing means "a person has to decide" |
+| `CD_FIXER_SUMMARY_FILE` | where it writes its last message, which goes into the comment |
+| `CD_FIXER_COST_FILE` | optional: the cost in dollars, a plain number |
+| It ends with | exit status 0, within 30 minutes |
+
+Delete `CD_FIXER_COMMAND` to go back to Claude. Three things to know:
+
+- Only Claude has a ready-made agent (`agents/claude`), and it is the only one tested here against the real program. For any other, this repository tests the contract with a stand-in.
+- Claude runs in a mode without a shell, where its file tools refuse every path outside the checkout, so text in a release note cannot make it send its login anywhere. With your own command, that protection is yours to choose: use the agent's sandbox, and pin its version.
+- An agent that can run commands can leave something behind on the machine. Use it only on runners that are new for every job, as the standard asks.
+
+Optional repository variables: `CD_FIXER_COMMAND`, `CD_FIXER_MODEL`, `CD_FIXER_MAX_TRIES`.
+
+| Input | Default | |
+| --- | --- | --- |
+| `runs-on` | `"ubuntu-latest"` | JSON runner spec |
+| `pull-request` | | number of the pull request; empty: the one whose CI run started the workflow |
+| `base-branch` | | only pull requests into this branch; empty: any |
+| `working-directory` | `.` | folder with `package.json` and the lockfile |
+| `node-version-file` | | file that names the Node.js version; empty: 24 |
+| `command` | | another AI instead of Claude |
+| `model` | `opus` for Claude | passed on as `CD_FIXER_MODEL` |
+| `max-tries` | `3` | fixes pushed in a row before `needs-human`, 1 to 10 |
+| `app-client-id` | | client ID of the repository's App |
+
+| Secret | Needed | |
+| --- | --- | --- |
+| `ANTHROPIC_API_KEY` | for Claude, one of the two | used when set |
+| `CLAUDE_CODE_OAUTH_TOKEN` | for Claude, one of the two | used when no API key is set |
+| `CD_FIXER_SECRETS` | if `command` needs keys | JSON object on one line |
+| `APP_PRIVATE_KEY` | yes | the App's private key |
+
+What it does not stop: a fix can be wrong and still pass CI, and an edited test or check setting can hide that. The comment lists changed tests and check settings first. That is why a person merges.
+
+**Experimental.** It becomes a recommended option only after a repository has run it on real red pull requests, with fixes a person merged unchanged, none that hid a problem, and a known cost for each.
+
 ### `pick-runner.yml`
 
 For **private** repos: spend the included GitHub-hosted minutes first, then fall back to self-hosted. Meant for short jobs such as deploys: checks stay on self-hosted runners. The installed `cd.yml` already calls it for deploys and releases, in parallel with CI; it is skipped for pull requests, public repositories and repositories without `CD_RUNS_ON`. A hand-written caller looks like this:
@@ -883,7 +1005,7 @@ The picker runs on `self-hosted-labels`, never on a hosted runner (hosted jobs r
 
 ## Testing
 
-`self-test.yml` runs on every pull request and push to `main`: shellcheck, actionlint, the `tests/*.sh` suites, a scratch install, and an end-to-end run on GitHub. The end-to-end jobs call `ci.yml` and `deploy-cloudflare.yml` the way `templates/cd.yml` calls them, against `tests/fixtures/app` (two `test-scripts` included), on the `cd-kit-self-test` environment (fake values: secrets `CLOUDFLARE_API_TOKEN`, `CD_DEPLOY_SECRETS`, variable `SELF_TEST_ENV_VAR`; repository variable `CD_SELF_TEST_VAR`). The sample project's scripts fail unless each input a real project needs arrives: repository and environment variables, the named secrets, `GH_TOKEN`, git access. `build-only` is called with checks that fail if they run, and `already-checked.yml` reads the record of an earlier run. A change in how GitHub passes them fails here, not in a repository's first deploy. Pull requests from forks skip the end-to-end jobs (they get no environment secrets).
+`self-test.yml` runs on every pull request and push to `main`: shellcheck, actionlint, the `tests/*.sh` suites, a scratch install, and an end-to-end run on GitHub. The end-to-end jobs call `ci.yml` and `deploy-cloudflare.yml` the way `templates/cd.yml` calls them, against `tests/fixtures/app` (two `test-scripts` included), on the `cd-kit-self-test` environment (fake values: secrets `CLOUDFLARE_API_TOKEN`, `CD_DEPLOY_SECRETS`, variable `SELF_TEST_ENV_VAR`; repository variable `CD_SELF_TEST_VAR`). The sample project's scripts fail unless each input a real project needs arrives: repository and environment variables, the named secrets, `GH_TOKEN`, git access. `build-only` is called with checks that fail if they run, `already-checked.yml` reads the record of an earlier run, and `ai-fixer.yml` is asked about a closed pull request, which it must leave alone. No test here starts a real AI. A change in how GitHub passes them fails here, not in a repository's first deploy. Pull requests from forks skip the end-to-end jobs (they get no environment secrets).
 
 `gate` passes only when every other job of the self-test passed. A skipped job fails it, so a fork's pull request is tested by pushing its branch to this repository. `main` requires `gate` and `readme-flowcharts`, and `vX.Y.Z` tags never move, through the two rulesets in `.github/rulesets/`. Create them once, as an administrator:
 
@@ -960,6 +1082,7 @@ bash tests/notify-failure.sh
 bash tests/keep-prs-current.sh
 bash tests/dependabot-auto-merge.sh
 bash tests/ai-review.sh
+bash tests/ai-fixer.sh
 bash tests/caller-contract.sh
 bash tests/release.sh
 bash tests/doctor.sh

@@ -1,0 +1,8 @@
+{
+  "name": "cd-kit-agent-claude",
+  "private": true,
+  "description": "The Claude Code version that cd-kit's AI fixer starts",
+  "dependencies": {
+    "@anthropic-ai/claude-code": "2.1.348"
+  }
+}

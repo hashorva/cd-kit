@@ -294,6 +294,19 @@ jobs:
                 repo: options.repo,
                 number: options.prNumber,
               };
+              // The AI fixer (ai-fixer.yml) labels a pull request before it pushes its fix:
+              // from then on it is not only Dependabot's change, and a person merges it.
+              const labels = await gh.rest.issues.listLabelsOnIssue({
+                owner: pr.owner,
+                repo: pr.repo,
+                issue_number: pr.number,
+              });
+              if (labels.data.some((label) => label.name === "ai-fix")) {
+                coreApi.notice(
+                  `PR #${pr.number} holds an AI's fix (label ai-fix): a person merges it`,
+                );
+                return "ai-fix";
+              }
               try {
                 await gh.graphql(
                   `mutation($pullRequestId: ID!, $mergeMethod: PullRequestMergeMethod!) {
