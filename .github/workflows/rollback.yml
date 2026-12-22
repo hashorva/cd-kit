@@ -1,0 +1,41 @@
+# Move the vX tag back to an earlier release, so every repository that calls
+# cd-kit at @vX runs that version again from its next workflow run.
+#
+# Run it from main (Actions → rollback → Run workflow) with the version to go back
+# to. It refuses a version that the caller files of a newer release do not work
+# with (scripts/rollback.sh): undo the change with a patch release then. README,
+# Undoing a release.
+name: rollback
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release to go back to, e.g. v0.8.0
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+# Shares the release's group: the two never move the vX tag at the same time.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  rollback:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Move the major tag back
+        env:
+          REF: ${{ github.ref }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          [[ "$REF" == refs/heads/main ]] || { echo "::error::Run from main, not $REF"; exit 1; }
+          bash scripts/rollback.sh "$VERSION"

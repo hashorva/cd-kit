@@ -21,6 +21,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0 # the caller contract reads every release's templates
 
       - name: shellcheck
         run: shellcheck install.sh tests/*.sh scripts/*.sh
@@ -72,6 +73,12 @@ jobs:
 
       - name: migration-alone tests
         run: bash tests/migration-alone.sh
+
+      - name: caller contract tests
+        run: bash tests/caller-contract.sh
+
+      - name: release and rollback tests
+        run: bash tests/release.sh
 
       - name: Templates pass Biome's YAML formatter
         run: bash tests/templates-format.sh
@@ -177,3 +184,24 @@ jobs:
           path: ${{ runner.temp }}/cd-checked
           overwrite: true
           retention-days: 30
+
+  # The one check of this workflow that main requires, as `gate` is in every
+  # repository that uses cd-kit. A job that was skipped fails it too: a fork's pull
+  # request skips the end-to-end jobs, so a maintainer pushes the branch to this
+  # repository to test it.
+  gate:
+    needs: [lint, e2e-ci, e2e-deploy, e2e-build-only, e2e-checked, e2e-record]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every job
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          bad=$(jq -r 'to_entries[] | select(.value.result != "success") | "\(.key): \(.value.result)"' <<<"$NEEDS")
+          if [ -n "$bad" ]; then
+            echo "$bad"
+            echo "::error::not every self-test job passed: $(paste -sd, - <<<"$bad")"
+            exit 1
+          fi
