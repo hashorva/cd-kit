@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed: with `CD_UPDATE_AUTO_MERGE=true` a cd-kit update pull request really merges itself. In v0.13.0 GitHub's client library refused the call because of a variable name, so the run only warned and a person had to merge.
+
 ## v0.13.0 (2026-12-22)
 
 - Added: `doctor.mjs` checks repositories against the standard: the cd-kit files, the ruleset, the `production` environment, where each secret is, the runner labels, the App, and settings that contradict each other and would stop a deploy. It prints how to fix each finding. With `--fix` it makes the changes that only add or turn on something. What the login cannot read is reported as not checked. Runs on Node or Bun. README, "Check a repository".

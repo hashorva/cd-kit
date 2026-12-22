@@ -37,6 +37,13 @@ async function run({ autoMerge = "true", rules = [GATE], settings = {}, open = n
     },
     paginate: async (route, { branch }) => (assert.match(route, /rules\/branches/), assert.equal(branch, "main"), rules),
     graphql: async (query, variables) => {
+      // As @octokit/graphql does: it refuses the first three names and sends none of the others as variables.
+      for (const name of ["method", "query", "url", "baseUrl", "headers", "mediaType", "operationName", "request"]) {
+        if (name in variables) throw new Error(`[@octokit/graphql] "${name}" cannot be used as variable name`);
+      }
+      const declared = [...query.split("{")[0].matchAll(/\$(\w+):/g)].map(([, name]) => name);
+      assert.deepEqual(Object.keys(variables).sort(), declared.sort());
+      for (const name of declared) assert.match(query.slice(query.indexOf("{")), new RegExp(`: \\$${name}\\b`));
       calls.push(["auto-merge", variables]);
       assert.match(query, /enablePullRequestAutoMerge\(/);
       assert.match(query, /expectedHeadOid: \$head/);
@@ -63,7 +70,7 @@ test("true: turns on auto-merge for exactly the commit it pushed", async () => {
   const { did, calls, merge, said } = await run();
   assert.deepEqual(did, ["create", "auto-merge"]);
   assert.match(calls[0][1].body, /merges itself once `gate` passes/);
-  assert.deepEqual(merge, { id: "PR_7", method: "SQUASH", head: "abc123" });
+  assert.deepEqual(merge, { id: "PR_7", mergeMethod: "SQUASH", head: "abc123" });
   assert.match(said.notice.at(-1), /#7 merges itself \(squash\) once gate passes/);
 });
 
@@ -91,7 +98,7 @@ for (const [what, options, expected] of [
   ["linear history", { rules: [GATE, { type: "required_linear_history" }], settings: { allow_squash_merge: false } }, "REBASE"],
   ["two rules", { rules: [GATE, methods("merge", "rebase"), methods("squash", "rebase")] }, "REBASE"],
 ]) {
-  test(`picks a merge method the repository allows: ${what}`, async () => assert.equal((await run(options)).merge.method, expected));
+  test(`picks a merge method the repository allows: ${what}`, async () => assert.equal((await run(options)).merge.mergeMethod, expected));
 }
 
 test("no merge method left: says so, and leaves the pull request", async () => {
