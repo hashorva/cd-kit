@@ -444,6 +444,14 @@ check "--update overwrites changed files" not grep -qF '# stale' "$repo/.github/
 check "--update adds files that are new in cd-kit" test -f "$repo/.github/workflows/cd-kit-update.yml"
 check "--update sets no variables" not grep -q 'repository variable' <<<"$out"
 check "--update adds no catch-up file that was not there" test ! -e "$repo/.github/workflows/cd-catch-up.yml"
+# The trial repository pins @v0-next: --update --ref moves the pin, later updates keep it.
+check "--update --ref moves the pin to v0-next" bash "$installer" --update --ref v0-next --target "$repo"
+check "a later --update keeps v0-next" bash "$installer" --update --target "$repo"
+check "every cd-kit call is at v0-next" python3 -I - "$repo/.github/workflows" <<'PY'
+import pathlib, re, sys
+refs = set(re.findall(r"uses: hashorva/cd-kit/\S+@(\S+)", "".join(p.read_text() for p in pathlib.Path(sys.argv[1]).glob("*.yml"))))
+assert refs == {"v0-next"}, refs
+PY
 expect_err "--update needs an installed cd.yml" bash "$installer" --update --target "$(new_repo)"
 repo=$(new_repo)
 mkdir -p "$repo/.github/workflows"

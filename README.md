@@ -87,7 +87,7 @@ In short: cd-kit ships every merge to production safely, and it has started to p
 
 cd-kit is a standard, not a menu. Every repository that uses it is built, checked and deployed the same way, and stays **portable**: it can move from a personal account to an organization, back again, or to another organization with a plain GitHub transfer, and keep working with no change to its files or settings. A repository follows the standard when all of this holds:
 
-1. **Workflows come from cd-kit.** The repository holds only the caller files from `templates/`, pinned to `@v0`. Repositories differ only in inputs and repository variables, never in copied workflow logic. A need the kit does not cover is added to cd-kit, not to one repository. Improvements flow both ways: a better workflow found in one repository goes up into cd-kit as a pull request, is tested there and released, and the release opens an update pull request in every repository that uses cd-kit (see Updates).
+1. **Workflows come from cd-kit.** The repository holds only the caller files from `templates/`, pinned to `@v0` (one repository may be the [trial repository](#trial-repository), pinned to `@v0-next`). Repositories differ only in inputs and repository variables, never in copied workflow logic. A need the kit does not cover is added to cd-kit, not to one repository. Improvements flow both ways: a better workflow found in one repository goes up into cd-kit as a pull request, is tested there and released, and the release opens an update pull request in every repository that uses cd-kit (see Updates).
 2. **Everything it needs moves with it.** A transfer keeps a repository's files, repository variables, environments with their secrets, and rulesets. Use nothing else:
    - Deploy secrets (`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, and `CD_DEPLOY_SECRETS` for the repository's own deploy scripts, such as its database URL) on the `production` environment (and `preview`, if the repository has one), never as repository secrets.
    - Settings in repository variables: `CD_RUNS_ON`, `CD_WORKING_DIRECTORY`, `CD_NODE_VERSION_FILE`, `CD_TEST_SCRIPTS`, `CD_BUILD_OUTPUT`, `CD_SMOKE_URL`, `CD_DEPLOY_ENABLED`, `CD_MIGRATE` (a `migrate:ci` script writes to the database only with `true`), `CD_MIGRATE_COMMAND`, `CD_MIGRATIONS_PATHS` and `CD_MIGRATIONS_ALLOW`, `CD_APP_CLIENT_ID`, and `CD_REVIEW` with the `CD_REVIEW_*` settings of the AI review; the App key in the repository secret `CD_APP_PRIVATE_KEY`, and the AI review's key in `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`.
@@ -104,7 +104,7 @@ Known gaps in cd-kit, to be replaced:
 - `keep-prs-current.yml` (`token`) still needs a personal access token. `pick-runner.yml` needs one only on a personal account; an organization uses its GitHub App.
 - `install.sh --runner auto` looks for runners registered on the repository.
 - Caller files copied by hand (`dependabot-auto-merge.yml`, `cd-catch-up-event.yml`) carry hand-filled values and are not updated automatically.
-- A release reaches every repository at once. The self-test deploys a sample project with fake Cloudflare values, so the first real deploy of a release is a repository's own. Trying each release on one repository before the `vX` tag moves is the next piece.
+- A release is tried on one repository, with that repository's own caller files and settings. What it does not use is not tried: with a trial repository that is not an EmDash site, a fault in the EmDash migrations still reaches the others first. Its pull-request jobs, such as the AI review, are not tried either.
 - `ai-review.yml` accepts `CLAUDE_CODE_OAUTH_TOKEN`, which is tied to one person's Claude account. An `ANTHROPIC_API_KEY` from the organization's own Anthropic account removes that tie; switch once its cost is known.
 
 ## How it works
@@ -341,7 +341,7 @@ flowchart LR
   class fail refused
 ```
 
-Installing, choosing a runner and releasing tie the two repositories together. Callers pin `@vX`, which the `release` workflow moves to each new `vX.Y.Z` once the self-test passed on `main`, and the `rollback` workflow moves back:
+Installing, choosing a runner and releasing tie the two repositories together. Callers pin `@vX`, which the `release` workflow moves to each new `vX.Y.Z` once the self-test passed on `main` and one repository deployed with it, and the `rollback` workflow moves back:
 
 ```mermaid
 %%{init: {"theme": "base", "themeVariables": {"fontFamily": "ui-sans-serif, system-ui, sans-serif", "lineColor": "#62748e", "primaryTextColor": "#0f172b", "edgeLabelBackground": "#f1f5f9", "clusterBkg": "#f8fafc", "clusterBorder": "#cad5e2", "titleColor": "#314158"}}}%%
@@ -350,9 +350,11 @@ flowchart LR
     direction TB
     cut("push a vX.Y.Z tag,<br/>or run release from main") --> tested{"self-test passed<br/>on main for this commit?"}
     tested -- no --> untested(["refused"])
-    tested -- yes --> release("release.yml")
-    release --> ghrelease("GitHub release vX.Y.Z")
-    release --> major("move the vX tag")
+    tested -- yes --> release("tag vX.Y.Z and<br/>move the vX-next tag")
+    release --> trial{"trial repository (@vX-next):<br/>deployed its live code<br/>with this release?"}
+    trial -- no --> kept(["vX does not move,<br/>vX-next goes back:<br/>release a patch"])
+    trial -- "yes, or none is set" --> ghrelease("GitHub release vX.Y.Z")
+    trial -- "yes, or none is set" --> major("move the vX tag")
     back("run rollback from main<br/>with an earlier vX.Y.Z") --> fits{"do the caller files of every<br/>newer release work with it?"}
     fits -- no --> forward(["refused: undo the change on main,<br/>keep the inputs, release a patch"])
     fits -- yes --> major
@@ -385,8 +387,8 @@ flowchart LR
   classDef refused fill:#ffe4e6,stroke:#ec003f,color:#8b0836
   class cut,back,release,ghrelease,major release
   class run,hosted,selfhosted,cd,cu,nt,ar install
-  class runner,visibility,detect,tested,fits decision
-  class refused,untested,forward refused
+  class runner,visibility,detect,tested,trial,fits decision
+  class refused,untested,kept,forward refused
 ```
 
 ## Updates
@@ -397,7 +399,7 @@ flowchart LR
 %%{init: {"theme": "base", "themeVariables": {"fontFamily": "ui-sans-serif, system-ui, sans-serif", "lineColor": "#62748e", "primaryTextColor": "#0f172b", "edgeLabelBackground": "#f1f5f9", "clusterBkg": "#f8fafc", "clusterBorder": "#cad5e2", "titleColor": "#314158"}}}%%
 flowchart LR
   found(["better workflow found<br/>in one repository"]) --> up("pull request to cd-kit:<br/>tests and a scratch install")
-  up --> rel("release vX.Y.Z<br/>moves vX")
+  up --> rel("release vX.Y.Z: tried on one<br/>repository, then moves vX")
   rel --> notify{"cd-kit notify App<br/>installed on the account?"}
   notify -- yes --> event("starts cd-kit-update.yml<br/>in each repository<br/>that has it")
   notify -- no --> daily("daily run")
@@ -860,12 +862,39 @@ gh api -X POST repos/hashorva/cd-kit/rulesets --input .github/rulesets/releases.
 
 ## Releasing
 
-First merge a pull request that moves the entries under `## Unreleased` in `CHANGELOG.md` to a `## vX.Y.Z (date)` heading. Then either push a `vX.Y.Z` tag, or run the `release` workflow from `main` (Actions → release → Run workflow) with the version; the latter tags the current `main` commit. The workflow refuses a version without its CHANGELOG section (or with entries still under Unreleased), and a commit whose self-test did not pass on `main` (it waits for one that is still running). It then publishes a GitHub release with that section as its notes, and moves the `vX` tag to it, so callers on `@vX` pick it up, then notifies the repositories that run `cd-kit-update.yml` (see Updates).
+First merge a pull request that moves the entries under `## Unreleased` in `CHANGELOG.md` to a `## vX.Y.Z (date)` heading. Then either push a `vX.Y.Z` tag, or run the `release` workflow from `main` (Actions → release → Run workflow) with the version; the latter tags the current `main` commit. The workflow refuses a version without its CHANGELOG section (or with entries still under Unreleased), and a commit whose self-test did not pass on `main` (it waits for one that is still running). It then works in this order:
+
+1. Tags the commit `vX.Y.Z` and moves the `vX-next` tag to it.
+2. **Trial.** Deploys the trial repository with it, and waits.
+3. Moves the `vX` tag, so callers on `@vX` pick it up, and publishes a GitHub release with the changelog section as its notes.
+4. Notifies the repositories that run `cd-kit-update.yml` (see Updates).
+
+### Trial repository
+
+The self-test deploys a sample project with fake Cloudflare values. So that a release's first real deploy is not every repository's at once, one repository pins cd-kit at `@vX-next` and gets each release first. The `release` workflow starts that repository's `cd.yml` on its default branch, which deploys the code that is already live, now with the new cd-kit (`scripts/trial.mjs`). The trial passes only when that run succeeded, when every cd-kit workflow it called was this release's commit, and when a version was really deployed. A run that was held or stood aside proves nothing, so it fails.
+
+Pick a repository with a [dark deploy](#dark-deploy): a version that fails its smoke test then never gets traffic, on a trial too. Set it up once, after the first release that moved `vX-next` (before that the tag does not exist):
+
+1. In that repository, in a pull request, move the pin. It sets no variables, and later updates keep the pin:
+
+   ```sh
+   curl -fsSL https://raw.githubusercontent.com/hashorva/cd-kit/v0-next/install.sh | bash -s -- --update --ref v0-next
+   ```
+2. Install cd-kit's notify App on it (see Updates).
+3. Once that pull request is merged, name it in cd-kit's repository secret `TRIAL_REPOSITORY`. A secret, not a variable, because cd-kit's logs are public:
+
+   ```sh
+   gh secret set TRIAL_REPOSITORY -R hashorva/cd-kit --body <owner>/<repo>
+   ```
+
+Without the secret, a release warns and goes to every repository at once.
+
+**When the trial fails**, `vX` stays where it is, `vX-next` goes back to it, and nothing is published. The trial run in that repository says what failed. If the cause was outside cd-kit, such as an outage, choose "Re-run failed jobs" on the release (refused once a newer version is tagged). Otherwise fix it on `main` and release the next patch: the tag of the failed version stays, without a GitHub release. A new major version needs the trial repository pinned to its own `@vX-next` first.
 
 ### Undoing a release
 
 1. **Stop the harm first.** In a repository that must not deploy now, set `CD_DEPLOY_ENABLED=false`. Its CI and `gate` keep running.
-2. **Roll back.** Run the `rollback` workflow from `main` (Actions → rollback → Run workflow) with the version to go back to. It moves `vX`, and every repository runs that version from its next workflow run. It refuses when the caller files of a newer release would not work with that version (see [Caller contract](#caller-contract)), because every repository that merged the newer update pull request would stop at once. That is the case for most releases that add an input.
+2. **Roll back.** Run the `rollback` workflow from `main` (Actions → rollback → Run workflow) with the version to go back to. It moves `vX` and `vX-next`, and every repository runs that version from its next workflow run. It refuses when the caller files of a newer release would not work with that version (see [Caller contract](#caller-contract)), because every repository that merged the newer update pull request would stop at once. That is the case for most releases that add an input.
 3. **Refused? Release a patch.** Undo the change on `main`, keep the inputs it added, and release `vX.Y.Z+1`.
 4. **Only one repository is affected?** Pin it to the version that worked, in a pull request. Use that version's own installer, so its caller files match it (a newer `install.sh` would write newer files with an old pin). Go back with `--ref vX --force` once the fix is released.
 

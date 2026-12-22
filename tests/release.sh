@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tests what guards a release: the self-test's gate job, scripts/require-tested.sh
-# (with a fake gh) and scripts/rollback.sh (in a clone with its own remote).
+# (with a fake gh), scripts/trial.mjs, and the steps that move tags and
+# scripts/rollback.sh (in a clone with its own remote).
 set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 fails=0
@@ -29,8 +30,19 @@ assert gate["if"] == "always()", "gate runs even when a job failed"
 release = load("release.yml")
 steps = [s.get("name") for s in release["jobs"]["release"]["steps"]]
 tested = steps.index("Require a passing self-test on main")
-assert tested < steps.index("Create tag") < steps.index("Move major tag"), "tested before anything is tagged"
-assert release["permissions"]["actions"] == "read", "release may read the self-test's runs"
+assert tested < steps.index("Create tag"), "tested before anything is tagged"
+assert "Move major tag" not in steps, "vX does not move before the trial"
+assert release["jobs"]["release"]["permissions"]["actions"] == "read", "release may read the self-test's runs"
+jobs = release["jobs"]
+assert jobs["promote"]["needs"] == ["release", "trial"] and "if" not in jobs["promote"], "vX moves only after a passing trial"
+assert "promote" in jobs["notify-downstream"]["needs"], "repositories update only after vX moved"
+back = [s for s in jobs["trial"]["steps"] if s.get("name") == "Put the trial tag back"]
+assert back and back[0]["if"] == "failure() || cancelled()", "a failed trial puts vX-next back"
+deploy = {s.get("name") for s in load("deploy-cloudflare.yml")["jobs"]["deploy"]["steps"]}
+import re
+shipping = re.search(r"DEPLOY_STEPS = \[(.*?)\]", (at.parent.parent / "scripts/trial.mjs").read_text())[1]
+for name in re.findall(r'"(.*?)"', shipping):
+    assert name in deploy, f"trial.mjs looks for the step {name}, which deploy-cloudflare.yml does not have"
 rollback = load("rollback.yml")
 assert rollback["concurrency"] == release["concurrency"], "rollback and release never run together"
 import json
@@ -90,7 +102,10 @@ expect "refuses a cancelled self-test" 1 "ended as cancelled" tested 'completed 
 expect "refuses a commit main never tested" 1 "No self-test ran on main" tested '\n'
 expect "refuses when the self-test does not finish in time" 1 "has not finished" tested 'in_progress - URL\n'
 
-# --- rollback.sh -------------------------------------------------------------
+# --- trial.mjs ---------------------------------------------------------------
+if out=$(node --test "$root/scripts/trial.test.mjs" 2>&1); then pass "trial.mjs unit tests ($(grep -E '^. tests ' <<<"$out" | grep -oE '[0-9]+'))"; else fail "trial.mjs unit tests: $out"; fi
+
+# --- rollback.sh and the trial's tag steps -----------------------------------
 git clone -q --bare "$root" "$tmp/remote.git" 2>/dev/null
 git -C "$tmp/remote.git" fetch -q "$root" '+refs/tags/*:refs/tags/*'
 git clone -q "$tmp/remote.git" "$tmp/kit"
@@ -115,5 +130,29 @@ if [ "$(at v0)" = "$(at v0.9.0)" ]; then pass "a refused rollback moves nothing"
 expect "refuses a version that was never released" 1 "There is no release v0.99.0" back v0.99.0
 expect "refuses a branch" 1 "must look like" back main
 expect "refuses the moving tag itself" 1 "must look like" back v0
+
+next_is() { if [ "$(at v0-next)" = "$(at "$1")" ]; then pass "$2"; else fail "$2"; fi; }
+step() { # step <job> <step name>: runs that step's script of release.yml in the clone
+  python3 -I - "$root/.github/workflows/release.yml" "$1" "$2" > "$tmp/step.sh" <<'PY'
+import sys, yaml
+job = yaml.safe_load(open(sys.argv[1]))["jobs"][sys.argv[2]]
+print(next(s["run"] for s in job["steps"] if s.get("name") == sys.argv[3]))
+PY
+  (cd "$tmp/kit" && TAG="${STEP_TAG:-v0.9.0}" GITHUB_OUTPUT="$tmp/output" bash -e "$tmp/step.sh")
+}
+point v0.8.1
+: > "$tmp/output"
+STEP_TAG=v0.8.0 expect "an old release run again is not tried" 1 "v0.9.0 is newer than v0.8.0" step trial "Move the trial tag"
+expect "the trial moves only v0-next" 0 "" step trial "Move the trial tag"
+next_is v0.9.0 "the remote's v0-next is the new release"
+if [ "$(at v0)" = "$(at v0.8.1)" ]; then pass "v0 has not moved during the trial"; else fail "v0 has not moved during the trial"; fi
+if grep -qx "sha=$(at v0.9.0)" "$tmp/output" && grep -qx channel=v0-next "$tmp/output"; then pass "the trial checks for the release's own commit"; else fail "the trial's outputs: $(cat "$tmp/output")"; fi
+expect "a failed trial puts v0-next back" 0 "" step trial "Put the trial tag back"
+next_is v0.8.1 "the remote's v0-next is where v0 is"
+expect "promote moves v0" 0 "" step promote "Move major tag"
+if [ "$(at v0)" = "$(at v0.9.0)" ]; then pass "the remote's v0 is the new release"; else fail "the remote's v0 is the new release"; fi
+step trial "Move the trial tag" >/dev/null 2>&1
+expect "a rollback takes the trial repository along" 0 "to v0.8.1" back v0.8.1
+next_is v0.8.1 "the remote's v0-next went back with v0"
 
 [ "$fails" -eq 0 ] || { echo "$fails test(s) failed"; exit 1; }

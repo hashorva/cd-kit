@@ -1,5 +1,13 @@
-# Publish a vX.Y.Z GitHub release and move the vX major tag so callers
-# pinned to @vX pick it up.
+# Tag vX.Y.Z, try it on one repository, then publish the GitHub release and move the
+# vX major tag, so callers pinned to @vX pick it up.
+#
+#   release           checks the version, the changelog and the self-test, tags vX.Y.Z
+#   trial             moves vX-next, which the trial repository pins, and deploys that
+#                     repository with it; a failed trial puts vX-next back
+#   promote           moves vX and publishes the GitHub release
+#   notify-downstream starts the update workflow in every repository
+#
+# When a trial failed for a cause that is gone (an outage), "Re-run failed jobs" tries again.
 #
 # Two ways in:
 #   - push a vX.Y.Z tag, or
@@ -17,9 +25,7 @@ on:
         required: true
         type: string
 
-permissions:
-  actions: read
-  contents: write
+permissions: {}
 
 concurrency:
   group: release
@@ -29,6 +35,9 @@ jobs:
   release:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: write
     outputs:
       tag: ${{ steps.version.outputs.tag }}
     steps:
@@ -58,7 +67,7 @@ jobs:
       - name: Check the changelog
         env:
           TAG: ${{ steps.version.outputs.tag }}
-        run: bash scripts/release-notes.sh "$TAG" > "$RUNNER_TEMP/release-notes.md"
+        run: bash scripts/release-notes.sh "$TAG"
 
       # Every repository that calls cd-kit at @vX runs this commit next, so it has
       # passed the self-test on main. Waits for a self-test that is still running.
@@ -81,9 +90,71 @@ jobs:
           git tag -a "$TAG" -m "cd-kit $TAG" "$GITHUB_SHA"
           git push origin "refs/tags/$TAG"
 
-      - name: Move major tag
+  # The self-test deploys a sample project with fake Cloudflare values. This is the
+  # release's first real deploy: one repository's live code, with the new cd-kit.
+  trial:
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.release.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Move the trial tag
+        id: next
+        run: |
+          # Re-running an old failed release must not take anyone back to it.
+          newest=$(git tag -l "${TAG%%.*}.*.*" --sort=-v:refname | sed -n 1p)
+          [ "$newest" = "$TAG" ] || { echo "::error::$newest is newer than $TAG; release a new version instead"; exit 1; }
+          channel="${TAG%%.*}-next"
+          git tag -f "$channel" "$TAG^{commit}"
+          git push -f origin "refs/tags/$channel"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse "$TAG^{commit}")" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy the trial repository with this release
         env:
-          TAG: ${{ steps.version.outputs.tag }}
+          TRIAL_REPOSITORY: ${{ secrets.TRIAL_REPOSITORY }}
+          APP_CLIENT_ID: ${{ vars.DOWNSTREAM_APP_CLIENT_ID }}
+          APP_PRIVATE_KEY: ${{ secrets.DOWNSTREAM_APP_PRIVATE_KEY }}
+          CHANNEL: ${{ steps.next.outputs.channel }}
+          SHA: ${{ steps.next.outputs.sha }}
+        run: node scripts/trial.mjs
+
+      # The trial repository keeps deploying with the version everyone else has. Before
+      # the first release of a major version there is no vX, so vX-next stays.
+      - name: Put the trial tag back
+        if: failure() || cancelled()
+        run: |
+          major="${TAG%%.*}"
+          if git rev-parse -q --verify "refs/tags/$major" >/dev/null; then
+            git tag -f "$major-next" "$major^{commit}"
+            git push -f origin "refs/tags/$major-next"
+          fi
+
+  promote:
+    needs: [release, trial]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.release.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Move major tag
         run: |
           major="${TAG%%.*}"
           git tag -f "$major" "$TAG^{commit}"
@@ -92,8 +163,9 @@ jobs:
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.version.outputs.tag }}
-        run: gh release create "$TAG" --verify-tag --notes-file "$RUNNER_TEMP/release-notes.md"
+        run: |
+          bash scripts/release-notes.sh "$TAG" > "$RUNNER_TEMP/release-notes.md"
+          gh release create "$TAG" --verify-tag --notes-file "$RUNNER_TEMP/release-notes.md"
 
   # Start cd-kit-update.yml in every repository that has it, so each opens its
   # update pull request now instead of at its daily run. Uses a GitHub App
@@ -102,7 +174,7 @@ jobs:
   # workflows, not change code. It reaches every account it is installed on.
   # Owner and repository names are masked: this log is public.
   notify-downstream:
-    needs: release
+    needs: [release, promote]
     if: vars.DOWNSTREAM_APP_CLIENT_ID != ''
     runs-on: ubuntu-latest
     timeout-minutes: 10

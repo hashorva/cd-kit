@@ -21,7 +21,7 @@ Status: ✅ covered · 🟡 partly · 🔴 missing · ⚠️ cd-kit contradicts 
 
 ## How a piece becomes a default
 
-cd-kit is a library that four repositories call through the moving `@v0` tag, so a release reaches all of them at once. The book advises releasing libraries in sensible batches, because every version is an upgrade its consumers must absorb (ch. 5, "Libraries and Frameworks"). It also describes a team that kept its old pipeline running alongside the new one until the new one had proved stable (case study: Maze, "Overcoming Organizational Challenges"). So every new piece follows three steps:
+cd-kit is a library that four repositories call through the moving `@v0` tag. Each release is deployed on one trial repository first (README, [Trial repository](../README.md#trial-repository)), then reaches all the others at once. The book advises releasing libraries in sensible batches, because every version is an upgrade its consumers must absorb (ch. 5, "Libraries and Frameworks"). It also describes a team that kept its old pipeline running alongside the new one until the new one had proved stable (case study: Maze, "Overcoming Organizational Challenges"). So every new piece follows three steps:
 
 1. **Experimental.** The piece is off unless a repository opts in, through a `CD_*` variable, a `package.json` script or a workflow input. The README marks it *Experimental*, and the changelog line says so.
 2. **Proven.** The pull request that adds the piece states its proof up front: which repository runs it, for how long, and what counts as success (real catches, no false blocks).
