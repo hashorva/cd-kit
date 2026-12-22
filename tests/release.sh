@@ -43,6 +43,16 @@ import re
 shipping = re.search(r"DEPLOY_STEPS = \[(.*?)\]", (at.parent.parent / "scripts/trial.mjs").read_text())[1]
 for name in re.findall(r'"(.*?)"', shipping):
     assert name in deploy, f"trial.mjs looks for the step {name}, which deploy-cloudflare.yml does not have"
+update = [s.get("name") for s in load("update.yml")["jobs"]["update"]["steps"]]
+says = re.search(r"UPDATE_STEPS = \{(.*?)\}", (at.parent.parent / "scripts/trial.mjs").read_text())[1]
+for name in re.findall(r'"(.*?)"', says):
+    assert name in update, f"trial.mjs looks for the step {name}, which update.yml does not have"
+assert "job.workflow_sha" in next(s for s in load("update.yml")["jobs"]["update"]["steps"] if s.get("name") == "Check out this version of cd-kit")["with"]["ref"], "an update renders its own version, also before vX moves"
+steps = [s.get("name") for s in jobs["trial"]["steps"]]
+files = jobs["trial"]["steps"][steps.index("Put the trial repository's files back")]
+assert files["if"] == "(failure() || cancelled()) && steps.trial.outputs.updated == 'true'", "a failed trial puts the caller files back"
+assert steps.index("Put the trial tag back") < steps.index("Put the trial repository's files back") == len(steps) - 1, "the tag first: the earlier version's update workflow puts the files back"
+assert jobs["trial"]["steps"][steps.index("Deploy the trial repository with this release")]["id"] == "trial"
 rollback = load("rollback.yml")
 assert rollback["concurrency"] == release["concurrency"], "rollback and release never run together"
 import json

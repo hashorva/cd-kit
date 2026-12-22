@@ -1,9 +1,10 @@
 # Reusable: bring the cd-kit files of the calling repository up to date and
 # open one pull request with the change. Called by templates/cd-kit-update.yml.
 #
-# Renders with install.sh --update from the cd-kit release `ref`: it reads the
-# pinned ref, the production branch and the optional files from the installed
-# files, overwrites only the files install.sh manages, and sets no variables.
+# Renders with install.sh --update, from the commit this workflow runs at (or from
+# the release `ref`): it reads the pinned ref, the production branch and the
+# optional files from the installed files, overwrites only the files install.sh
+# manages, and sets no variables.
 # Files copied by hand (dependabot-auto-merge.yml, cd-catch-up-event.yml) are
 # left alone. Pushes and the pull request use the GitHub App token: unlike
 # GITHUB_TOKEN it may change workflow files, and its pull request runs CI.
@@ -25,9 +26,9 @@ on:
         type: string
         default: ""
       ref:
-        description: cd-kit release whose install.sh renders the files.
+        description: cd-kit release whose install.sh renders the files. Empty means this workflow's own version.
         type: string
-        default: v0
+        default: ""
     secrets:
       APP_PRIVATE_KEY:
         description: Private key of the app-client-id App.
@@ -62,20 +63,26 @@ jobs:
         with:
           token: ${{ steps.app.outputs.token }}
 
+      # By commit, not by the vX tag: the trial repository updates before vX moves, and
+      # a tag that just moved is read from a cache that is minutes old. install.sh takes
+      # the templates next to it.
+      - name: Check out this version of cd-kit
+        if: steps.app.outputs.token != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ inputs.ref || job.workflow_sha }}
+          path: .cd-kit
+          persist-credentials: false
+
       - name: Render the cd-kit files
         if: steps.app.outputs.token != ''
-        env:
-          REF: ${{ inputs.ref }}
-        run: |
-          set -euo pipefail
-          curl -fsSL "https://raw.githubusercontent.com/hashorva/cd-kit/$REF/install.sh" -o "$RUNNER_TEMP/install.sh"
-          bash "$RUNNER_TEMP/install.sh" --update --target .
+        run: bash .cd-kit/install.sh --update --target .
 
       - name: Commit the change
         id: commit
         if: steps.app.outputs.token != ''
         env:
-          REF: ${{ inputs.ref }}
           APP_SLUG: ${{ steps.app.outputs.app-slug }}
           GH_TOKEN: ${{ steps.app.outputs.token }}
         run: |
@@ -88,19 +95,41 @@ jobs:
           bot_id=$(curl -fsS -H "Accept: application/vnd.github+json" "https://api.github.com/users/${APP_SLUG}%5Bbot%5D" | jq -r .id)
           git config user.name "${APP_SLUG}[bot]"
           git config user.email "${bot_id}+${APP_SLUG}[bot]@users.noreply.github.com"
+          pin=$(sed -n 's/^# Installed by cd-kit (.*) at \(.*\)\.$/\1/p' .github/workflows/cd.yml | head -1)
           git switch -c cd-kit/update
           git add .github/workflows
-          git commit -q -m "ci: update cd-kit files ($REF)"
+          # scripts/trial.mjs finds the merge by this title.
+          git commit -q -m "ci: update cd-kit files ($pin)"
           git push -q -f origin cd-kit/update
-          echo "head=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          echo "changed=true" >> "$GITHUB_OUTPUT"
+          {
+            echo "head=$(git rev-parse HEAD)"
+            echo "version=$pin, commit $(git -C .cd-kit rev-parse --short HEAD)"
+            echo "changed=true"
+          } >> "$GITHUB_OUTPUT"
 
+      # The branch has the current files, so a pull request that is still open would
+      # change them to another version: after a failed trial, or when a person updated
+      # the files. Closing it also turns off its auto-merge.
+      - name: Close an outdated pull request
+        if: steps.commit.outputs.changed == 'false'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          github-token: ${{ steps.app.outputs.token }}
+          script: |
+            const { owner, repo } = context.repo;
+            for (const { number } of (await github.rest.pulls.list({ owner, repo, state: 'open', head: `${owner}:cd-kit/update` })).data) {
+              await github.rest.pulls.update({ owner, repo, pull_number: number, state: 'closed' });
+              await github.rest.issues.createComment({ owner, repo, issue_number: number, body: 'Closed by the `cd-kit update` workflow: the cd-kit files on the base branch are current, so this pull request is outdated.' });
+              core.notice(`closed pull request #${number}: the cd-kit files are current without it`);
+            }
+
+      # scripts/trial.mjs reads from the names of the next two steps what this run did.
       - name: Open or update the pull request
+        id: pr
         if: steps.commit.outputs.changed == 'true'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
-          REF: ${{ inputs.ref }}
-          HEAD: ${{ steps.commit.outputs.head }}
+          VERSION: ${{ steps.commit.outputs.version }}
           AUTO_MERGE: ${{ vars.CD_UPDATE_AUTO_MERGE }}
         with:
           github-token: ${{ steps.app.outputs.token }}
@@ -108,10 +137,9 @@ jobs:
             const { owner, repo } = context.repo;
             const head = 'cd-kit/update';
             const autoMerge = process.env.AUTO_MERGE === 'true';
-            const settings = (await github.rest.repos.get({ owner, repo })).data;
-            const base = settings.default_branch;
+            const base = (await github.rest.repos.get({ owner, repo })).data.default_branch;
             const body = [
-              `The cd-kit files in \`.github/workflows\` re-rendered from cd-kit \`${process.env.REF}\`.`,
+              `The cd-kit files in \`.github/workflows\` re-rendered from cd-kit ${process.env.VERSION}.`,
               '',
               autoMerge
                 ? 'Opened by the `cd-kit update` workflow. It merges itself once `gate` passes, because the repository variable `CD_UPDATE_AUTO_MERGE` is `true`.'
@@ -126,7 +154,21 @@ jobs:
               pr = (await github.rest.pulls.create({ owner, repo, head, base, title: 'ci: update cd-kit files', body })).data;
               core.notice(`opened pull request #${pr.number}`);
             }
-            if (!autoMerge || pr.auto_merge) return;
+            core.setOutput('number', pr.number);
+
+      - name: Turn on auto-merge
+        if: steps.commit.outputs.changed == 'true' && vars.CD_UPDATE_AUTO_MERGE == 'true'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          NUMBER: ${{ steps.pr.outputs.number }}
+          HEAD: ${{ steps.commit.outputs.head }}
+        with:
+          github-token: ${{ steps.app.outputs.token }}
+          script: |
+            const { owner, repo } = context.repo;
+            const pr = (await github.rest.pulls.get({ owner, repo, pull_number: Number(process.env.NUMBER) })).data;
+            if (pr.auto_merge) return core.notice(`pull request #${pr.number} already merges itself once gate passes`);
+            const settings = (await github.rest.repos.get({ owner, repo })).data;
 
             // From here on a refusal is a warning: the pull request is there for a person to merge.
             const byHand = (why) => core.warning(`Pull request #${pr.number} does not merge itself: ${why}. Merge it by hand.`);
