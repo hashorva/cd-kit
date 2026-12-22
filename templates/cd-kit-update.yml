@@ -4,7 +4,8 @@
 # workflow (through cd-kit's notify App, if installed on this account), which
 # opens (or updates) one pull request with the new files. A daily run catches
 # anything missed. With the repository variable CD_UPDATE_AUTO_MERGE=true that
-# pull request merges itself once gate passes.
+# pull request merges itself once gate passes. When the installed files are current
+# without it, a pull request that is still open is closed.
 #
 # Needs a GitHub App with Contents, Pull requests and Workflows write, through
 # the repository variable CD_APP_CLIENT_ID and the repository secret

@@ -3,7 +3,8 @@
 #
 #   release           checks the version, the changelog and the self-test, tags vX.Y.Z
 #   trial             moves vX-next, which the trial repository pins, and deploys that
-#                     repository with it; a failed trial puts vX-next back
+#                     repository with it: first with the caller files it has, then with
+#                     this release's, if they changed. A failed trial puts both back
 #   promote           moves vX and publishes the GitHub release
 #   notify-downstream starts the update workflow in every repository
 #
@@ -92,10 +93,11 @@ jobs:
 
   # The self-test deploys a sample project with fake Cloudflare values. This is the
   # release's first real deploy: one repository's live code, with the new cd-kit.
+  # scripts/trial.mjs waits for up to four things, 40 minutes each.
   trial:
     needs: release
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    timeout-minutes: 175
     permissions:
       contents: write
     env:
@@ -122,6 +124,7 @@ jobs:
           echo "sha=$(git rev-parse "$TAG^{commit}")" >> "$GITHUB_OUTPUT"
 
       - name: Deploy the trial repository with this release
+        id: trial
         env:
           TRIAL_REPOSITORY: ${{ secrets.TRIAL_REPOSITORY }}
           APP_CLIENT_ID: ${{ vars.DOWNSTREAM_APP_CLIENT_ID }}
@@ -140,6 +143,16 @@ jobs:
             git tag -f "$major-next" "$major^{commit}"
             git push -f origin "refs/tags/$major-next"
           fi
+
+      # The new caller files may not work with the earlier version. After the tag, so
+      # that the update workflow it starts is the earlier version's.
+      - name: Put the trial repository's files back
+        if: (failure() || cancelled()) && steps.trial.outputs.updated == 'true'
+        env:
+          TRIAL_REPOSITORY: ${{ secrets.TRIAL_REPOSITORY }}
+          APP_CLIENT_ID: ${{ vars.DOWNSTREAM_APP_CLIENT_ID }}
+          APP_PRIVATE_KEY: ${{ secrets.DOWNSTREAM_APP_PRIVATE_KEY }}
+        run: node scripts/trial.mjs --restore
 
   promote:
     needs: [release, trial]

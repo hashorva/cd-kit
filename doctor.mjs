@@ -392,6 +392,11 @@ export function diagnose(s, { runsOn = null, now = Date.now() } = {}) {
       run: (api) => must(api.call("PATCH", R, { body: { allow_auto_merge: true } })),
     });
   }
+  if (/-next$/.test(ref ?? "")) {
+    using("whether a trial can finish here", s.variables, () => {
+      if (value("CD_UPDATE_AUTO_MERGE") !== "true") problem(`it is pinned at ${ref}, the trial repository's tag, but its update pull requests wait for a person, so a release that changes the caller files fails its trial`, `gh variable set CD_UPDATE_AUTO_MERGE -R ${s.repo} --body true`);
+    });
+  }
   if (ref) {
     using(`the last runs on ${s.branch}`, s.runs, ({ workflow_runs: all }) => {
       const runs = all.filter((r) => r.event !== "pull_request");
