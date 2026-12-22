@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Added: `doctor.mjs` checks repositories against the standard: the cd-kit files, the ruleset, the `production` environment, where each secret is, the runner labels, the App, and settings that contradict each other and would stop a deploy. It prints how to fix each finding. With `--fix` it makes the changes that only add or turn on something. What the login cannot read is reported as not checked. Runs on Node or Bun. README, "Check a repository".
+- Added: with the repository variable `CD_UPDATE_AUTO_MERGE=true`, a cd-kit update pull request merges itself once `gate` passes. Off by default (experimental). It needs a ruleset that requires `gate`, and auto-merge allowed in the repository's settings; otherwise the run warns and a person merges, as before. README, "Updates".
 - Changed: the standard names a rule that the install steps already had: only the production branch and `v*.*.*` tags can use the `production` environment.
 
 ## v0.12.0 (2026-12-22)

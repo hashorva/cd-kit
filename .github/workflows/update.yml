@@ -7,6 +7,10 @@
 # Files copied by hand (dependabot-auto-merge.yml, cd-catch-up-event.yml) are
 # left alone. Pushes and the pull request use the GitHub App token: unlike
 # GITHUB_TOKEN it may change workflow files, and its pull request runs CI.
+#
+# With the repository variable CD_UPDATE_AUTO_MERGE=true it also turns on
+# auto-merge, if the branch requires gate: the pull request then merges once
+# gate passes, and the App's merge starts the deploy like any other merge.
 name: update
 
 on:
@@ -88,6 +92,7 @@ jobs:
           git add .github/workflows
           git commit -q -m "ci: update cd-kit files ($REF)"
           git push -q -f origin cd-kit/update
+          echo "head=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "changed=true" >> "$GITHUB_OUTPUT"
 
       - name: Open or update the pull request
@@ -95,26 +100,55 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           REF: ${{ inputs.ref }}
+          HEAD: ${{ steps.commit.outputs.head }}
+          AUTO_MERGE: ${{ vars.CD_UPDATE_AUTO_MERGE }}
         with:
           github-token: ${{ steps.app.outputs.token }}
           script: |
             const { owner, repo } = context.repo;
             const head = 'cd-kit/update';
-            const open = await github.rest.pulls.list({ owner, repo, state: 'open', head: `${owner}:${head}` });
-            if (open.data.length > 0) {
-              core.notice(`updated pull request #${open.data[0].number}`);
-              return;
+            const autoMerge = process.env.AUTO_MERGE === 'true';
+            const settings = (await github.rest.repos.get({ owner, repo })).data;
+            const base = settings.default_branch;
+            const body = [
+              `The cd-kit files in \`.github/workflows\` re-rendered from cd-kit \`${process.env.REF}\`.`,
+              '',
+              autoMerge
+                ? 'Opened by the `cd-kit update` workflow. It merges itself once `gate` passes, because the repository variable `CD_UPDATE_AUTO_MERGE` is `true`.'
+                : 'Opened by the `cd-kit update` workflow. Review the diff and the checks, then merge.',
+              'What changed in cd-kit: https://github.com/hashorva/cd-kit/blob/main/CHANGELOG.md',
+            ].join('\n');
+            let pr = (await github.rest.pulls.list({ owner, repo, state: 'open', head: `${owner}:${head}` })).data[0];
+            if (pr) {
+              await github.rest.pulls.update({ owner, repo, pull_number: pr.number, body });
+              core.notice(`updated pull request #${pr.number}`);
+            } else {
+              pr = (await github.rest.pulls.create({ owner, repo, head, base, title: 'ci: update cd-kit files', body })).data;
+              core.notice(`opened pull request #${pr.number}`);
             }
-            const base = context.payload.repository?.default_branch
-              || (await github.rest.repos.get({ owner, repo })).data.default_branch;
-            const pr = await github.rest.pulls.create({
-              owner, repo, head, base,
-              title: 'ci: update cd-kit files',
-              body: [
-                `The cd-kit files in \`.github/workflows\` re-rendered from cd-kit \`${process.env.REF}\`.`,
-                '',
-                'Opened by the `cd-kit update` workflow. Review the diff and the checks, then merge.',
-                'What changed in cd-kit: https://github.com/hashorva/cd-kit/blob/main/CHANGELOG.md',
-              ].join('\n'),
-            });
-            core.notice(`opened pull request #${pr.data.number}`);
+            if (!autoMerge || pr.auto_merge) return;
+
+            // From here on a refusal is a warning: the pull request is there for a person to merge.
+            const byHand = (why) => core.warning(`Pull request #${pr.number} does not merge itself: ${why}. Merge it by hand.`);
+            const rules = await github.paginate('GET /repos/{owner}/{repo}/rules/branches/{branch}', { owner, repo, branch: pr.base.ref, per_page: 100 });
+            const gated = rules.some((r) => r.type === 'required_status_checks' && r.parameters.required_status_checks.some((c) => c.context === 'gate'));
+            if (!gated) return byHand(`no ruleset requires gate on ${pr.base.ref}, so nothing would check it first`);
+            // It is always one commit, so squash first; then whatever the repository allows.
+            const allowed = { squash: settings.allow_squash_merge, merge: settings.allow_merge_commit, rebase: settings.allow_rebase_merge };
+            const lists = rules.filter((r) => r.type === 'pull_request' && r.parameters?.allowed_merge_methods).map((r) => r.parameters.allowed_merge_methods);
+            const linear = rules.some((r) => r.type === 'required_linear_history');
+            const method = Object.keys(allowed).find((m) => allowed[m] !== false && !(linear && m === 'merge') && lists.every((l) => l.includes(m)));
+            if (!method) return byHand('its settings and rules leave no merge method');
+            for (let attempt = 1; ; attempt++) {
+              try {
+                // expectedHeadOid: only the commit this run pushed.
+                await github.graphql(
+                  'mutation($id: ID!, $method: PullRequestMergeMethod!, $head: GitObjectID!) { enablePullRequestAutoMerge(input: { pullRequestId: $id, mergeMethod: $method, expectedHeadOid: $head }) { clientMutationId } }',
+                  { id: pr.node_id, method: method.toUpperCase(), head: process.env.HEAD });
+                return core.notice(`pull request #${pr.number} merges itself (${method}) once gate passes`);
+              } catch (error) {
+                // GitHub may not have seen the push yet.
+                if (attempt === 3) return byHand(error.message);
+                await new Promise((resolve) => setTimeout(resolve, attempt * Number(process.env.RETRY_MS ?? 5000)));
+              }
+            }

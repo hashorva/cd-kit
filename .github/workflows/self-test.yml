@@ -87,6 +87,9 @@ jobs:
       - name: doctor tests
         run: bash tests/doctor.sh
 
+      - name: update tests
+        run: bash tests/update.sh
+
       - name: Templates pass Biome's YAML formatter
         run: bash tests/templates-format.sh
 

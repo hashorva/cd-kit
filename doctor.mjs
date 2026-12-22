@@ -28,7 +28,7 @@ export const KIT_VARIABLES = [
   "CD_MIGRATIONS_ALLOW", "CD_MIGRATIONS_PATHS", "CD_NODE_VERSION_FILE", "CD_REVIEW", "CD_REVIEW_AUTO_MERGE",
   "CD_REVIEW_CRITICAL_MODEL", "CD_REVIEW_MAX_LINES", "CD_REVIEW_MAX_ROUNDS", "CD_REVIEW_MERGE_METHOD",
   "CD_REVIEW_MODEL", "CD_REVIEW_RISKY_PATHS", "CD_REVIEW_SKIP_AUTHORS", "CD_RUNS_ON", "CD_SMOKE_PATHS",
-  "CD_SMOKE_URL", "CD_TEST_SCRIPTS", "CD_WORKING_DIRECTORY",
+  "CD_SMOKE_URL", "CD_TEST_SCRIPTS", "CD_UPDATE_AUTO_MERGE", "CD_WORKING_DIRECTORY",
 ];
 /** Files install.sh writes, and files copied by hand from templates/. */
 const INSTALLED = ["cd.yml", "cd-kit-update.yml", "cd-catch-up.yml", "cd-notify.yml", "cd-keep-prs-current.yml"];
@@ -377,7 +377,7 @@ export function diagnose(s, { runsOn = null, now = Date.now() } = {}) {
       else problem("CD_REVIEW is on without a key, so no pull request can pass gate", `gh secret set ANTHROPIC_API_KEY -R ${s.repo}`);
     });
   }
-  const merges = s.files["dependabot-auto-merge.yml"] ? "dependabot-auto-merge.yml" : value("CD_REVIEW_AUTO_MERGE") === "true" ? "CD_REVIEW_AUTO_MERGE" : null;
+  const merges = s.files["dependabot-auto-merge.yml"] ? "dependabot-auto-merge.yml" : ["CD_REVIEW_AUTO_MERGE", "CD_UPDATE_AUTO_MERGE"].find((n) => value(n) === "true");
   if (merges && s.autoMerge === undefined) add("unknown", "whether the repository allows auto-merge", "needs an administrator's login");
   else if (merges && !s.autoMerge) {
     problem(`${merges} needs auto-merge, which the repository does not allow`, "Settings, General, Allow auto-merge", {

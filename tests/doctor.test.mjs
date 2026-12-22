@@ -157,6 +157,7 @@ const PROBLEMS = [
   ["a switch that is neither", (s) => (s.variables.CD_MIGRATE = "yes"), /✗ CD_MIGRATE is "yes"/],
   ["a review without a key", (s) => (s.variables.CD_REVIEW = "true"), /✗ CD_REVIEW is on without a key/],
   ["auto-merge not allowed", (s) => { s.meta.allow_auto_merge = false; s.variables.CD_REVIEW_AUTO_MERGE = "true"; }, /✗ CD_REVIEW_AUTO_MERGE needs auto-merge/],
+  ["auto-merge not allowed for updates", (s) => { s.meta.allow_auto_merge = false; s.variables.CD_UPDATE_AUTO_MERGE = "true"; }, /✗ CD_UPDATE_AUTO_MERGE needs auto-merge/],
   ["a red last run", (s) => (s.runs[0].conclusion = "failure"), /✗ the last run on main ended as failure/],
   ["a run nobody takes", (s) => s.runs.unshift({ event: "push", status: "queued", created_at: new Date(Date.now() - 2 * HOUR).toISOString(), html_url: "https://run/2" }), /✗ a run has waited over an hour/],
 ];
