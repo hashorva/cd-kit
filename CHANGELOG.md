@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.12.0 (2026-12-22)
+
 - Added: each release is tried on one repository before the others get it. The `release` workflow moves a new `v0-next` tag, deploys the trial repository, which pins `@v0-next`, and moves `v0` only when that run used exactly this release and really deployed. A failed trial leaves `v0` where it was. Set the trial repository in cd-kit's secret `TRIAL_REPOSITORY`; without it, a release works as before, with a warning.
 - Added: a caller contract check. The self-test runs the caller files of every earlier release of the major version against the new workflows, and fails on an input, secret, output or permission they rely on that is gone. GitHub would refuse to start such a caller, in every repository at once, when `v0` moves.
 - Added: a `rollback` workflow that moves `v0` (and `v0-next`) back to an earlier release. It refuses a version that the caller files of a newer release do not work with. The README's "Undoing a release" covers that case and the case of a single repository.
