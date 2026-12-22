@@ -314,12 +314,16 @@ test("it knows every CD_ variable that cd-kit reads", () => {
   assert.deepEqual(KIT_VARIABLES.filter((n) => !readme.includes(n)), [], "each is in the README");
 });
 
-test("runs from standard input, as the README shows it", async () => {
+const bun = spawnSync("bun", ["--version"]).status === 0;
+for (const [runtime, command] of [["Node", [process.execPath, "--input-type=module", "-"]], ["Bun", ["bun", "run", "-"]]]) test(`runs from standard input on ${runtime}, as the README shows it`, {
+  // CI installs Bun, so there a missing Bun is a failure.
+  skip: runtime === "Bun" && !bun && !process.env.CI ? "bun is not installed" : false,
+}, async () => {
   const github = await fakeGitHub(healthy());
   const env = { ...process.env, GH_TOKEN: "token", GITHUB_API_URL: github.base, NO_PROXY: "127.0.0.1" };
   const input = readFileSync(join(root, "doctor.mjs"));
   const run = (...args) => new Promise((resolve) => {
-    const child = spawn(process.execPath, ["--input-type=module", "-", ...args], { env });
+    const child = spawn(command[0], [...command.slice(1), ...args], { env });
     let out = "";
     for (const stream of [child.stdout, child.stderr]) stream.on("data", (d) => (out += d));
     child.on("close", (code) => resolve({ code, out }));

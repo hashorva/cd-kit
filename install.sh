@@ -461,6 +461,9 @@ set_app_key() {
 set_app_key
 
 if [ "$dry_run" -ne 1 ] && [ "$update" -ne 1 ]; then
+  # What runs the doctor here: Node, or Bun if there is no Node.
+  runtime='node --input-type=module'
+  if ! command -v node >/dev/null 2>&1 && command -v bun >/dev/null 2>&1; then runtime='bun run'; fi
   cat >&2 <<EOF
 cd-kit: next steps
   1. Limit the "production" environment to the $branch branch and v*.*.* tags,
@@ -472,7 +475,7 @@ cd-kit: next steps
   3. Commit .github/workflows/ and open a pull request.
   After the merge, check all of it, and more, in one go. With --fix it also does
   1 (without the secrets) and 2 for you:
-    curl -fsSL https://raw.githubusercontent.com/$CD_KIT_REPO/$ref/doctor.mjs | node --input-type=module - <owner>/<repo>
+    curl -fsSL https://raw.githubusercontent.com/$CD_KIT_REPO/$ref/doctor.mjs | $runtime - <owner>/<repo>
 EOF
   if [ "$emdash_site" -eq 1 ]; then
     cat >&2 <<EOF

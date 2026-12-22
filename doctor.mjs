@@ -5,6 +5,8 @@
 //   curl -fsSL https://raw.githubusercontent.com/hashorva/cd-kit/v0/doctor.mjs \
 //     | node --input-type=module - <owner>/<repo> [<owner>/<repo> ...]
 //
+// With Bun instead of Node, end it with: bun run - <owner>/<repo>
+//
 // It only reads, unless --fix is given. --fix makes the changes marked [--fix]: they add
 // a rule or turn something on. It never deletes, never overwrites a setting that is
 // there, and never touches a secret. Run it with an administrator's gh login; what the
@@ -505,7 +507,7 @@ async function main() {
   }
 }
 
-// Run as a file, or from standard input (curl | node -); not when a test imports it.
+// Run as a file, or from standard input (curl | node -, or bun run -); not when a test imports it.
 if (process.argv[1] === "-" || (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url))) {
   await main().catch((error) => {
     console.error(`cd-kit doctor: ${error.message}`);

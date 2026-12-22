@@ -501,10 +501,16 @@ curl -fsSL https://raw.githubusercontent.com/hashorva/cd-kit/v0/install.sh | bas
 
 ## Check a repository
 
-`doctor.mjs` checks repositories against [the standard](#the-standard) and says how to fix what does not meet it. It needs Node and `gh`, logged in as an administrator of each repository. Give it one or more names, or none for the repository of the current folder:
+`doctor.mjs` checks repositories against [the standard](#the-standard) and says how to fix what does not meet it. It needs Node or Bun, and `gh` logged in as an administrator of each repository. Give it one or more names, or none for the repository of the current folder:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/hashorva/cd-kit/v0/doctor.mjs | node --input-type=module - <owner>/<repo> <owner>/<repo>
+```
+
+With Bun instead of Node (`command not found: node`):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/hashorva/cd-kit/v0/doctor.mjs | bun run - <owner>/<repo> <owner>/<repo>
 ```
 
 - `✗` does not meet the standard, `!` meets it but deserves a look, `?` could not be read with this login. It exits with 0 only when there is no `✗` and no `?`. `--all` also lists what passed.
