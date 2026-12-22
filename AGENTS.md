@@ -13,5 +13,6 @@ Rules for agents working in this repository.
   - **minor** (`X.Y+1.0`): anything added or changed that keeps every existing caller working, such as a new input, step, variable or installer option.
   - **patch** (`X.Y.Z+1`): fixes only, plus documentation.
   The changelog section is `## vX.Y.Z (YYYY-MM-DD)`, with lines starting `Added:`, `Changed:` or `Fixed:`. The same rule as finduck's former `release:patch|minor|major` labels.
+- **Doctor.** `doctor.mjs` is the standard as code. A rule added to README's "The standard", or a new `CD_*` variable, is added there in the same PR, with a test.
 - **Pins.** Actions are pinned to a full commit SHA with a version comment, at a release at least 7 days old. Keep a pin only if a comment explains why.
 - **Compatibility.** Callers pin `@v0`: new workflow inputs are additive with safe defaults; never rename or remove one. `tests/caller-contract.sh` checks this against the caller files of every release: inputs, secrets, outputs and permissions.

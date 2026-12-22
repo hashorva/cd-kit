@@ -470,6 +470,9 @@ cd-kit: next steps
   2. In the branch ruleset, require the status check "gate", and do not set
      "Require deployments to succeed".
   3. Commit .github/workflows/ and open a pull request.
+  After the merge, check all of it, and more, in one go. With --fix it also does
+  1 (without the secrets) and 2 for you:
+    curl -fsSL https://raw.githubusercontent.com/$CD_KIT_REPO/$ref/doctor.mjs | node --input-type=module - <owner>/<repo>
 EOF
   if [ "$emdash_site" -eq 1 ]; then
     cat >&2 <<EOF

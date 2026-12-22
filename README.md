@@ -89,20 +89,21 @@ cd-kit is a standard, not a menu. Every repository that uses it is built, checke
 
 1. **Workflows come from cd-kit.** The repository holds only the caller files from `templates/`, pinned to `@v0` (one repository may be the [trial repository](#trial-repository), pinned to `@v0-next`). Repositories differ only in inputs and repository variables, never in copied workflow logic. A need the kit does not cover is added to cd-kit, not to one repository. Improvements flow both ways: a better workflow found in one repository goes up into cd-kit as a pull request, is tested there and released, and the release opens an update pull request in every repository that uses cd-kit (see Updates).
 2. **Everything it needs moves with it.** A transfer keeps a repository's files, repository variables, environments with their secrets, and rulesets. Use nothing else:
-   - Deploy secrets (`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, and `CD_DEPLOY_SECRETS` for the repository's own deploy scripts, such as its database URL) on the `production` environment (and `preview`, if the repository has one), never as repository secrets.
+   - Deploy secrets (`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, and `CD_DEPLOY_SECRETS` for the repository's own deploy scripts, such as its database URL) on the `production` environment (and `preview`, if the repository has one), never as repository secrets. Only the production branch and `v*.*.*` tags can use the `production` environment.
    - Settings in repository variables: `CD_RUNS_ON`, `CD_WORKING_DIRECTORY`, `CD_NODE_VERSION_FILE`, `CD_TEST_SCRIPTS`, `CD_BUILD_OUTPUT`, `CD_SMOKE_URL`, `CD_DEPLOY_ENABLED`, `CD_MIGRATE` (a `migrate:ci` script writes to the database only with `true`), `CD_MIGRATE_COMMAND`, `CD_MIGRATIONS_PATHS` and `CD_MIGRATIONS_ALLOW`, `CD_APP_CLIENT_ID`, and `CD_REVIEW` with the `CD_REVIEW_*` settings of the AI review; the App key in the repository secret `CD_APP_PRIVATE_KEY`, and the AI review's key in `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`.
    - Branch rules as repository rulesets: the production branch requires the `gate` check. With the AI review on, `gate` also requires it, so the ruleset stays the same.
    - No organization-level secrets or variables, no personal access tokens and no runners registered on the repository. None of them move with a transfer.
 3. **Runners by label only.** Private repositories run on the owner's self-hosted labels, served by an ephemeral pool that registers one runner per job. Any owner can connect the same pool, so no runner is tied to one repository. Public repositories run on GitHub-hosted runners. Deploys use the owner's included hosted minutes first and then the self-hosted labels: `cd.yml` asks `pick-runner.yml`, in parallel with CI.
 4. **Cloudflare by token.** Deploys go through `deploy-cloudflare.yml` with a Cloudflare account API token, one per repository and environment, named `<repository>-<environment>`. No Cloudflare Git connection: it is installed per GitHub owner and breaks on a transfer.
 
-A repository that still carries its own workflows, repository secrets or registered runners does not follow the standard yet. Move it piece by piece; each piece above is independent.
+A repository that still carries its own workflows, repository secrets or registered runners does not follow the standard yet. Move it piece by piece; each piece above is independent. [`doctor.mjs`](#check-a-repository) tells you which pieces are left.
 
 Known gaps in cd-kit, to be replaced:
 
 - The production branch is written into the caller files at install time, because a workflow trigger cannot read a variable. The standard branch is `main`; a repository that deploys from another branch gets a different file.
 - `keep-prs-current.yml` (`token`) still needs a personal access token. `pick-runner.yml` needs one only on a personal account; an organization uses its GitHub App.
 - `install.sh --runner auto` looks for runners registered on the repository.
+- `doctor.mjs` runs when someone starts it. Nothing checks the settings of a repository on a schedule yet.
 - Caller files copied by hand (`dependabot-auto-merge.yml`, `cd-catch-up-event.yml`) carry hand-filled values and are not updated automatically.
 - A release is tried on one repository, with that repository's own caller files and settings. What it does not use is not tried: with a trial repository that is not an EmDash site, a fault in the EmDash migrations still reaches the others first. Its pull-request jobs, such as the AI review, are not tried either.
 - `ai-review.yml` accepts `CLAUDE_CODE_OAUTH_TOKEN`, which is tied to one person's Claude account. An `ANTHROPIC_API_KEY` from the organization's own Anthropic account removes that tie; switch once its cost is known.
@@ -497,6 +498,27 @@ curl -fsSL https://raw.githubusercontent.com/hashorva/cd-kit/v0/install.sh | bas
 ```
 
 `--runner auto` asks `gh` for the self-hosted runners registered on the repository, which needs admin access to it. When they all carry the same custom labels, it sets `CD_RUNS_ON` to `["self-hosted", <those labels>]` and says how many are online. A public repository, or one with no registered runners, gets GitHub-hosted runners. Runners with different label sets stop the install and are listed, so you can pick one with `--runs-on`. It does not see organization-level runners, or ephemeral pools whose runners register only when a job starts; pass `--runs-on` for those.
+
+## Check a repository
+
+`doctor.mjs` checks repositories against [the standard](#the-standard) and says how to fix what does not meet it. It needs Node and `gh`, logged in as an administrator of each repository. Give it one or more names, or none for the repository of the current folder:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/hashorva/cd-kit/v0/doctor.mjs | node --input-type=module - <owner>/<repo> <owner>/<repo>
+```
+
+- `✗` does not meet the standard, `!` meets it but deserves a look, `?` could not be read with this login. It exits with 0 only when there is no `✗` and no `?`. `--all` also lists what passed.
+- It only reads, unless you add `--fix`. That makes the changes marked `[--fix]` and checks again:
+  - creates a ruleset that requires `gate`, if cd-kit is installed and none does;
+  - creates the `production` environment, or limits it to the production branch and `v*.*.*` tags;
+  - sets `CD_RUNS_ON` to the labels you give with `--runs-on '["self-hosted","<label>"]'`, if it is not set;
+  - allows auto-merge, if something in the repository needs it;
+  - starts the `cd-kit update` workflow, if the cd-kit files are out of date.
+- `--fix` never deletes anything, never overwrites a setting that is there and never touches a secret. For those it prints the command.
+
+It reads GitHub's settings and the last runs, so it cannot see everything: not what the Cloudflare token or the App may do, not whether a runner is online, and not whether a secret is a personal access token.
+
+**A new repository:** run `install.sh`, merge its pull request, run the doctor with `--fix`, then set the secrets it asks for.
 
 ## Reusable workflows
 
@@ -914,6 +936,7 @@ bash tests/dependabot-auto-merge.sh
 bash tests/ai-review.sh
 bash tests/caller-contract.sh
 bash tests/release.sh
+bash tests/doctor.sh
 bash tests/templates-format.sh
 ```
 

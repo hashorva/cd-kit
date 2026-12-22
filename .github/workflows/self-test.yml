@@ -80,6 +80,9 @@ jobs:
       - name: release and rollback tests
         run: bash tests/release.sh
 
+      - name: doctor tests
+        run: bash tests/doctor.sh
+
       - name: Templates pass Biome's YAML formatter
         run: bash tests/templates-format.sh
 
