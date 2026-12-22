@@ -12,6 +12,7 @@ import {
 	buildPrompt,
 	changeHash,
 	exemptAuthor,
+	FIX_LABEL,
 	HALT_LABEL,
 	latestReview,
 	MODELS,
@@ -278,6 +279,7 @@ test("risky paths, renames out of them, size and the label make a pull request c
 	assert.equal(decide({ files: [file("src/b.ts", 1, 0, ".github/workflows/x.yml")] }).critical, true);
 	assert.match(decide({ files: [file("src/a.ts", 300, 101)] }).reason, /401 changed lines/);
 	const labelled = decide({ pr: pr({ labels: ["risky"] }) });
+	assert.equal(decide({ pr: pr({ labels: [FIX_LABEL] }) }).critical, true, "an AI's fix is merged by a person");
 	assert.deepEqual([labelled.critical, labelled.model], [true, "opus"]);
 });
 

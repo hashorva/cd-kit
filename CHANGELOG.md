@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Added (experimental): the AI fixer, [`ai-fixer.yml`](README.md#ai-fixeryml-experimental) with the caller `cd-fixer.yml` (`install.sh --fixer`, repository variable `CD_FIXER=true`). When CI fails on a Dependabot pull request, an AI reads the log, corrects the code and pushes, at most three times; then the label `needs-human` hands it to a person. The AI has no write access, a fixed script refuses patches that touch workflows, deploy settings or migrations or that silence a check, and a person merges. Claude is the default; `CD_FIXER_COMMAND` and `CD_FIXER_SECRETS` put any other AI in its place. Off unless you install it.
+- Added: `dependabot-auto-merge.yml` leaves pull requests labelled `ai-fix` to a person, and the AI review counts them as critical.
+- Added: `doctor.mjs` reports an AI fixer without its workflow file or without an AI, and one that is installed but switched off.
+
 ## v0.15.0 (2026-12-22)
 
 - Added: the environment secret `CD_MIGRATE_SECRETS`, a JSON object whose keys only the `migrate:ci` script gets, such as a database URL. The deploy script and the smoke test no longer have to share it, and adding a key does not mean entering the values of `CD_DEPLOY_SECRETS` again. `cd.yml` passes it on, so a repository gets it with its next cd-kit update. `CD_DEPLOY_SECRETS` works as before.

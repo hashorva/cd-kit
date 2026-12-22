@@ -159,6 +159,8 @@ const PROBLEMS = [
   ["the switch without migrate:ci", (s) => (s.variables.CD_MIGRATE = "true"), /✗ CD_MIGRATE is true but package\.json has no migrate:ci/],
   ["a switch that is neither", (s) => (s.variables.CD_MIGRATE = "yes"), /✗ CD_MIGRATE is "yes"/],
   ["a review without a key", (s) => (s.variables.CD_REVIEW = "true"), /✗ CD_REVIEW is on without a key/],
+  ["a fixer without its workflow", (s) => { s.variables.CD_FIXER = "true"; s.secrets.push("CLAUDE_CODE_OAUTH_TOKEN"); }, /✗ CD_FIXER is on but cd-fixer\.yml is not installed/],
+  ["a fixer without an AI", (s) => { s.variables.CD_FIXER = "true"; s.files["cd-fixer.yml"] = installed("cd-fixer.yml"); }, /✗ CD_FIXER is on without an AI/],
   ["auto-merge not allowed", (s) => { s.meta.allow_auto_merge = false; s.variables.CD_REVIEW_AUTO_MERGE = "true"; }, /✗ CD_REVIEW_AUTO_MERGE needs auto-merge/],
   ["auto-merge not allowed for updates", (s) => { s.meta.allow_auto_merge = false; s.variables.CD_UPDATE_AUTO_MERGE = "true"; }, /✗ CD_UPDATE_AUTO_MERGE needs auto-merge/],
   ["a trial repository whose updates wait for a person", (s) => { for (const n of Object.keys(s.files)) s.files[n] = installed(n, { ref: "v0-next" }); }, /✗ it is pinned at v0-next, the trial repository's tag, but its update pull requests wait/],
@@ -191,6 +193,7 @@ const ADVICE = [
   ["no dark deploy", (s) => delete s.variables.CD_SMOKE_URL, /! no dark deploy/],
   ["held deploys", (s) => (s.variables.CD_DEPLOY_ENABLED = "false"), /! deploys are held/],
   ["EmDash without its settings", (s) => (s.pkg.dependencies = { emdash: "1" }), /! it depends on EmDash without D1_DATABASE_ID and EMDASH_TARGET_FINGERPRINT/],
+  ["a fixer that is switched off", (s) => (s.files["cd-fixer.yml"] = installed("cd-fixer.yml")), /! cd-fixer\.yml is installed but CD_FIXER is not true/],
   ["no run yet", (s) => (s.runs = []), /! cd has not finished a run on main yet/],
 ];
 for (const [what, change, finding] of ADVICE) {

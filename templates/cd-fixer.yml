@@ -1,0 +1,62 @@
+# Installed by cd-kit (https://github.com/hashorva/cd-kit) at __CD_KIT_REF__.
+# When the `cd` run of a Dependabot pull request fails, an AI reads the log,
+# fixes the code and pushes, so CI runs again; after a few tries it labels the
+# pull request `needs-human`. It never merges one. It does nothing until the
+# repository variable CD_FIXER is `true`. To try it on a pull request that is
+# already red, start it by hand with the number.
+#
+# The AI is Claude (secret CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY), or any
+# other with the variable CD_FIXER_COMMAND and the secret CD_FIXER_SECRETS:
+# https://github.com/hashorva/cd-kit#ai-fixeryml-experimental
+name: cd-fixer
+
+on:
+  workflow_run:
+    workflows: ["cd"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      pull-request:
+        description: Number of the red Dependabot pull request
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cd-fixer-${{ github.event.workflow_run.head_branch || inputs.pull-request }}
+  cancel-in-progress: false
+
+jobs:
+  fixer:
+    # A workflow_run gets secrets even for a fork's pull request: only branches
+    # of this repository, and only Dependabot's.
+    if: >-
+      vars.CD_FIXER == 'true' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.conclusion == 'failure' &&
+        github.event.workflow_run.event == 'pull_request' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        startsWith(github.event.workflow_run.head_branch, 'dependabot/')))
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+      pull-requests: write
+    uses: hashorva/cd-kit/.github/workflows/ai-fixer.yml@__CD_KIT_REF__
+    with:
+      runs-on: ${{ github.event.repository.visibility != 'public' && vars.CD_RUNS_ON || '"ubuntu-latest"' }}
+      pull-request: ${{ inputs.pull-request }}
+      base-branch: __BRANCH__
+      working-directory: ${{ vars.CD_WORKING_DIRECTORY || '.' }}
+      node-version-file: ${{ vars.CD_NODE_VERSION_FILE }}
+      command: ${{ vars.CD_FIXER_COMMAND }}
+      model: ${{ vars.CD_FIXER_MODEL }}
+      max-tries: ${{ vars.CD_FIXER_MAX_TRIES }}
+      app-client-id: ${{ vars.CD_APP_CLIENT_ID }}
+    secrets:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      CD_FIXER_SECRETS: ${{ secrets.CD_FIXER_SECRETS }}
+      APP_PRIVATE_KEY: ${{ secrets.CD_APP_PRIVATE_KEY }}
