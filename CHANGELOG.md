@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added: the environment secret `CD_MIGRATE_SECRETS`, a JSON object whose keys only the `migrate:ci` script gets, such as a database URL. The deploy script and the smoke test no longer have to share it, and adding a key does not mean entering the values of `CD_DEPLOY_SECRETS` again. `cd.yml` passes it on, so a repository gets it with its next cd-kit update. `CD_DEPLOY_SECRETS` works as before.
+
 ## v0.14.0 (2026-12-22)
 
 - Added: the trial also covers a release's caller files. After the deploy of the live code, the release starts the trial repository's `cd-kit-update.yml`. If a caller file changed, its update pull request has to merge itself and deploy before `vX` moves. After a failed trial the release starts the update again, to put the earlier files back. The trial repository now needs `CD_UPDATE_AUTO_MERGE=true`. README, "Trial repository".

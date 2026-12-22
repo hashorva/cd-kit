@@ -17,8 +17,9 @@
 #
 # Second extension point: a "migrate:ci" script runs before any of the above,
 # once install and build are done and before any new code gets traffic, with
-# the same variables and secrets (no GitHub token) and DEPLOY_REF_TYPE ("branch"
-# or "tag"). It applies the repository's database migrations; a non-zero exit
+# the same variables and secrets (no GitHub token), the keys of the environment
+# secret CD_MIGRATE_SECRETS (a JSON object that no other step gets, for a
+# database URL) and DEPLOY_REF_TYPE ("branch" or "tag"). It applies the repository's database migrations; a non-zero exit
 # stops the deploy with the old code still live. It runs only when the variable
 # CD_MIGRATE (or the migrate input) is "true": writing to the database is a
 # switch the repository turns on, not something a script's name decides.
@@ -110,6 +111,11 @@ on:
         description: >-
           Optional JSON object of extra secrets for a deploy:ci or smoke:deploy
           script, e.g. {"CMS_TOKEN": "..."}. Defaults to the secret on the GitHub Environment.
+        required: false
+      CD_MIGRATE_SECRETS:
+        description: >-
+          Optional JSON object of extra secrets for the migrate:ci script alone,
+          e.g. {"DATABASE_URL": "..."}. Defaults to the secret on the GitHub Environment.
         required: false
     outputs:
       deployment-url:
@@ -367,6 +373,7 @@ jobs:
           CD_CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CD_CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CD_DEPLOY_SECRETS: ${{ secrets.CD_DEPLOY_SECRETS }}
+          CD_MIGRATE_SECRETS: ${{ secrets.CD_MIGRATE_SECRETS }}
           DEPLOY_REF: ${{ github.ref_name }}
           DEPLOY_REF_TYPE: ${{ github.ref_type }}
           DEPLOY_SHA: ${{ github.sha }}
@@ -376,10 +383,13 @@ jobs:
           # each value is masked on its own, multi-line values survive.
           [ -z "$CD_CLOUDFLARE_API_TOKEN" ] || export CLOUDFLARE_API_TOKEN="$CD_CLOUDFLARE_API_TOKEN"
           [ -z "$CD_CLOUDFLARE_ACCOUNT_ID" ] || export CLOUDFLARE_ACCOUNT_ID="$CD_CLOUDFLARE_ACCOUNT_ID"
-          if [ -n "$CD_DEPLOY_SECRETS" ]; then
-            printf '%s' "$CD_DEPLOY_SECRETS" | jq -e 'type == "object"' >/dev/null \
-              || { echo "::error::CD_DEPLOY_SECRETS must be a JSON object, e.g. {\"DATABASE_URL\": \"...\"}"; exit 1; }
-            to_env='to_entries[] | select(.key | test("^[A-Za-z_][A-Za-z0-9_]*$")) | "\(.key)\t\(.value | tostring | @base64)"'
+          # CD_MIGRATE_SECRETS comes last, so it wins a name clash.
+          to_env='to_entries[] | select(.key | test("^[A-Za-z_][A-Za-z0-9_]*$")) | "\(.key)\t\(.value | tostring | @base64)"'
+          for name in CD_DEPLOY_SECRETS CD_MIGRATE_SECRETS; do
+            json=${!name}
+            [ -n "$json" ] || continue
+            printf '%s' "$json" | jq -e 'type == "object"' >/dev/null \
+              || { echo "::error::$name must be a JSON object, e.g. {\"DATABASE_URL\": \"...\"}"; exit 1; }
             while IFS=$'\t' read -r key value; do
               [ -n "$key" ] || continue
               value=$(printf '%s' "$value" | base64 -d)
@@ -387,10 +397,10 @@ jobs:
                 [ -z "$line" ] || echo "::add-mask::$line"
               done <<<"$value"
               export "$key=$value"
-            done < <(printf '%s' "$CD_DEPLOY_SECRETS" | jq -r "$to_env")
-            echo "Secrets from CD_DEPLOY_SECRETS: $(printf '%s' "$CD_DEPLOY_SECRETS" | jq -r 'keys | join(" ")')"
-          fi
-          unset CD_CLOUDFLARE_API_TOKEN CD_CLOUDFLARE_ACCOUNT_ID CD_DEPLOY_SECRETS
+            done < <(printf '%s' "$json" | jq -r "$to_env")
+            echo "Secrets from $name: $(printf '%s' "$json" | jq -r 'keys | join(" ")')"
+          done
+          unset CD_CLOUDFLARE_API_TOKEN CD_CLOUDFLARE_ACCOUNT_ID CD_DEPLOY_SECRETS CD_MIGRATE_SECRETS
           "$PM" run migrate:ci
 
       - name: Deploy with the deploy:ci script

@@ -188,6 +188,7 @@ jobs:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       CD_DEPLOY_SECRETS: ${{ secrets.CD_DEPLOY_SECRETS }}
+      CD_MIGRATE_SECRETS: ${{ secrets.CD_MIGRATE_SECRETS }}
 
   release:
     needs: [gate, pick]
@@ -205,6 +206,7 @@ jobs:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       CD_DEPLOY_SECRETS: ${{ secrets.CD_DEPLOY_SECRETS }}
+      CD_MIGRATE_SECRETS: ${{ secrets.CD_MIGRATE_SECRETS }}
 
   migrate:
     needs: [deploy, release]

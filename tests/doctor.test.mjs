@@ -332,7 +332,7 @@ test("render writes what install.sh writes", () => {
 test("it knows every CD_ variable that cd-kit reads", () => {
   const text = execFileSync("grep", ["-rhoE", "(vars\\.|env\\.|process\\.env\\.)CD_[A-Z0-9_]+", "templates", ".github/workflows", "scripts/dark-deploy.mjs"], { cwd: root, encoding: "utf8" });
   // A secret, and a value that a workflow input sets, are not repository variables.
-  const read = new Set(text.match(/CD_[A-Z0-9_]+/g).filter((n) => !["CD_SELF_TEST_VAR", "CD_DEPLOY_SECRETS", "CD_WRANGLER_ENV"].includes(n)));
+  const read = new Set(text.match(/CD_[A-Z0-9_]+/g).filter((n) => !["CD_SELF_TEST_VAR", "CD_DEPLOY_SECRETS", "CD_MIGRATE_SECRETS", "CD_WRANGLER_ENV"].includes(n)));
   assert.deepEqual([...read].filter((n) => !KIT_VARIABLES.includes(n)), []);
   const readme = readFileSync(join(root, "README.md"), "utf8");
   assert.deepEqual(KIT_VARIABLES.filter((n) => !readme.includes(n)), [], "each is in the README");

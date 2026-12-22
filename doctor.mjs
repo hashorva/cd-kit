@@ -19,7 +19,7 @@ import { fileURLToPath } from "node:url";
 const KIT = "hashorva/cd-kit";
 const ACTIONS_APP = 15368; // GitHub Actions, so that only a workflow can report "gate"
 const DEPLOY_SECRETS = ["CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"];
-const ENVIRONMENT_SECRETS = [...DEPLOY_SECRETS, "CD_DEPLOY_SECRETS"];
+const ENVIRONMENT_SECRETS = [...DEPLOY_SECRETS, "CD_DEPLOY_SECRETS", "CD_MIGRATE_SECRETS"];
 const REVIEW_KEYS = ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"];
 const KIT_SECRETS = [...ENVIRONMENT_SECRETS, "CD_APP_PRIVATE_KEY", ...REVIEW_KEYS];
 /** Every CD_* variable cd-kit reads (tests/doctor.test.mjs compares this with the workflows). */
