@@ -18,6 +18,7 @@ on:
         type: string
 
 permissions:
+  actions: read
   contents: write
 
 concurrency:
@@ -27,7 +28,7 @@ concurrency:
 jobs:
   release:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 20
     outputs:
       tag: ${{ steps.version.outputs.tag }}
     steps:
@@ -58,6 +59,14 @@ jobs:
         env:
           TAG: ${{ steps.version.outputs.tag }}
         run: bash scripts/release-notes.sh "$TAG" > "$RUNNER_TEMP/release-notes.md"
+
+      # Every repository that calls cd-kit at @vX runs this commit next, so it has
+      # passed the self-test on main. Waits for a self-test that is still running.
+      - name: Require a passing self-test on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: bash scripts/require-tested.sh "$(git rev-parse HEAD)"
 
       - name: Create tag
         if: github.event_name == 'workflow_dispatch'

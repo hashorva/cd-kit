@@ -104,6 +104,7 @@ Known gaps in cd-kit, to be replaced:
 - `keep-prs-current.yml` (`token`) still needs a personal access token. `pick-runner.yml` needs one only on a personal account; an organization uses its GitHub App.
 - `install.sh --runner auto` looks for runners registered on the repository.
 - Caller files copied by hand (`dependabot-auto-merge.yml`, `cd-catch-up-event.yml`) carry hand-filled values and are not updated automatically.
+- A release reaches every repository at once. The self-test deploys a sample project with fake Cloudflare values, so the first real deploy of a release is a repository's own. Trying each release on one repository before the `vX` tag moves is the next piece.
 - `ai-review.yml` accepts `CLAUDE_CODE_OAUTH_TOKEN`, which is tied to one person's Claude account. An `ANTHROPIC_API_KEY` from the organization's own Anthropic account removes that tie; switch once its cost is known.
 
 ## How it works
@@ -340,16 +341,21 @@ flowchart LR
   class fail refused
 ```
 
-Installing, choosing a runner and releasing tie the two repositories together. Callers pin `@vX`, which the `release` workflow moves to each new `vX.Y.Z`:
+Installing, choosing a runner and releasing tie the two repositories together. Callers pin `@vX`, which the `release` workflow moves to each new `vX.Y.Z` once the self-test passed on `main`, and the `rollback` workflow moves back:
 
 ```mermaid
 %%{init: {"theme": "base", "themeVariables": {"fontFamily": "ui-sans-serif, system-ui, sans-serif", "lineColor": "#62748e", "primaryTextColor": "#0f172b", "edgeLabelBackground": "#f1f5f9", "clusterBkg": "#f8fafc", "clusterBorder": "#cad5e2", "titleColor": "#314158"}}}%%
 flowchart LR
   subgraph kit ["hashorva/cd-kit"]
     direction TB
-    cut("push a vX.Y.Z tag,<br/>or run release from main") --> release("release.yml")
+    cut("push a vX.Y.Z tag,<br/>or run release from main") --> tested{"self-test passed<br/>on main for this commit?"}
+    tested -- no --> untested(["refused"])
+    tested -- yes --> release("release.yml")
     release --> ghrelease("GitHub release vX.Y.Z")
     release --> major("move the vX tag")
+    back("run rollback from main<br/>with an earlier vX.Y.Z") --> fits{"do the caller files of every<br/>newer release work with it?"}
+    fits -- no --> forward(["refused: undo the change on main,<br/>keep the inputs, release a patch"])
+    fits -- yes --> major
   end
 
   subgraph consumer ["consuming repository"]
@@ -377,10 +383,10 @@ flowchart LR
   classDef install fill:#dff2fe,stroke:#0084d1,color:#024a70
   classDef decision fill:#fef3c6,stroke:#e17100,color:#7b3306
   classDef refused fill:#ffe4e6,stroke:#ec003f,color:#8b0836
-  class cut,release,ghrelease,major release
+  class cut,back,release,ghrelease,major release
   class run,hosted,selfhosted,cd,cu,nt,ar install
-  class runner,visibility,detect decision
-  class refused refused
+  class runner,visibility,detect,tested,fits decision
+  class refused,untested,forward refused
 ```
 
 ## Updates
@@ -843,9 +849,29 @@ The picker runs on `self-hosted-labels`, never on a hosted runner (hosted jobs r
 
 `self-test.yml` runs on every pull request and push to `main`: shellcheck, actionlint, the `tests/*.sh` suites, a scratch install, and an end-to-end run on GitHub. The end-to-end jobs call `ci.yml` and `deploy-cloudflare.yml` the way `templates/cd.yml` calls them, against `tests/fixtures/app` (two `test-scripts` included), on the `cd-kit-self-test` environment (fake values: secrets `CLOUDFLARE_API_TOKEN`, `CD_DEPLOY_SECRETS`, variable `SELF_TEST_ENV_VAR`; repository variable `CD_SELF_TEST_VAR`). The sample project's scripts fail unless each input a real project needs arrives: repository and environment variables, the named secrets, `GH_TOKEN`, git access. `build-only` is called with checks that fail if they run, and `already-checked.yml` reads the record of an earlier run. A change in how GitHub passes them fails here, not in a repository's first deploy. Pull requests from forks skip the end-to-end jobs (they get no environment secrets).
 
+`gate` passes only when every other job of the self-test passed. A skipped job fails it, so a fork's pull request is tested by pushing its branch to this repository. `main` requires `gate` and `readme-flowcharts`, and `vX.Y.Z` tags never move, through the two rulesets in `.github/rulesets/`. Create them once, as an administrator:
+
+```sh
+gh api -X POST repos/hashorva/cd-kit/rulesets --input .github/rulesets/main.json
+gh api -X POST repos/hashorva/cd-kit/rulesets --input .github/rulesets/releases.json
+```
+
+**Caller contract.** <a id="caller-contract"></a>Every repository runs the newest `vX`, but its caller files change only when it merges its update pull request, so a release has to work with the files every earlier release installed. GitHub refuses to start a workflow at all when its caller passes an input or a secret the called workflow does not have, leaves out a required one, or grants fewer permissions than a called job asks for: no CI, no `gate`, no deploy, in every repository at once. `scripts/caller-contract.py` finds these, and outputs that are read but gone. `tests/caller-contract.sh` runs it on the `templates/` of every release of the current major version, so a change that breaks an installed caller fails here.
+
 ## Releasing
 
-First merge a pull request that moves the entries under `## Unreleased` in `CHANGELOG.md` to a `## vX.Y.Z (date)` heading. Then either push a `vX.Y.Z` tag, or run the `release` workflow from `main` (Actions → release → Run workflow) with the version; the latter tags the current `main` commit. The workflow refuses a version without its CHANGELOG section (or with entries still under Unreleased), publishes a GitHub release with that section as its notes, and moves the `vX` tag to it, so callers on `@vX` pick it up, then notifies the repositories that run `cd-kit-update.yml` (see Updates).
+First merge a pull request that moves the entries under `## Unreleased` in `CHANGELOG.md` to a `## vX.Y.Z (date)` heading. Then either push a `vX.Y.Z` tag, or run the `release` workflow from `main` (Actions → release → Run workflow) with the version; the latter tags the current `main` commit. The workflow refuses a version without its CHANGELOG section (or with entries still under Unreleased), and a commit whose self-test did not pass on `main` (it waits for one that is still running). It then publishes a GitHub release with that section as its notes, and moves the `vX` tag to it, so callers on `@vX` pick it up, then notifies the repositories that run `cd-kit-update.yml` (see Updates).
+
+### Undoing a release
+
+1. **Stop the harm first.** In a repository that must not deploy now, set `CD_DEPLOY_ENABLED=false`. Its CI and `gate` keep running.
+2. **Roll back.** Run the `rollback` workflow from `main` (Actions → rollback → Run workflow) with the version to go back to. It moves `vX`, and every repository runs that version from its next workflow run. It refuses when the caller files of a newer release would not work with that version (see [Caller contract](#caller-contract)), because every repository that merged the newer update pull request would stop at once. That is the case for most releases that add an input.
+3. **Refused? Release a patch.** Undo the change on `main`, keep the inputs it added, and release `vX.Y.Z+1`.
+4. **Only one repository is affected?** Pin it to the version that worked, in a pull request. Use that version's own installer, so its caller files match it (a newer `install.sh` would write newer files with an old pin). Go back with `--ref vX --force` once the fix is released.
+
+   ```sh
+   curl -fsSL https://raw.githubusercontent.com/hashorva/cd-kit/vX.Y.Z/install.sh | bash -s -- --ref vX.Y.Z --force
+   ```
 
 ## Development
 
@@ -857,6 +883,8 @@ bash tests/notify-failure.sh
 bash tests/keep-prs-current.sh
 bash tests/dependabot-auto-merge.sh
 bash tests/ai-review.sh
+bash tests/caller-contract.sh
+bash tests/release.sh
 bash tests/templates-format.sh
 ```
 

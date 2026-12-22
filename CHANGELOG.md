@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Added: a caller contract check. The self-test runs the caller files of every earlier release of the major version against the new workflows, and fails on an input, secret, output or permission they rely on that is gone. GitHub would refuse to start such a caller, in every repository at once, when `v0` moves.
+- Added: a `rollback` workflow that moves `v0` back to an earlier release. It refuses a version that the caller files of a newer release do not work with. The README's "Undoing a release" covers that case and the case of a single repository.
+- Changed: the `release` workflow refuses a commit whose self-test did not pass on `main`, and waits for one that is still running.
+- Added: cd-kit follows its own standard. Its self-test ends in one `gate` job, and `.github/rulesets/` holds the rules for its `main` and its release tags.
+
 ## v0.11.0 (2026-12-21)
 
 - Changed: the deploy runs a `migrate:ci` script only when the repository variable `CD_MIGRATE` is `true`, so writing to a database is a switch each repository turns on, not something a script's name decides. A script without the variable, or `CD_MIGRATE=true` without a script, stops the deploy before anything changes; `false` deploys without migrating, with a warning. New `deploy-cloudflare.yml` input `migrate`, empty by default, which reads the variable. No repository using cd-kit had a `migrate:ci` script, so none changes; one that adds the script sets `CD_MIGRATE=true` with it.
