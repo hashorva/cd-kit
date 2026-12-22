@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.16.0 (2026-12-23)
+
 - Added (experimental): the AI fixer, [`ai-fixer.yml`](README.md#ai-fixeryml-experimental) with the caller `cd-fixer.yml` (`install.sh --fixer`, repository variable `CD_FIXER=true`). When CI fails on a Dependabot pull request, an AI reads the log, corrects the code and pushes, at most three times; then the label `needs-human` hands it to a person. The AI has no write access, a fixed script refuses patches that touch workflows, deploy settings or migrations or that silence a check, and a person merges. Claude is the default; `CD_FIXER_COMMAND` and `CD_FIXER_SECRETS` put any other AI in its place. Off unless you install it.
 - Added: `dependabot-auto-merge.yml` leaves pull requests labelled `ai-fix` to a person, and the AI review counts them as critical.
 - Added: `doctor.mjs` reports an AI fixer without its workflow file or without an AI, and one that is installed but switched off.
