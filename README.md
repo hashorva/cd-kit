@@ -105,7 +105,7 @@ Known gaps in cd-kit, to be replaced:
 - `install.sh --runner auto` looks for runners registered on the repository.
 - `doctor.mjs` runs when someone starts it. Nothing checks the settings of a repository on a schedule yet.
 - Caller files copied by hand (`dependabot-auto-merge.yml`, `cd-catch-up-event.yml`) carry hand-filled values and are not updated automatically.
-- A release is tried on one repository, with that repository's own caller files and settings. What it does not use is not tried: with a trial repository that is not an EmDash site, a fault in the EmDash migrations still reaches the others first. Its pull-request jobs, such as the AI review, are not tried either.
+- A release is tried on one repository, with that repository's own caller files and settings. What it does not use is not tried: with a trial repository that is not an EmDash site, a fault in the EmDash migrations still reaches the others first. Its pull-request jobs, such as the AI review, are not tried either. Nor are changed caller files: the trial runs with the files that repository has, so set `CD_UPDATE_AUTO_MERGE` on the trial repository first, and on another only once an update has merged and deployed there.
 - `ai-review.yml` accepts `CLAUDE_CODE_OAUTH_TOKEN`, which is tied to one person's Claude account. An `ANTHROPIC_API_KEY` from the organization's own Anthropic account removes that tie; switch once its cost is known.
 
 ## How it works
@@ -416,18 +416,22 @@ flowchart LR
     diff -- yes --> pr("one pull request<br/>cd-kit/update")
   end
 
-  pr --> merged(["repository CI checks it,<br/>then merge"])
+  pr --> ci("the repository's own CI<br/>checks the new files")
+  ci --> self{"CD_UPDATE_AUTO_MERGE<br/>is true, and the branch<br/>requires gate?"}
+  self -- yes --> itself(["merges itself once<br/>gate passes, and deploys"])
+  self -- no --> merged(["a person merges it"])
 
   classDef event fill:#f1f5f9,stroke:#62748e,color:#1d293d
   classDef ci fill:#dff2fe,stroke:#0084d1,color:#024a70
   classDef decision fill:#fef3c6,stroke:#e17100,color:#7b3306
-  class found,report,same,merged event
-  class up,rel,event,daily,render,pr ci
-  class notify,upd,diff decision
+  class found,report,same,merged,itself event
+  class up,rel,event,daily,render,pr,ci ci
+  class notify,upd,diff,self decision
 ```
 
 - **In each repository:** the repository variable `CD_APP_CLIENT_ID` and secret `CD_APP_PRIVATE_KEY`, a GitHub App with Contents, Pull requests and Workflows write (`GITHUB_TOKEN` cannot change workflow files). The same App can serve `pick-runner.yml` if it also has organization Administration: Read-only. `install.sh --app-client-id ... --app-key-file ...` sets both.
 - **What it changes:** only the files `install.sh` writes (`cd.yml`, `cd-kit-update.yml`, and `cd-catch-up.yml` and `cd-notify.yml` if present), keeping the pinned ref, the production branch and the optional files. It sets no variables. It refuses a `cd.yml` from before repository variables whose runner labels are written in, since re-rendering it would move jobs to GitHub-hosted runners: set `CD_RUNS_ON` and run `install.sh --force` once.
+- **Merging itself (experimental, off by default):** with the repository variable `CD_UPDATE_AUTO_MERGE=true`, the update workflow turns on auto-merge for its own pull request, which then merges once `gate` passes and deploys like any other merge. It does so only if a ruleset requires `gate`, only for the commit it pushed, and with a merge method that the repository allows. The repository must allow auto-merge (Settings, General). When something is missing, the run warns and the pull request waits for a person. To hold one update back, set the variable to `false` and turn auto-merge off on the pull request.
 - **Notifying:** the `release` workflow's `notify-downstream` job uses cd-kit's notify App (cd-kit repository variable `DOWNSTREAM_APP_CLIENT_ID`, secret `DOWNSTREAM_APP_PRIVATE_KEY`), which has only Actions: Read and write: it can start workflows, not change code. It reaches every account it is installed on, so any account that uses cd-kit can install it to get updates at release time. It masks owner and repository names in its public log. Unset, it is skipped and repositories update at their daily run.
 
 ## Install
@@ -518,7 +522,7 @@ curl -fsSL https://raw.githubusercontent.com/hashorva/cd-kit/v0/doctor.mjs | bun
   - creates a ruleset that requires `gate`, if cd-kit is installed and none does;
   - creates the `production` environment, or limits it to the production branch and `v*.*.*` tags;
   - sets `CD_RUNS_ON` to the labels you give with `--runs-on '["self-hosted","<label>"]'`, if it is not set;
-  - allows auto-merge, if something in the repository needs it;
+  - allows auto-merge, if a workflow or variable of the repository needs it;
   - starts the `cd-kit update` workflow, if the cd-kit files are out of date.
 - `--fix` never deletes anything, never overwrites a setting that is there and never touches a secret. For those it prints the command.
 
@@ -943,6 +947,7 @@ bash tests/ai-review.sh
 bash tests/caller-contract.sh
 bash tests/release.sh
 bash tests/doctor.sh
+bash tests/update.sh
 bash tests/templates-format.sh
 ```
 
