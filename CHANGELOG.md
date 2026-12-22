@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.13.1 (2026-12-22)
+
 - Fixed: with `CD_UPDATE_AUTO_MERGE=true` a cd-kit update pull request really merges itself. In v0.13.0 GitHub's client library refused the call because of a variable name, so the run only warned and a person had to merge.
 
 ## v0.13.0 (2026-12-22)
