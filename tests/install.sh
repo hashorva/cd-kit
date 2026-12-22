@@ -68,7 +68,7 @@ with_secrets = {name for name, job in jobs.items() if "secrets" in job}
 assert with_secrets == {"pick", "review", "deploy", "release", "migrate"}, with_secrets
 assert set(jobs["pick"]["secrets"]) == {"APP_PRIVATE_KEY", "BILLING_READ_TOKEN"}
 assert set(jobs["review"]["secrets"]) == {"ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "APP_PRIVATE_KEY"}
-deploy = {"CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "CD_DEPLOY_SECRETS"}
+deploy = {"CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "CD_DEPLOY_SECRETS", "CD_MIGRATE_SECRETS"}
 assert set(jobs["deploy"]["secrets"]) == deploy and set(jobs["release"]["secrets"]) == deploy
 assert set(jobs["migrate"]["secrets"]) == {"CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"}
 PY
@@ -472,11 +472,41 @@ for deploy in ("Deploy with the deploy:ci script", "Check out cd-kit's dark depl
 assert "steps.tip.outputs.stale == 'false'" in mig["if"]
 assert "steps.hook.outputs.migrate == 'true'" in mig["if"]
 assert mig["env"]["CD_DEPLOY_SECRETS"] == "${{ secrets.CD_DEPLOY_SECRETS }}"
+assert mig["env"]["CD_MIGRATE_SECRETS"] == "${{ secrets.CD_MIGRATE_SECRETS }}"
+assert [s.get("name") for s in steps if "CD_MIGRATE_SECRETS" in str(s)] == ["Migrate with the migrate:ci script"]
 assert mig["env"]["CD_CLOUDFLARE_API_TOKEN"] == "${{ secrets.CLOUDFLARE_API_TOKEN }}"
 assert mig["env"]["DEPLOY_REF_TYPE"] == "${{ github.ref_type }}"
 assert "GH_TOKEN" not in mig["env"] and "github.token" not in str(mig)
 assert "::add-mask::" in mig["run"]
 assert mig["run"].rstrip().endswith('"$PM" run migrate:ci')
+PY
+
+check "migrate:ci gets the keys of both secrets, CD_MIGRATE_SECRETS last, and neither JSON" python3 -I - "$root/.github/workflows/deploy-cloudflare.yml" <<'PY'
+import json, os, pathlib, subprocess, sys, tempfile, yaml
+steps = yaml.safe_load(open(sys.argv[1]))["jobs"]["deploy"]["steps"]
+run = next(s["run"] for s in steps if s.get("name") == "Migrate with the migrate:ci script")
+tmp = pathlib.Path(tempfile.mkdtemp())
+pm = tmp / "pm"
+pm.write_text("#!/usr/bin/env bash\nenv -0 > \"$OUT\"\n")
+pm.chmod(0o755)
+def migrate(deploy, own):
+    out = tmp / "env"
+    out.unlink(missing_ok=True)
+    env = {"PATH": os.environ["PATH"], "PM": str(pm), "OUT": str(out), "CD_CLOUDFLARE_API_TOKEN": "", "CD_CLOUDFLARE_ACCOUNT_ID": "", "CD_DEPLOY_SECRETS": deploy, "CD_MIGRATE_SECRETS": own}
+    done = subprocess.run(["bash", "-c", run], env=env, capture_output=True, text=True)
+    got = dict(x.split("=", 1) for x in out.read_text().split("\0") if x) if out.exists() else None
+    return done, got
+done, got = migrate(json.dumps({"A": "1", "SAME": "deploy"}), json.dumps({"URL": "one\ntwo", "SAME": "migrate"}))
+assert done.returncode == 0, done.stderr
+assert (got["A"], got["URL"], got["SAME"]) == ("1", "one\ntwo", "migrate"), got
+assert "CD_DEPLOY_SECRETS" not in got and "CD_MIGRATE_SECRETS" not in got
+assert "::add-mask::two" in done.stdout and "Secrets from CD_MIGRATE_SECRETS: SAME URL" in done.stdout
+for deploy, own in ((json.dumps({"A": "1"}), ""), ("", json.dumps({"A": "1"}))):
+    done, got = migrate(deploy, own)
+    assert done.returncode == 0 and got["A"] == "1", (done.stderr, got)
+done, got = migrate("", "hunter2")
+assert done.returncode != 0 and got is None and "::error::CD_MIGRATE_SECRETS must be a JSON object" in done.stdout
+assert "hunter2" not in done.stdout + done.stderr, done.stderr
 PY
 
 check "migrate:ci runs only with CD_MIGRATE=true; script and switch must agree" python3 -I - "$root/.github/workflows/deploy-cloudflare.yml" "$root/.github/workflows/self-test.yml" <<'PY'
@@ -563,6 +593,7 @@ for name in ("deploy", "release", "migrate"):
     assert s["CLOUDFLARE_ACCOUNT_ID"] == "${{ secrets.CLOUDFLARE_ACCOUNT_ID }}", name
 for name in ("deploy", "release"):
     assert jobs[name]["secrets"]["CD_DEPLOY_SECRETS"] == "${{ secrets.CD_DEPLOY_SECRETS }}", name
+    assert jobs[name]["secrets"]["CD_MIGRATE_SECRETS"] == "${{ secrets.CD_MIGRATE_SECRETS }}", name
 PY2
 
 check "the end-to-end self-test calls the deploy with the template's secrets" python3 -I - "$root/templates/cd.yml" "$root/.github/workflows/self-test.yml" <<'PY2'
