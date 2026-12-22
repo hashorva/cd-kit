@@ -143,6 +143,9 @@ const PROBLEMS = [
   ["no Cloudflare token", (s) => s.environments.production.secrets.shift(), /✗ the production environment has no CLOUDFLARE_API_TOKEN\n +gh secret set CLOUDFLARE_API_TOKEN --env production -R acme\/site/],
   ["a deploy secret on the repository", (s) => s.secrets.push("CD_DEPLOY_SECRETS"), /✗ CD_DEPLOY_SECRETS is a repository secret/],
   ["an organization secret of cd-kit", (s) => s.orgSecrets.push("CLOUDFLARE_API_TOKEN"), /✗ it uses CLOUDFLARE_API_TOKEN from the organization/],
+  ["a deploy secret on the organization, even with one on the environment", (s) => s.orgSecrets.push("CD_DEPLOY_SECRETS"), /✗ it uses CD_DEPLOY_SECRETS from the organization/],
+  ["the App on the organization only for one half", (s) => { s.orgSecrets.push("CD_APP_PRIVATE_KEY"); s.orgVariables.push("CD_SMOKE_PATHS"); }, /✗ it uses CD_SMOKE_PATHS from the organization/],
+  ["an account ID nowhere", (s) => s.environments.production.secrets.pop(), /✗ the production environment has no CLOUDFLARE_ACCOUNT_ID\n/],
   ["an organization variable a workflow reads", (s) => { s.orgVariables.push("REGION"); s.files["own.yml"] = "x: ${{ vars.REGION }}\n"; }, /✗ it uses REGION from the organization/],
   ["no App", (s) => { delete s.variables.CD_APP_CLIENT_ID; s.secrets = []; }, /✗ no GitHub App/],
   ["half an App", (s) => (s.secrets = []), /✗ the GitHub App is half set: the secret CD_APP_PRIVATE_KEY is missing/],
@@ -182,6 +185,7 @@ const ADVICE = [
   ["gate from anyone", (s) => delete s.rulesets[0].rules[2].parameters.required_status_checks[0].integration_id, /! any app or token can report gate/],
   ["no tag rule", (s) => s.environments.production.policies.pop(), /! the production environment refuses tags/],
   ["another branch on production", (s) => s.environments.production.policies.push({ name: "beta", type: "branch" }), /! the production secrets are also open to beta/],
+  ["the App on the organization too", (s) => { s.orgSecrets.push("CD_APP_PRIVATE_KEY"); s.orgVariables.push("CD_APP_CLIENT_ID"); }, /! the organization also has CD_APP_PRIVATE_KEY, CD_APP_CLIENT_ID; this repository uses its own\n +Nothing to do here/],
   ["a misspelt variable", (s) => (s.variables.CD_RUN_ON = "x"), /! cd-kit does not know the variable CD_RUN_ON/],
   ["no dark deploy", (s) => delete s.variables.CD_SMOKE_URL, /! no dark deploy/],
   ["held deploys", (s) => (s.variables.CD_DEPLOY_ENABLED = "false"), /! deploys are held/],
@@ -218,6 +222,24 @@ test("the branch comes from cd.yml, and a list longer than a page is read to its
   assert.equal(passed, true, text);
   assert.match(text, /✓ release requires gate/);
   assert.match(text, /✓ jobs run on self-hosted, pool/);
+});
+
+test("the account ID may be a repository variable, as the deploy accepts", async () => {
+  const { passed, text } = await doctor((s) => {
+    s.environments.production.secrets = ["CLOUDFLARE_API_TOKEN"];
+    s.variables.CLOUDFLARE_ACCOUNT_ID = "0123";
+  });
+  assert.equal(passed, true, text);
+  assert.match(text, /meets the standard/);
+  assert.doesNotMatch(text, /CLOUDFLARE_ACCOUNT_ID|0123/);
+});
+
+test("the token may not be a variable", async () => {
+  const { text } = await doctor((s) => {
+    s.environments.production.secrets = ["CLOUDFLARE_ACCOUNT_ID"];
+    s.variables.CLOUDFLARE_API_TOKEN = "x";
+  });
+  assert.match(text, /✗ the production environment has no CLOUDFLARE_API_TOKEN/);
 });
 
 test("pull_request_target that never uses the pull request's commit is fine", async () => {
