@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# Tests for the feature flags: scripts/flags.mjs and flagship.mjs (the rules, and whole stories against
+# a fake GitHub and a fake Flagship), and the shape of flags.yml and templates/cd-flags.yml: what starts
+# them, what they may write, and that a pull request never comes near the token.
+set -euo pipefail
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+cd "$root"
+work=$(mktemp -d)
+fails=0
+pass() { echo "ok   - $1"; }
+fail() { echo "FAIL - $1"; fails=$((fails + 1)); }
+check() { local n=$1; shift; if "$@"; then pass "$n"; else fail "$n"; fi; }
+
+node --test scripts/flags.test.mjs >"$work/unit.log" 2>&1 &
+unit=$!
+
+python3 -I - .github/workflows/flags.yml templates/cd-flags.yml "$work/settings.sh" scripts/flags.mjs scripts/flagship.mjs <<'PY' || fails=$((fails + 1))
+import json, re, sys, yaml
+
+fails = 0
+def check(name, ok):
+    global fails
+    print(("ok   - " if ok else "FAIL - ") + name)
+    fails += 0 if ok else 1
+
+text = open(sys.argv[1]).read()
+wf = yaml.safe_load(text)
+caller_text = open(sys.argv[2]).read()
+caller = yaml.safe_load(caller_text)
+scripts = open(sys.argv[4]).read() + open(sys.argv[5]).read()
+jobs = wf["jobs"]
+call = caller["jobs"]["flags"]
+inputs = wf.get("on", wf.get(True))["workflow_call"]
+on = caller.get("on", caller.get(True))
+read, run = jobs["check"], jobs["run"]
+
+check("no pull_request_target", "pull_request_target" not in text + caller_text)
+check("it looks at a pull request, after cd, at a comment, daily and by hand",
+      set(on) == {"pull_request", "workflow_run", "issue_comment", "schedule", "workflow_dispatch"} and on["workflow_run"]["workflows"] == ["cd"]
+      and "edited" in on["pull_request"]["types"] and on["issue_comment"]["types"] == ["created"])
+cond = " ".join(call["if"].split())
+check("it is off by default", cond.startswith("vars.CD_FLAGS == 'true' && "))
+check("a comment starts it only as a command, on an issue, from someone of the repository", all(c in cond for c in (
+    "!github.event.issue.pull_request", "startsWith(github.event.comment.body, '/flag')",
+    """contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)""")))
+check("only a green cd of a merge starts it", "workflow_run.conclusion == 'success'" in cond and "workflow_run.event == 'push'" in cond)
+check("the caller is pinned to the release", call["uses"] == "hashorva/cd-kit/.github/workflows/flags.yml@__CD_KIT_REF__")
+check("every input and secret it passes exists", set(call["with"]) <= set(inputs["inputs"]) and set(call["secrets"]) == set(inputs["secrets"]))
+check("every input has a default and no secret is required",
+      all("default" in i for i in inputs["inputs"].values()) and not any(s["required"] for s in inputs["secrets"].values()))
+RANK = {"read": 1, "write": 2}
+need = {}
+for job in jobs.values():
+    for scope, level in job["permissions"].items():
+        need[scope] = max(need.get(scope, "read"), level, key=RANK.get)
+check("the caller grants what the jobs ask for, and no more", call["permissions"] == need)
+check("no token by default, and the only write is to issues", wf["permissions"] == {} and [s for s, l in need.items() if l == "write"] == ["issues"])
+check("the job on a pull request reads only, and has no secret and no environment",
+      "write" not in read["permissions"].values() and "secrets." not in json.dumps(read) and "environment" not in read)
+check("exactly one of the two jobs runs", read["if"] == "github.event_name == 'pull_request'" and run["if"] == "github.event_name != 'pull_request'")
+check("the token comes from the environment, and no deployment is recorded", run["environment"] == {"name": "${{ inputs.environment }}", "deployment": False})
+check("one run at a time, never cut off", run["concurrency"] == {"group": "cd-flags-${{ github.repository }}", "cancel-in-progress": False})
+steps = [s for j in jobs.values() for s in j["steps"]]
+kits = [s for s in steps if s.get("with", {}).get("path") == ".cd-kit"]
+check("cd-kit's scripts are the ones of this version", len(kits) == 2 and all(s["with"]["ref"] == "${{ job.workflow_sha }}" for s in kits))
+check("no checkout keeps its token", all(s["with"]["persist-credentials"] is False for s in steps if "checkout@" in s.get("uses", "")))
+branch = [s for s in run["steps"] if s.get("with", {}).get("path") == "repo"][0]["with"]
+check("flags.json comes from the production branch, and nothing else does", branch["ref"] == "${{ inputs.production-branch }}" and branch["sparse-checkout"] == "/flags.json")
+check("nothing of the repository runs", all(re.fullmatch(r"node \.cd-kit/scripts/flags\.mjs (check|run)", line.strip())
+      for s in steps for line in s.get("run", "").splitlines() if re.match(r"\s*(node|npm|bun|npx|bash|sh)\b", line)))
+check("what people write never reaches a shell", not any("${{" in s.get("run", "") for s in steps))
+env = [s for s in run["steps"] if "FLAGS_TOKEN" in s.get("env", {})]
+check("one step holds the token, and has all the script reads", len(env) == 1
+      and set(re.findall(r"env\.([A-Z_]+)", scripts)) - {"GITHUB_REPOSITORY", "GITHUB_API_URL", "GITHUB_STEP_SUMMARY", "CLOUDFLARE_API_URL", "TODAY", "PR"} <= set(env[0]["env"]))
+open(sys.argv[3], "w").write(env[0]["run"])
+sys.exit(1 if fails else 0)
+PY
+
+# --- the step that looks for the settings ---------------------------------------
+settings() { # name, environment...; runs the step in a directory of its own
+  local dir="$work/$1"; shift
+  mkdir -p "$dir/repo" "$dir/bin"
+  printf '#!/bin/sh\necho "started $*"\n' >"$dir/bin/node"
+  chmod +x "$dir/bin/node"
+  [ "${REGISTRY:-}" != yes ] || echo '{}' >"$dir/repo/flags.json"
+  (cd "$dir" && env -i PATH="$dir/bin:$PATH" BRANCH=main "$@" bash -e "$work/settings.sh")
+}
+out=$(settings nothing 2>&1) && check "without flags.json and settings there is nothing to do" grep -q 'nothing to do' <<<"$out"
+if out=$(REGISTRY=yes settings half FLAGS_APP=a 2>&1); then fail "missing settings fail the run"; else
+  check "missing settings are named" grep -qF 'Not set: the secret CLOUDFLARE_API_TOKEN or CD_FLAGS_TOKEN, CLOUDFLARE_ACCOUNT_ID' <<<"$out"
+fi
+out=$(REGISTRY=yes settings full FLAGS_APP=a FLAGS_TOKEN=t CLOUDFLARE_ACCOUNT_ID=c 2>&1) || true
+check "with all of them it starts" test "$out" = "started .cd-kit/scripts/flags.mjs run"
+out=$(settings gone FLAGS_APP=a FLAGS_TOKEN=t CLOUDFLARE_ACCOUNT_ID=c 2>&1) || true
+check "a flags.json that was deleted still starts it, to say so on the issues" test "$out" = "started .cd-kit/scripts/flags.mjs run"
+
+if wait "$unit"; then pass "flags.mjs: $(sed -n 's/^# pass //p' "$work/unit.log") tests"; else grep -A20 '^ *not ok' "$work/unit.log" | head -80; fail "flags.mjs tests"; fi
+
+[ "$fails" -eq 0 ] || { echo "$fails check(s) failed"; exit 1; }
+echo "all flags tests passed"

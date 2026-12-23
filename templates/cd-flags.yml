@@ -1,0 +1,63 @@
+# Installed by cd-kit (https://github.com/hashorva/cd-kit) at __CD_KIT_REF__.
+# Feature flags: a merge deploys code that only testers see, a person tries it in
+# production, and a comment on the flag's issue gives it to users, without a
+# deploy:
+#
+#   /flag ok             it works in production
+#   /flag broken <what>  off for users; the fix is another pull request
+#   /flag release 10     on for 10% of users, or `all`
+#   /flag off            off for users
+#
+# It does nothing until the repository variable CD_FLAGS is `true`:
+# https://github.com/hashorva/cd-kit#flagsyml-experimental
+name: cd-flags
+
+on:
+  pull_request:
+    branches: [__BRANCH__]
+    # `edited`: the check reads the description.
+    types: [opened, edited, reopened, synchronize]
+  workflow_run:
+    workflows: ["cd"]
+    types: [completed]
+    branches: [__BRANCH__]
+  issue_comment:
+    types: [created]
+  schedule:
+    - cron: "23 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  flags:
+    # Comments start a run only when they are a command, on an issue, from someone
+    # of the repository; the script then checks that they may write to it.
+    if: >-
+      vars.CD_FLAGS == 'true' &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push')) &&
+      (github.event_name != 'issue_comment' ||
+       (!github.event.issue.pull_request &&
+        startsWith(github.event.comment.body, '/flag') &&
+        contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)))
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+      pull-requests: read
+    uses: hashorva/cd-kit/.github/workflows/flags.yml@__CD_KIT_REF__
+    with:
+      runs-on: ${{ github.event.repository.visibility != 'public' && vars.CD_RUNS_ON || '"ubuntu-latest"' }}
+      app: ${{ vars.CD_FLAGS_APP }}
+      testers: ${{ vars.CD_FLAGS_TESTERS }}
+      production-branch: __BRANCH__
+      environment: production
+    # Named here so GitHub fills them from the production environment inside the
+    # reusable workflow.
+    secrets:
+      CD_FLAGS_TOKEN: ${{ secrets.CD_FLAGS_TOKEN }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

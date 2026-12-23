@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Added (experimental): feature flags. `cd-flags.yml` (`install.sh --flags`, `CD_FLAGS=true`) keeps a new feature on for testers and off for users in Cloudflare Flagship, asks for a test on the feature's issue after each deploy, and releases it with a comment, without a deploy: `/flag ok`, `/flag broken`, `/flag release 10`, `/flag release all`, `/flag off`. Nothing is released before a person has tested it in production. A check on each pull request asks for its `Flag:` line. Reusable workflow: `flags.yml`.
+- Added: `doctor.mjs` checks the settings of the feature flags.
+
 ## v0.17.0 (2026-12-23)
 
 - Changed (experimental): the AI fixer has the repository's own tools. `lint`, `typecheck`, `test` and `build` run on the pull request and on each edit, in jobs that hold no secret; what fails goes back to the AI with its whole output, for at most three rounds, and only an edit that passes them all is pushed. Before, it saw only CI's log, and every attempt cost a full CI run. When the `format` script alone makes them pass, no AI starts.
