@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.18.0 (2026-12-23)
+
 - Added (experimental): feature flags. `cd-flags.yml` (`install.sh --flags`, `CD_FLAGS=true`) keeps a new feature on for testers and off for users in Cloudflare Flagship, asks for a test on the feature's issue after each deploy, and releases it with a comment, without a deploy: `/flag ok`, `/flag broken`, `/flag release 10`, `/flag release all`, `/flag off`. Nothing is released before a person has tested it in production. A check on each pull request asks for its `Flag:` line. Reusable workflow: `flags.yml`.
 - Added: `doctor.mjs` checks the settings of the feature flags.
 
