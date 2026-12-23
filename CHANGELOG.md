@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.17.0 (2026-12-23)
+
 - Changed (experimental): the AI fixer has the repository's own tools. `lint`, `typecheck`, `test` and `build` run on the pull request and on each edit, in jobs that hold no secret; what fails goes back to the AI with its whole output, for at most three rounds, and only an edit that passes them all is pushed. Before, it saw only CI's log, and every attempt cost a full CI run. When the `format` script alone makes them pass, no AI starts.
 - Changed (experimental): an edit that breaks cd-kit's rules for a fix goes back to the AI too, instead of ending the try. One round with Claude stops at $2 (it was $5 for a try).
 - Fixed (experimental): an automatic and a manual start of the AI fixer on the same pull request wait for each other (`cd-fixer.yml`).
