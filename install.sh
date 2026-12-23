@@ -32,6 +32,7 @@ notify=0
 keep_prs=0
 ai_review=0
 fixer=0
+flags=0
 app_client_id=""
 update=0
 app_key_file=""
@@ -105,6 +106,12 @@ Options:
                            (--app-client-id) and the login of the AI: for Claude the secret
                            CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY, for any other
                            CD_FIXER_COMMAND (README, Another AI). Off by default.
+  --flags                  Experimental. Also write cd-flags.yml and set the repository
+                           variable CD_FLAGS=true: new code is on for testers only, and
+                           a comment on the flag's issue releases it, without a deploy.
+                           Needs a Cloudflare Flagship app (CD_FLAGS_APP), testers
+                           (CD_FLAGS_TESTERS) and a token that may write it (README,
+                           flags.yml). Off by default.
   --force                  Overwrite existing workflow files
   --update                 Re-render the installed cd-kit files from this release:
                            reads the pinned ref, the production branch and the
@@ -138,6 +145,7 @@ while [ $# -gt 0 ]; do
     --keep-prs-current) keep_prs=1; shift ;;
     --ai-review) ai_review=1; shift ;;
     --fixer) fixer=1; shift ;;
+    --flags) flags=1; shift ;;
     --force) force=1; shift ;;
     --dry-run) dry_run=1; shift ;;
     --update) update=1; shift ;;
@@ -167,6 +175,7 @@ if [ "$update" -eq 1 ]; then
   fi
   [ ! -f "$target/.github/workflows/cd-keep-prs-current.yml" ] || keep_prs=1
   [ ! -f "$target/.github/workflows/cd-fixer.yml" ] || fixer=1
+  [ ! -f "$target/.github/workflows/cd-flags.yml" ] || flags=1
   force=1
 fi
 
@@ -372,6 +381,7 @@ templates="$TEMPLATES"
 [ "$notify" -eq 1 ] && templates="$templates cd-notify.yml"
 [ "$keep_prs" -eq 1 ] && templates="$templates cd-keep-prs-current.yml"
 [ "$fixer" -eq 1 ] && templates="$templates cd-fixer.yml"
+[ "$flags" -eq 1 ] && templates="$templates cd-flags.yml"
 
 dest_dir="$target/.github/workflows"
 for name in $templates; do
@@ -422,6 +432,10 @@ fi
 if [ "$fixer" -eq 1 ]; then
   variables="${variables:+$variables
 }CD_FIXER=true"
+fi
+if [ "$flags" -eq 1 ]; then
+  variables="${variables:+$variables
+}CD_FLAGS=true"
 fi
 
 repo_name() {
@@ -521,6 +535,17 @@ EOF
      secret CD_FIXER_SECRETS (README, Another AI). To try it on a pull request that
      is already red:
        gh workflow run cd-fixer.yml -f pull-request=<number>
+EOF
+  fi
+  if [ "$flags" -eq 1 ]; then
+    cat >&2 <<EOF
+  Feature flags (experimental): they start once cd-flags.yml is on $branch. Before that:
+     1. In the Cloudflare dashboard, create a Flagship app, and add Flagship Read and
+        Flagship Write to the token in CLOUDFLARE_API_TOKEN (or keep a token of its own
+        in the environment secret CD_FLAGS_TOKEN).
+     2. gh variable set CD_FLAGS_APP --body <app id>
+     3. gh variable set CD_FLAGS_TESTERS --body <your user id in the application>
+     Then flags go in flags.json, and the Worker reads them (README, flags.yml).
 EOF
   fi
 fi

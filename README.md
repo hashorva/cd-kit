@@ -12,7 +12,7 @@ Deploying hurts when it is rare and big. Done for every small change, it becomes
 
 - **One small change per pull request, ideally one commit.** A small change is quick to review, quick to test and cheap to roll back.
 - **Every merge to the production branch deploys to production**, with no manual step, so that branch is always deployable.
-- **Deploying is not releasing.** Unfinished work ships hidden behind a feature flag and is switched on separately.
+- **Deploying is not releasing.** Unfinished work ships hidden behind a feature flag and is switched on separately ([`flags.yml`](#flagsyml-experimental)).
 - **The pipeline is the only way to production, and it is fast.** CI runs on every push, and `gate` is the one required check.
 - **Roll back by deploying an older tag.** Database changes expand first and contract later, so a rollback never breaks the data.
 
@@ -28,14 +28,14 @@ flowchart TD
   subgraph book ["The chain: what the book asks, what cd-kit does today"]
     direction TB
     s1("🔴 1 · Issue and slicing · ch. 6–8<br/>small vertical slices, a story template,<br/>a deployment plan before the first commit<br/><b>missing:</b> template and plan")
-    s2("🟡 2 · Coding · ch. 3, 4, 7, 8<br/>flag in the first commit, expand and contract,<br/>tests in the same change<br/><b>today:</b> rules are prose in each repository")
+    s2("🟡 2 · Coding · ch. 3, 4, 7, 8<br/>flag in the first commit, expand and contract,<br/>tests in the same change<br/><b>today:</b> each pull request names its flag (experimental);<br/>the other rules are prose in each repository")
     s3("🟡 3 · Pull request and CI · ch. 1, 3, 4, 9, 10<br/><b>today:</b> ci.yml and gate on every push;<br/>migration alone runs the live code<br/>on the new schema (experimental)<br/><b>missing:</b> flake check, flag-ON tests")
     s4("🟡 4 · Review · ch. 4, 5<br/>reviewed before the merge, never after<br/><b>today:</b> review loop inside gate (experimental);<br/>critical pull requests also need a person")
     s5("🟡 5 · Merge · ch. 1, 2, 5<br/>no manual step after the main branch<br/><b>today:</b> auto-merge after a passing review<br/>for non-critical pull requests (experimental)<br/><b>missing:</b> merge window, someone on watch")
     s6("🟡 6 · Deploy · ch. 1, 4, 8, 10<br/>every merge deploys; a migration deploys alone<br/><b>today:</b> dark deploy, automatic rollback,<br/>migrations before traffic with CD_MIGRATE=true<br/><b>missing:</b> a record linking deploy, issue and review")
-    s7("🟡 7 · Test in production · ch. 11<br/><b>today:</b> smoke paths in the dark deploy, 5xx watch<br/><b>missing:</b> flag-ON smoke, scheduled smoke")
-    s8("🔴 8 · Release to everyone · ch. 3, 12<br/>a flag change, not a deploy: ramp from a few percent<br/>to everyone in hours; flagged code is inventory<br/><b>missing:</b> a ramp workflow")
-    s9("🔴 9 · Cleanup · ch. 8, 9<br/>remove a flag a week or two after 100%<br/><b>missing:</b> a flag-age check")
+    s7("🟡 7 · Test in production · ch. 11<br/><b>today:</b> smoke paths in the dark deploy, 5xx watch;<br/>new code is on for testers only, and a person answers<br/>ok or broken on the issue (experimental)<br/><b>missing:</b> flag-ON smoke, scheduled smoke")
+    s8("🟡 8 · Release to everyone · ch. 3, 12<br/>a flag change, not a deploy: ramp from a few percent<br/>to everyone in hours; flagged code is inventory<br/><b>today:</b> a comment sets the percentage,<br/>only after a test in production (experimental)<br/><b>missing:</b> steps by the clock, a stop on errors")
+    s9("🟡 9 · Cleanup · ch. 8, 9<br/>remove a flag a week or two after 100%<br/><b>today:</b> a reminder on the issue after 14 days (experimental)<br/><b>missing:</b> the removal itself")
     s10("🔴 10 · Learn · ch. 2, 4<br/>DORA metrics, flow ratio, readiness inventory<br/><b>missing:</b> a scorecard; incidents do not become checks")
     s1 --> s2 --> s3 --> s4 --> s5 --> s6 --> s7 --> s8 --> s9 --> s10
   end
@@ -77,13 +77,13 @@ flowchart TD
   classDef missing fill:#ffe4e6,stroke:#ec003f,color:#8b0836
   classDef aibuilt fill:#ede9fe,stroke:#7c3aed,color:#3b0764
   classDef aiplanned fill:#f5f3ff,stroke:#a78bfa,color:#4c1d95,stroke-dasharray:5 4
-  class s2,s3,s4,s5,s6,s7,k1 partly
-  class s1,s8,s9,s10,k2 missing
+  class s2,s3,s4,s5,s6,s7,s8,s9,k1 partly
+  class s1,s10,k2 missing
   class a2,a3,a4,a5,k3 aibuilt
   class a1,a6,a8,a9,a10,k4 aiplanned
 ```
 
-In short: cd-kit ships every merge to production safely, and it has started to put an AI review and a person where the book puts review. It does not yet take a feature from deployed to released, clean up after it, or measure the flow. The order of the next pieces is at the end of the gap map.
+In short: cd-kit ships every merge to production safely, and it has started to put an AI review and a person where the book puts review. It can take a feature from deployed to released with a flag, which no repository has proved yet. It does not yet clean up by itself or measure the flow. The order of the next pieces is at the end of the gap map.
 
 ## The standard
 
@@ -91,8 +91,8 @@ cd-kit is a standard, not a menu. Every repository that uses it is built, checke
 
 1. **Workflows come from cd-kit.** The repository holds only the caller files from `templates/`, pinned to `@v0` (one repository may be the [trial repository](#trial-repository), pinned to `@v0-next`). Repositories differ only in inputs and repository variables, never in copied workflow logic. A need the kit does not cover is added to cd-kit, not to one repository. Improvements flow both ways: a better workflow found in one repository goes up into cd-kit as a pull request, is tested there and released, and the release opens an update pull request in every repository that uses cd-kit (see Updates).
 2. **Everything it needs moves with it.** A transfer keeps a repository's files, repository variables, environments with their secrets, and rulesets. Use nothing else:
-   - Deploy secrets (`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, and `CD_DEPLOY_SECRETS` for the repository's own deploy scripts, and `CD_MIGRATE_SECRETS` for its `migrate:ci` script alone, such as its database URL) on the `production` environment (and `preview`, if the repository has one), never as repository secrets. Only the production branch and `v*.*.*` tags can use the `production` environment. The account ID is no credential, so it may be a repository variable instead.
-   - Settings in repository variables: `CD_RUNS_ON`, `CD_WORKING_DIRECTORY`, `CD_NODE_VERSION_FILE`, `CD_TEST_SCRIPTS`, `CD_BUILD_OUTPUT`, `CD_SMOKE_URL`, `CD_DEPLOY_ENABLED`, `CD_MIGRATE` (a `migrate:ci` script writes to the database only with `true`), `CD_MIGRATE_COMMAND`, `CD_MIGRATIONS_PATHS` and `CD_MIGRATIONS_ALLOW`, `CD_APP_CLIENT_ID`, `CD_REVIEW` with the `CD_REVIEW_*` settings of the AI review, and `CD_FIXER` with the `CD_FIXER_*` settings of the AI fixer; the App key in the repository secret `CD_APP_PRIVATE_KEY`, the key of the AI review and of the fixer in `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`, and the keys of another fixer AI in `CD_FIXER_SECRETS`.
+   - Deploy secrets (`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, and `CD_DEPLOY_SECRETS` for the repository's own deploy scripts, and `CD_MIGRATE_SECRETS` for its `migrate:ci` script alone, such as its database URL, and `CD_FLAGS_TOKEN` if the feature flags have a token of their own) on the `production` environment (and `preview`, if the repository has one), never as repository secrets. Only the production branch and `v*.*.*` tags can use the `production` environment. The account ID is no credential, so it may be a repository variable instead.
+   - Settings in repository variables: `CD_RUNS_ON`, `CD_WORKING_DIRECTORY`, `CD_NODE_VERSION_FILE`, `CD_TEST_SCRIPTS`, `CD_BUILD_OUTPUT`, `CD_SMOKE_URL`, `CD_DEPLOY_ENABLED`, `CD_MIGRATE` (a `migrate:ci` script writes to the database only with `true`), `CD_MIGRATE_COMMAND`, `CD_MIGRATIONS_PATHS` and `CD_MIGRATIONS_ALLOW`, `CD_APP_CLIENT_ID`, `CD_REVIEW` with the `CD_REVIEW_*` settings of the AI review, `CD_FIXER` with the `CD_FIXER_*` settings of the AI fixer, and `CD_FLAGS`, `CD_FLAGS_APP` and `CD_FLAGS_TESTERS` of the feature flags; the App key in the repository secret `CD_APP_PRIVATE_KEY`, the key of the AI review and of the fixer in `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`, and the keys of another fixer AI in `CD_FIXER_SECRETS`.
    - Branch rules as repository rulesets: the production branch requires the `gate` check. With the AI review on, `gate` also requires it, so the ruleset stays the same.
    - No organization-level secrets or variables, no personal access tokens and no runners registered on the repository. None of them move with a transfer.
 3. **Runners by label only.** Private repositories run on the owner's self-hosted labels, served by an ephemeral pool that registers one runner per job. Any owner can connect the same pool, so no runner is tied to one repository. Public repositories run on GitHub-hosted runners. Deploys use the owner's included hosted minutes first and then the self-hosted labels: `cd.yml` asks `pick-runner.yml`, in parallel with CI.
@@ -384,6 +384,7 @@ flowchart LR
     cd -. "--notify" .-> nt("cd-notify.yml")
     cd -. "--ai-review" .-> ar("repository variable CD_REVIEW=true:<br/>the AI review loop inside cd.yml")
     cd -. "--fixer" .-> fx("cd-fixer.yml and CD_FIXER=true:<br/>an AI fixes red Dependabot pull requests")
+    cd -. "--flags" .-> fl("cd-flags.yml and CD_FLAGS=true:<br/>features tested in production, released by a comment")
   end
 
   passed -. "install.sh and templates fetched at vX" .-> run
@@ -394,7 +395,7 @@ flowchart LR
   classDef decision fill:#fef3c6,stroke:#e17100,color:#7b3306
   classDef refused fill:#ffe4e6,stroke:#ec003f,color:#8b0836
   class cut,back,release,passed,major release
-  class run,hosted,selfhosted,cd,cu,nt,ar,fx install
+  class run,hosted,selfhosted,cd,cu,nt,ar,fx,fl install
   class runner,visibility,detect,tested,trial,newfiles,fits decision
   class refused,untested,kept,forward refused
 ```
@@ -493,6 +494,7 @@ Then:
 | `--notify` | off | also write `cd-notify.yml` (see below) |
 | `--ai-review` | off | experimental: set `CD_REVIEW=true`, so pull requests go through the AI review loop after CI and `gate` requires a pass (see [`ai-review.yml`](#ai-reviewyml-experimental)) |
 | `--fixer` | off | experimental: also write `cd-fixer.yml` and set `CD_FIXER=true`, so an AI repairs red Dependabot pull requests (see [`ai-fixer.yml`](#ai-fixeryml-experimental)) |
+| `--flags` | off | experimental: also write `cd-flags.yml` and set `CD_FLAGS=true`, so features are tested in production behind a flag and released by a comment (see [`flags.yml`](#flagsyml-experimental)) |
 | `--force` | | overwrite an existing `cd.yml` (use to upgrade) |
 | `--update` | | re-render the installed files with their own ref, branch and options; implies `--force`, sets no variables (used by `cd-kit-update.yml`) |
 | `--dry-run` | | print instead of writing |
@@ -979,6 +981,126 @@ What it does not stop: a fix can be wrong and still pass CI, and an edited test 
 
 **Experimental.** It becomes a recommended option only after a repository has run it on real red pull requests, with fixes a person merged unchanged, none that hid a problem, and a known cost for each.
 
+### `flags.yml` (experimental)
+
+A merge deploys, and a flag releases. With this on, a pull request ships its new behaviour hidden, a person tries it on the production site, and users get it when that person says so, without a deploy. It is the book's central practice (ch. 3, "Feature toggles"; ch. 8, "Implementing with a Feature Toggle"; ch. 11, "Testing in Production"; ch. 12, "Using Feature Flags for Releases").
+
+One feature has **one flag and one issue**. The flag lives in [Cloudflare Flagship](https://developers.cloudflare.com/flagship/), where the Worker reads it on every request. The issue is where people decide:
+
+| Comment on the issue | What happens within a minute or two |
+|---|---|
+| `/flag ok` | it works in production: it may be released |
+| `/flag broken <what is wrong>` | off for users, still on for testers, until a fix is deployed and tested |
+| `/flag release 10` | on for 10% of users, always the same ones |
+| `/flag release all` | on for everyone |
+| `/flag off` | off for users |
+
+```mermaid
+%%{init: {"theme": "base", "themeVariables": {"fontFamily": "ui-sans-serif, system-ui, sans-serif", "lineColor": "#62748e", "primaryTextColor": "#0f172b", "edgeLabelBackground": "#f1f5f9", "clusterBkg": "#f8fafc", "clusterBorder": "#cad5e2", "titleColor": "#314158"}}}%%
+flowchart TD
+  issue(["an issue for one feature"]) --> first("first pull request:<br/>the flag in flags.json, one check of it in the Worker,<br/>the line “Flag: new-checkout”")
+  first --> check{"check, on each pull request:<br/>is the flag known, read by the code,<br/>and its issue open?"}
+  check -- no --> first
+  check -- "yes, then CI and review" --> deploy("merge and deploy:<br/>the flag is created in Flagship,<br/>on for testers, off for users")
+  deploy --> ask("cd-kit comments on the issue:<br/>ready to test in production, at this address")
+  ask --> try{"a person tries it<br/>on the production site"}
+  try -- "/flag broken" --> broken("off for users, on for testers")
+  broken --> fix("another pull request<br/>with the same Flag line")
+  try -- "/flag ok, more to build" --> fix
+  fix --> check
+  try -- "/flag ok, finished" --> part("/flag release 10:<br/>on for 10% of users, no deploy")
+  part -- "/flag broken" --> broken
+  part -- "/flag release 50, …" --> part
+  part -- "/flag release all" --> all("on for everyone")
+  all -- "/flag broken" --> broken
+  all -- "after 14 days, cd-kit asks" --> remove("last pull request: the old path, the check<br/>and the entry in flags.json go")
+  remove --> done(["the flag is deleted in Flagship,<br/>the issue is closed"])
+
+  classDef event fill:#f1f5f9,stroke:#62748e,color:#1d293d
+  classDef decision fill:#fef3c6,stroke:#e17100,color:#7b3306
+  classDef ci fill:#dff2fe,stroke:#0084d1,color:#024a70
+  classDef deploy fill:#d0fae5,stroke:#009966,color:#004f3b
+  classDef refused fill:#ffe4e6,stroke:#ec003f,color:#8b0836
+  class issue,done event
+  class check,try decision
+  class first,fix,remove,ask ci
+  class deploy,part,all deploy
+  class broken refused
+```
+
+**1. The flag comes first.** The first pull request of a feature adds it to `flags.json`, at the root of the repository:
+
+```json
+{
+  "new-checkout": {
+    "what": "The checkout in one step instead of three",
+    "issue": 12,
+    "try": "https://example.com/checkout"
+  }
+}
+```
+
+and checks it **once**, where the new behaviour starts: a route, a page, a button. What lies behind it needs no check of its own.
+
+```ts
+const isOn = await env.FLAGS.getBooleanValue("new-checkout", false, {
+  targetingKey: visitorId, // the same for a visitor on every request: a percentage follows it
+  userId: session?.userId ?? "", // from the verified session, never from the request itself: testers are found by it
+});
+return isOn ? newCheckout(request, env) : checkout(request, env);
+```
+
+The second argument is what everybody gets if Flagship does not answer: the old behaviour. When several Workers serve the feature, bind the same Flagship app in each and pass the same two values, so that they agree.
+
+**2. Every pull request says which flag it works on**, with a line in its description: `Flag: new-checkout`, or `Flag: none, <why users may see this at once>` for a fix or a refactoring. It says `Part of #12`, not `Closes #12`: the issue stays open until the flag is out of the code. The check tells the author when one of these is missing. It is not part of `gate`, so it does not block yet.
+
+**3. Test in production.** After the deploy, cd-kit comments on the issue with the address, and labels it `flag: to test`. Sign in as a tester and look. Users see nothing of it.
+
+**4. It works, or it doesn't.** `/flag ok` allows the release. `/flag broken` keeps the feature away from users, and the next pull request with the same `Flag:` line brings the question back. Every new pull request of a flag that is not yet on for everyone needs a new `/flag ok`, because the one before was about other code.
+
+**5. Release.** All at once, or in steps: `/flag release 10`, look at your dashboards, `/flag release 50`, `/flag release all`. Going back is always possible, without a test and without a deploy.
+
+**6. Clean up.** Two weeks after `all`, cd-kit asks for the pull request that removes the flag. It also reminds you each month of a flag that is still off: finished code nobody uses is inventory.
+
+What keeps it honest:
+
+- **Who may decide.** Only a person with write access to the repository can write `/flag ok` or `/flag release`. A comment that an AI agent posts through a GitHub App may only make things safer: `/flag broken` and `/flag off`. An agent that posts with a person's own token looks like that person, so give agents an App.
+- **Nothing is skipped.** Every run looks at all flags and answers every command it has not answered yet, in order. If GitHub drops a run, the next one does its work.
+- **An answer is true.** cd-kit reads each change back from Flagship before it says that it is done. If a change fails, it says so on the issue. The switch of the flag in the Flagship dashboard turns it off for everybody, testers included, and works without GitHub.
+- **Changes in the dashboard are respected.** If you write rules of your own there, for a country for example, cd-kit leaves them alone and only accepts `/flag off` and `/flag broken`.
+- **It runs none of your code.** It reads `flags.json` from the production branch. The pull request check holds no secret.
+
+To turn it on:
+
+1. In the Cloudflare dashboard, under Compute, Flagship, create an app. One for a repository is enough. Bind it in each Worker that reads flags (`"flagship": [{ "binding": "FLAGS", "app_id": "<app id>" }]` in `wrangler.jsonc`).
+2. Give the token in `CLOUDFLARE_API_TOKEN` the permissions Flagship Read and Flagship Write. Or keep a token with only those two in the secret `CD_FLAGS_TOKEN` of the `production` environment.
+3. Run `install.sh --flags`. It writes `cd-flags.yml` and sets `CD_FLAGS=true`.
+4. `gh variable set CD_FLAGS_APP --body <app id>` and `gh variable set CD_FLAGS_TESTERS --body <your user ID in the application>` (several with commas).
+5. Commit a `flags.json` with `{}`. From then on the check asks for the `Flag:` line.
+
+| Input | Default | Purpose |
+|---|---|---|
+| `runs-on` | `"ubuntu-latest"` | JSON runner spec |
+| `app` | | ID of the Flagship app (`CD_FLAGS_APP`) |
+| `testers` | | user IDs that get every flag before users do (`CD_FLAGS_TESTERS`) |
+| `production-branch` | `main` | the branch that deploys |
+| `environment` | `production` | GitHub environment with the Cloudflare token |
+
+| Secret | Required | Purpose |
+|---|---|---|
+| `CLOUDFLARE_API_TOKEN` | unless `CD_FLAGS_TOKEN` is set | with Flagship Read and Write |
+| `CD_FLAGS_TOKEN` | no | a token for the flags alone |
+| `CLOUDFLARE_ACCOUNT_ID` | no | falls back to the repository variable of that name |
+
+What it does not do yet:
+
+- **Flagship is a public beta, and Cloudflare has not announced its price** (December 2026). Only `scripts/flagship.mjs` knows Flagship, and the Worker's one check for each feature is all that would change in an application.
+- Testers are found by their user ID, so a site without sign-in has no testers yet.
+- The steps of a release are a person's comments. Nothing widens it by the clock, and nothing stops it by itself when errors rise.
+- A test in production uses production's data. Use a test account, and keep it out of your reports.
+
+**Experimental.** It becomes part of the default install only after a repository has taken three features from the first pull request to the removed flag with it, with at least one `/flag broken` and its fix on the way, and no user has seen a feature before its release.
+
 ### `pick-runner.yml`
 
 For **private** repos: spend the included GitHub-hosted minutes first, then fall back to self-hosted. Meant for short jobs such as deploys: checks stay on self-hosted runners. The installed `cd.yml` already calls it for deploys and releases, in parallel with CI; it is skipped for pull requests, public repositories and repositories without `CD_RUNS_ON`. A hand-written caller looks like this:
@@ -1103,6 +1225,8 @@ bash tests/templates-format.sh
 The `self-test` workflow runs the same checks, then installs into a scratch repo and lints the generated workflow. The `flowchart-check` workflow fails a pull request that changes `.github/workflows/` or `templates/` without changing this README; the `no-flowchart-change` label skips it for changes that do not alter behaviour. cd-kit's own workflows stay on GitHub-hosted runners.
 
 ## Sources
+
+Feature flags: [Cloudflare Flagship](https://developers.cloudflare.com/flagship/), its [Workers binding](https://developers.cloudflare.com/flagship/binding/) and [percentage rollouts](https://developers.cloudflare.com/flagship/targeting/percentage-rollouts/).
 
 Continuous deployment: Valentina Servile, *Continuous Deployment* (O'Reilly, 2024). [`docs/gap-map.md`](docs/gap-map.md) checks cd-kit against it stage by stage, with the next piece for each gap.
 

@@ -138,6 +138,7 @@ check "no catch-up file by default" test ! -e "$repo/.github/workflows/cd-catch-
 check "no keep-prs-current file by default" test ! -e "$repo/.github/workflows/cd-keep-prs-current.yml"
 check "no ai-review file by default" test ! -e "$repo/.github/workflows/cd-ai-review.yml"
 check "no fixer file by default" test ! -e "$repo/.github/workflows/cd-fixer.yml"
+check "no flags file by default" test ! -e "$repo/.github/workflows/cd-flags.yml"
 check "writes cd-kit-update.yml by default" test -f "$repo/.github/workflows/cd-kit-update.yml"
 upd="$repo/.github/workflows/cd-kit-update.yml"
 check "update can be started by cd-kit's notify App (workflow_dispatch)" grep -qE '^  workflow_dispatch:' "$upd"
@@ -198,6 +199,19 @@ check "--fixer sets CD_FIXER=true" grep -qxF '# repository variable CD_FIXER=tru
 out=$(bash "$installer" --update --target "$fixer_repo" --dry-run 2>&1)
 check "--update keeps the fixer" grep -qF 'cd-fixer.yml ---' <<<"$out"
 check "--update does not switch it on again" not grep -q 'CD_FIXER=true' <<<"$out"
+
+flags_repo="$repo-flags"
+mkdir -p "$flags_repo"
+expect_ok "--flags writes cd-flags.yml" bash "$installer" --ref v0 --target "$flags_repo" --flags --branch prod
+fl="$flags_repo/.github/workflows/cd-flags.yml"
+check "the flags have no placeholders left" not grep -q '__[A-Z_]*__' "$fl"
+check "the flags call flags.yml pinned to the ref" grep -qF 'uses: hashorva/cd-kit/.github/workflows/flags.yml@v0' "$fl"
+check "the flags follow the production branch" grep -qF 'production-branch: prod' "$fl"
+out=$(bash "$installer" --ref v0 --target "$flags_repo" --force --flags --dry-run 2>&1)
+check "--flags sets CD_FLAGS=true" grep -qxF '# repository variable CD_FLAGS=true' <<<"$out"
+out=$(bash "$installer" --update --target "$flags_repo" --dry-run 2>&1)
+check "--update keeps the flags" grep -qF 'cd-flags.yml ---' <<<"$out"
+check "--update does not switch the flags on again" not grep -q 'CD_FLAGS=true' <<<"$out"
 repo=$(new_repo)
 out=$(bash "$installer" --ref v0 --target "$repo" --ai-review --dry-run 2>&1)
 check "--ai-review sets CD_REVIEW=true" grep -qxF '# repository variable CD_REVIEW=true' <<<"$out"

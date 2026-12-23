@@ -14,9 +14,9 @@ Status: ✅ covered · 🟡 partly · 🔴 missing · ⚠️ cd-kit contradicts 
 | 4 | Review | 🟡 | Experimental review loop (`ai-review.yml` inside `cd.yml`, required by `gate`); one repository has run it since 2026-12-18 |
 | 5 | Merge | 🟡 | Auto-merge after a passing review is experimental; no merge window, nobody on watch at night |
 | 6 | Deploy | 🟡 | Code is covered. Migrations deploy alone only where the experimental migration-alone check is on, and run only with `CD_MIGRATE=true` |
-| 7 | Test in production | 🟡 | Smoke tests never run code behind a flag |
-| 8 | Release | 🔴 | No ramp in cd-kit; deployed code waits behind flags |
-| 9 | Cleanup | 🔴 | Nothing finds a flag that should already be gone |
+| 7 | Test in production | 🟡 | A person tests behind a flag, experimentally; smoke tests never do |
+| 8 | Release | 🟡 | Release by a comment is experimental; nothing widens or stops it by itself |
+| 9 | Cleanup | 🟡 | A reminder is experimental; a person or an agent still writes the removal |
 | 10 | Learn | 🔴 | No measured flow, and incidents do not become checks |
 
 ## How a piece becomes a default
@@ -56,7 +56,7 @@ cd-kit is a library that four repositories call through the moving `@v0` tag. Ea
 - Refactor live code with expand and contract (ch. 3, "Hiding Work in Progress"; ch. 9).
 - Tests ship in the same change as the code, test-first is the default, and every bug fix starts with a failing test (ch. 4, "Test Automation").
 
-**cd-kit today:** nothing. Each repository keeps its own agent instructions.
+**cd-kit today:** each repository keeps its own agent instructions. Experimental: the pull request check of `flags.yml` asks every description which flag it works on, or why it needs none, and that the flag is in `flags.json` and read by the code.
 
 **Gap.** Agents reliably follow checks and drift from rules that are only written down. **Our addition:** turn each rule into a CI check (stage 3) rather than more prose, and record each rule that has no check yet.
 
@@ -163,18 +163,19 @@ The book's point that only a person can judge requirement fit stays true, which 
 - Smoke tests check production after each deploy and often run on a schedule as synthetic monitoring (case studies: OTTO, AutoScout24, TravelPerk).
 - Alerts are a must-have, and should be few and meaningful (ch. 4, "Observability and Monitoring").
 
-**cd-kit today:** smoke paths during the dark deploy (`CD_SMOKE_PATHS`), and a 5xx-rate watch after promotion.
+**cd-kit today:** smoke paths during the dark deploy (`CD_SMOKE_PATHS`), and a 5xx-rate watch after promotion. Experimental: `flags.yml` keeps a new feature on for testers and off for users, asks on the feature's issue for a test after each deploy, and takes the answer there (`/flag ok`, `/flag broken`), without a terminal.
 
 **Gaps**
 - The smoke tests only reach code with flags off.
 - Nothing checks production between deploys.
 - The watch sees only the share of 5xx responses.
+- Testers are found by user ID, so a site without sign-in has none. Nothing keeps their test data out of reports.
 
 **Next pieces (experimental)**
 - A smoke input that sends a per-person override header, so flag-ON paths get smoke-tested.
 - A scheduled smoke workflow.
 
-## 8. Release 🔴
+## 8. Release 🟡
 
 **The book**
 - A deployment is not a release. A release is a flag change and needs no deploy (ch. 3, "A Deployment Is Not a Release"; ch. 12, "Using Feature Flags for Releases").
@@ -183,11 +184,15 @@ The book's point that only a person can judge requirement fit stays true, which 
 - One flag state is shared by every service (ch. 12, "Coordinating Feature Flag Releases in Distributed Systems").
 - Flag changes follow the four-eyes principle (case study: N26).
 
-**cd-kit today:** nothing. Flags and ramps exist only inside individual repositories.
+**cd-kit today (experimental):** `flags.yml`. The flags live in Cloudflare Flagship, one state that every Worker reads. `/flag release 10` on the feature's issue gives it to a fixed 10% of users without a deploy, `/flag release all` to everyone, `/flag off` to nobody. cd-kit refuses a release until a person has tested the deployed code. **Our addition:** an agent may switch a feature off, but only a person may release it.
 
-**Next piece (experimental):** a reusable ramp workflow, generalised from the one repository that runs ramps. It moves through steps with holds between them, and stops on the post-deploy signals. **Our addition:** a release agent proposes the next step from the metrics, and a person approves it.
+**Gaps**
+- A person chooses each step and watches the dashboards.
+- One person can test and release alone.
 
-## 9. Cleanup 🔴
+**Next piece (experimental):** steps by the clock with holds between them, and a stop on the post-deploy signals. **Our addition:** a release agent proposes the next step from the metrics, and a person approves it.
+
+## 9. Cleanup 🟡
 
 **The book**
 - Remove a release toggle a week or two after it reaches everyone (ch. 8, "Deployment 5: Toggle cleanup").
@@ -195,9 +200,9 @@ The book's point that only a person can judge requirement fit stays true, which 
 - Finish every contract phase (ch. 9, "Outer Contract Phase").
 - Forgotten flags and unfinished expand phases pile up as risk (ch. 3, "Hiding Work in Progress").
 
-**cd-kit today:** nothing.
+**cd-kit today (experimental):** `flags.yml` asks on the issue for the removal once a flag has been on for everyone for 14 days, and reminds monthly of a flag that is still off. Its pull request check fails when a flag's issue is closed while the flag is in the code, or when no code reads the flag.
 
-**Next piece (experimental):** a flag-age check that reads the repository's flag registry. It fails when a flag has been at 100% for more than 14 days, or when the issue tracking it is closed. **Our addition:** a cleanup agent opens the removal pull request.
+**Next piece (our addition):** a cleanup agent opens the removal pull request.
 
 ## 10. Learn 🔴
 
@@ -229,6 +234,6 @@ The book's point that only a person can judge requirement fit stays true, which 
 1. **Review loop, failing closed, plus auto-merge for non-critical pull requests (built, experimental).** This ends merges ahead of review, and hands findings back to the author.
 2. **Migration alone, which brings the schema compatibility check with it (built, experimental).** This resolves v0.9.0's conflict with chapter 10. Each repository then makes its database test exercise the application's database paths.
 3. **Scorecard.** Every later step then shows up as a number that moves.
-4. **Ramp workflow and flag-age check.** Deployed features then reach users, and old flags get removed.
+4. **Feature flags (built, experimental): test in production, release by a comment, reminder to remove.** Built ahead of the scorecard: without it, deployed features do not reach users. Steps by the clock with a stop on errors come next.
 5. **Flag-ON smoke and scheduled smoke.**
 6. **Story template and deployment plan.**

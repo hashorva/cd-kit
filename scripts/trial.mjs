@@ -40,7 +40,7 @@ export function otherVersions(run, sha) {
     .map((w) => `${w.path.slice(KIT.length)} (${w.sha.slice(0, 7)})`);
 }
 
-const didStep = (jobs, name) => jobs.some((j) => (j.steps ?? []).some((s) => s.name === name && s.conclusion === "success"));
+export const didStep = (jobs, name) => jobs.some((j) => (j.steps ?? []).some((s) => s.name === name && s.conclusion === "success"));
 
 /** Why a finished run did not pass with this release, or null when it did. */
 function ended(run, jobs, sha, channel) {

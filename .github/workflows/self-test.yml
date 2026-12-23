@@ -74,6 +74,9 @@ jobs:
       - name: ai-fixer tests
         run: bash tests/ai-fixer.sh
 
+      - name: flags tests
+        run: bash tests/flags.sh
+
       - name: migration-alone tests
         run: bash tests/migration-alone.sh
 
@@ -106,6 +109,8 @@ jobs:
           ./actionlint "$tmp/.github/workflows/cd-notify.yml"
           bash install.sh --ref v0 --target "$tmp" --force --fixer
           ./actionlint "$tmp/.github/workflows/cd-fixer.yml"
+          bash install.sh --ref v0 --target "$tmp" --force --flags
+          ./actionlint "$tmp/.github/workflows/cd-flags.yml"
 
   # End to end, as GitHub runs it. Same-repository only: a fork's pull request
   # gets no environment secrets. The cd-kit-self-test environment holds fake
@@ -163,6 +168,19 @@ jobs:
     with:
       pull-request: "1"
 
+  # The feature flags in a repository that has none (cd-kit): GitHub accepts the
+  # workflow, its scripts load, and there is nothing to do.
+  e2e-flags:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+      pull-requests: read
+    uses: ./.github/workflows/flags.yml
+    with:
+      environment: cd-kit-self-test
+
   # `false` on a pull request. On main, after a merge, it reads the record e2e-record
   # left in the pull request's last run: `true` if main had not moved on.
   e2e-checked:
@@ -219,7 +237,7 @@ jobs:
   # request skips the end-to-end jobs, so a maintainer pushes the branch to this
   # repository to test it.
   gate:
-    needs: [lint, e2e-ci, e2e-deploy, e2e-build-only, e2e-fixer, e2e-checked, e2e-record]
+    needs: [lint, e2e-ci, e2e-deploy, e2e-build-only, e2e-fixer, e2e-flags, e2e-checked, e2e-record]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

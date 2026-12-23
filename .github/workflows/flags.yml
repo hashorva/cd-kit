@@ -1,0 +1,154 @@
+# Reusable feature flag workflow (experimental). A deployment is not a release: a
+# pull request ships code that is off for users and on for testers, a person tries
+# it in production, and a flag gives it to users without a deploy. The flags live
+# in Cloudflare Flagship; each has an issue, where people decide with a comment.
+# The logic is in scripts/flags.mjs, tested by tests/flags.sh.
+#
+#   check  On a pull request: flags.json is in order, each flag has an open issue
+#          and is read by the code, and the description names the flag it works
+#          on. It reads the pull request's files, runs none of them, and holds no
+#          secret.
+#   run    After a deploy, on a comment and once a day: creates new flags, answers
+#          `/flag ok`, `/flag broken`, `/flag release` and `/flag off`, says on
+#          the issue when there is something to test, and reminds when a flag
+#          should be released or removed. It takes flags.json from the production
+#          branch and runs none of the repository's code.
+#
+# The token comes from the GitHub environment, like the deploy's: FLAGS_TOKEN, or
+# else CLOUDFLARE_API_TOKEN. It needs Flagship Read and Flagship Write.
+#
+#   uses: hashorva/cd-kit/.github/workflows/flags.yml@v0
+name: flags
+
+on:
+  workflow_call:
+    inputs:
+      runs-on:
+        description: JSON runner spec, e.g. '"ubuntu-latest"' or '["self-hosted","linux"]'.
+        type: string
+        default: '"ubuntu-latest"'
+      app:
+        description: ID of the Flagship app that holds the flags. The Workers bind the same one.
+        type: string
+        default: ""
+      testers:
+        description: User IDs that get every flag in production before users do, separated by commas.
+        type: string
+        default: ""
+      production-branch:
+        description: The branch that deploys.
+        type: string
+        default: main
+      environment:
+        description: GitHub deployment environment that holds the Cloudflare token.
+        type: string
+        default: production
+    secrets:
+      CD_FLAGS_TOKEN:
+        description: Cloudflare API token with Flagship Read and Write. Empty means CLOUDFLARE_API_TOKEN.
+        required: false
+      CLOUDFLARE_API_TOKEN:
+        description: The deploy's token, used when CD_FLAGS_TOKEN is empty.
+        required: false
+      CLOUDFLARE_ACCOUNT_ID:
+        description: Cloudflare account ID. Empty means the repository variable of that name.
+        required: false
+
+permissions: {}
+
+jobs:
+  check:
+    if: github.event_name == 'pull_request'
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 5
+    concurrency:
+      group: cd-flags-check-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    steps:
+      - &kit
+        name: Load cd-kit's scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .cd-kit
+          sparse-checkout: scripts
+          persist-credentials: false
+
+      - name: The pull request, to read
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: repo
+          persist-credentials: false
+
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Check the flags and the description
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO_DIR: repo
+        run: node .cd-kit/scripts/flags.mjs check
+
+  run:
+    if: github.event_name != 'pull_request'
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 10
+    environment:
+      name: ${{ inputs.environment }}
+      deployment: false
+    # One at a time, so that no command crosses another. GitHub keeps only the newest
+    # waiting run; that is enough, because every run does all that is still to do.
+    concurrency:
+      group: cd-flags-${{ github.repository }}
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+      pull-requests: read
+    steps:
+      - *kit
+
+      - name: flags.json of the production branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.production-branch }}
+          path: repo
+          sparse-checkout: /flags.json
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - *node
+
+      - name: Do what the flags need
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ inputs.production-branch }}
+          REPO_DIR: repo
+          ISSUE: ${{ github.event.issue.number }}
+          TESTERS: ${{ inputs.testers }}
+          FLAGS_APP: ${{ inputs.app }}
+          FLAGS_TOKEN: ${{ secrets.CD_FLAGS_TOKEN || secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          missing=""
+          [ -n "$FLAGS_APP" ] || missing="the variable CD_FLAGS_APP"
+          [ -n "$FLAGS_TOKEN" ] || missing="${missing:+$missing, }the secret CLOUDFLARE_API_TOKEN or CD_FLAGS_TOKEN"
+          [ -n "$CLOUDFLARE_ACCOUNT_ID" ] || missing="${missing:+$missing, }CLOUDFLARE_ACCOUNT_ID"
+          if [ -n "$missing" ] && [ ! -e repo/flags.json ]; then
+            echo "No flags.json on $BRANCH: nothing to do."
+            exit 0
+          fi
+          if [ -n "$missing" ]; then
+            echo "::error title=Feature flags::Not set: $missing (README, flags.yml)"
+            exit 1
+          fi
+          node .cd-kit/scripts/flags.mjs run
