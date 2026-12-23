@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Changed (experimental): the AI fixer has the repository's own tools. `lint`, `typecheck`, `test` and `build` run on the pull request and on each edit, in jobs that hold no secret; what fails goes back to the AI with its whole output, for at most three rounds, and only an edit that passes them all is pushed. Before, it saw only CI's log, and every attempt cost a full CI run. When the `format` script alone makes them pass, no AI starts.
+- Changed (experimental): an edit that breaks cd-kit's rules for a fix goes back to the AI too, instead of ending the try. One round with Claude stops at $2 (it was $5 for a try).
+- Fixed (experimental): an automatic and a manual start of the AI fixer on the same pull request wait for each other (`cd-fixer.yml`).
+
 ## v0.16.0 (2026-12-23)
 
 - Added (experimental): the AI fixer, [`ai-fixer.yml`](README.md#ai-fixeryml-experimental) with the caller `cd-fixer.yml` (`install.sh --fixer`, repository variable `CD_FIXER=true`). When CI fails on a Dependabot pull request, an AI reads the log, corrects the code and pushes, at most three times; then the label `needs-human` hands it to a person. The AI has no write access, a fixed script refuses patches that touch workflows, deploy settings or migrations or that silence a check, and a person merges. Claude is the default; `CD_FIXER_COMMAND` and `CD_FIXER_SECRETS` put any other AI in its place. Off unless you install it.

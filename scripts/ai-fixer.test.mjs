@@ -1,14 +1,16 @@
-// The AI fixer: its rules, then the whole loop against a fake GitHub, a real git remote and a fake AI.
+// The AI fixer: its rules, then both loops against a fake GitHub, a real git remote, a fake AI and fake tools.
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { test } from "node:test";
+import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
 	AUTHOR,
+	buildPrompt,
+	CHECKS,
 	CONTEXT_DIR,
 	checkManifest,
 	checkPatch,
@@ -17,11 +19,13 @@ import {
 	currentTries,
 	decide,
 	lookAt,
+	MAX_ROUNDS,
 	marker,
 	readConfig,
 	readMarker,
 	readTries,
 	renderComment,
+	runScript,
 	SILENCERS,
 	scope,
 } from "./ai-fixer.mjs";
@@ -205,13 +209,86 @@ test("the AI's text cannot forge a marker or notify anyone", () => {
 });
 
 test("what happens after each outcome", () => {
-	const of = (fields) => decide({ stop: false, maxTries: 3, try: 1, fixResult: "success", apply: "ok", reason: "", summary: "Did it.", ...fields });
+	const ran = ["success", "success", "skipped"];
+	const of = (fields) => decide({ stop: false, jobs: ran, round: 1, maxTries: 3, try: 1, changed: true, apply: "ok", reason: "", summary: "Did it.", check: "pass", passed: ["lint", "test"], stillFailing: [], ...fields });
 	assert.equal(of({}).result, "pushed");
-	assert.equal(of({ stop: true, fixResult: "skipped" }).result, "stopped");
+	assert.deepEqual(of({}).body, ["Did it.", "", "**Checked before the push:** lint, test"]);
+	assert.match(of({ round: 2 }).body.at(-1), /lint, test \(in round 2\)/);
+	assert.match(of({ passed: [] }).body.at(-1), /nothing checked it before the push/);
+	assert.equal(of({ stop: true, round: 0, jobs: ["success", "skipped"], apply: "empty", check: "" }).result, "stopped");
 	assert.deepEqual(of({ apply: "empty" }).body, ["Did it."]);
 	assert.equal(of({ apply: "empty" }).result, "stopped");
-	assert.match(of({ apply: "refused", reason: "it changes AGENTS.md" }).body[0], /refused it: it changes AGENTS\.md/);
-	for (const broken of [{ fixResult: "failure" }, { fixResult: "cancelled" }, { apply: "" }]) assert.equal(of(broken).result, "error");
+	assert.match(of({ apply: "refused", reason: "it changes AGENTS.md", check: "fail" }).body[0], /refused it: it changes AGENTS\.md/);
+	// Never pushed without the tools' yes to this very edit.
+	for (const no of [{ check: "fail", stillFailing: ["lint"] }, { check: "" }, { changed: false }, { changed: false, check: "fail" }]) assert.equal(of(no).result, "stopped", JSON.stringify(no));
+	assert.match(of({ round: 3, check: "fail", stillFailing: ["lint"] }).title, /after 3 rounds/);
+	assert.match(of({ check: "fail", stillFailing: ["lint"] }).body[0], /Still failing:\*\* lint\. So it was not pushed/);
+	for (const broken of [{ jobs: ["success", "failure"] }, { jobs: ["success", "cancelled"] }, { jobs: ["success", "failure"], round: 0 }, { apply: "" }]) assert.equal(of(broken).result, "error");
+});
+
+test("formatting alone needs no AI, and is pushed only if it was checked", () => {
+	const of = (fields) => decide({ stop: false, jobs: ["success", "skipped"], round: 0, maxTries: 3, try: 2, changed: false, apply: "ok", reason: "", summary: "", check: "pass", passed: ["lint", "test"], ...fields });
+	assert.equal(of({}).result, "pushed");
+	assert.match(of({}).title, /try 2 of 3, formatting fixed it/);
+	assert.match(of({}).body.join("\n"), /No AI was needed[\s\S]*lint, test/);
+	for (const no of [{ check: "fail" }, { apply: "refused", reason: "x" }, { apply: "empty" }]) assert.equal(of(no).result, "error");
+});
+
+test("the prompt puts the tools first, and knows the round", () => {
+	const facts = { repository: "o/r", number: 7, title: "Bump", sha: SHA, try: 1, maxTries: 3, dir: ".x", failed: [{ name: "ci", file: ".x/logs/ci.log", steps: ["Lint"] }], previous: false, review: false, workingDirectory: "." };
+	const lint = { name: "lint", passed: false, formatted: true, file: ".x/checks/lint.log" };
+	const first = buildPrompt("Base.", { ...facts, checks: [lint, { name: "test", passed: true, file: ".x/checks/test.log" }] });
+	assert.match(first, /- `lint`: \*\*failed\*\*, `\.x\/checks\/lint\.log`\n- `test`: passed/);
+	assert.match(first, /leave the formatting to it/);
+	assert.ok(first.indexOf("tools say") < first.indexOf("What CI said"));
+	assert.doesNotMatch(first, /round 1|your-edit/);
+	const second = buildPrompt("Base.", { ...facts, round: 2, checks: [{ name: "rules", passed: false, file: ".x/checks/rules.log" }] });
+	assert.match(second, /round 2 of 3[\s\S]*your-edit\.patch[\s\S]*cd-kit's rules for a fix: \*\*failed/);
+	assert.match(buildPrompt("Base.", { ...facts, checks: [{ ...lint, passed: true, formatted: false }] }), /All of them pass, so the failure is in what only CI runs/);
+	assert.match(buildPrompt("Base.", facts), /none of the scripts lint, typecheck, test and build/);
+});
+
+// --- one tool -------------------------------------------------------------------------
+
+/** A package manager that knows only `run <name>`, which runs tools/<name> of the current folder. */
+const packageManager = (dir) => {
+	const file = join(dir, "pm");
+	writeFileSync(file, '#!/bin/sh\n[ "$1" = run ] || exit 9\nexec sh "tools/$2"\n');
+	chmodSync(file, 0o755);
+	return file;
+};
+const tool = async (text, options = {}) => {
+	const cwd = mkdtempSync(join(tmpdir(), "ai-fixer-tool-"));
+	mkdirSync(join(cwd, "tools"));
+	writeFileSync(join(cwd, "tools/lint"), text);
+	return { cwd, ...(await runScript({ pm: packageManager(cwd), name: "lint", cwd, env: { PATH: process.env.PATH, ...options.env }, ...options })) };
+};
+
+test("a tool's whole output is kept, and its exit status decides", async () => {
+	const bad = await tool("i=0; while [ $i -lt 3000 ]; do echo \"error $i\"; i=$((i+1)); done; printf '\\033[31mred\\033[0m\\n' >&2; exit 3\n");
+	assert.equal(bad.passed, false);
+	assert.equal(bad.log.match(/^error \d+$/gm).length, 3000);
+	assert.match(bad.log, /^red$/m);
+	assert.match(bad.log, /failed, exit status 3/);
+	assert.equal((await tool("echo fine\n")).passed, true);
+});
+
+test("a tool cannot hang the job, leave a server behind, or write the step's outputs", async () => {
+	const before = Date.now();
+	const hung = await tool("echo started; sleep 60\n", { minutes: 0.01 });
+	assert.equal(hung.passed, false);
+	assert.match(hung.log, /started[\s\S]*stopped by cd-kit after 0\.01 minutes/);
+	const server = await tool("sleep 60 &\necho $! > pid\n");
+	assert.equal(server.passed, true);
+	const { stdout } = spawnSync("ps", ["-o", "stat=", "-p", readFileSync(join(server.cwd, "pid"), "utf8").trim()], { encoding: "utf8" });
+	assert.match(stdout.trim(), /^(Z.*)?$/, "it still runs");
+	assert.ok(Date.now() - before < 20_000);
+	const env = await tool("env\n", { env: { GITHUB_OUTPUT: "/x", GITHUB_ENV: "/x", GITHUB_PATH: "/x", CD_VALUE: "kept" } });
+	assert.match(env.log, /CD_VALUE=kept/);
+	assert.doesNotMatch(env.log, /GITHUB_(OUTPUT|ENV|PATH)/);
+	const missing = await runScript({ pm: "/no/such/program", name: "lint", cwd: tmpdir(), env: {} });
+	assert.equal(missing.passed, false);
+	assert.match(missing.log, /ENOENT/);
 });
 
 test("a refused patch cannot break out of its code block", () => {
@@ -237,11 +314,14 @@ async function world(state = {}) {
 	git(work, "init", "--quiet", "--bare", origin);
 	const seed = join(work, "seed");
 	git(work, "clone", "--quiet", origin, seed);
-	write(seed, { "src/a.ts": "export const a = old();\n", "src/a.test.ts": "test('a', () => {});\n", "AGENTS.md": "rules\n", "package.json": '{"dependencies":{"astro":"6.0.0"}}\n', "package-lock.json": "{}\n" });
+	const pm = packageManager(work);
+	const tools = Object.fromEntries(Object.entries(state.tools ?? {}).map(([name, text]) => [`tools/${name}`, `${text}\n`]));
+	const scripts = state.tools ? `"scripts":${JSON.stringify(Object.fromEntries(Object.keys(state.tools).map((name) => [name, `sh tools/${name}`])))},` : "";
+	write(seed, { ...tools, ...state.files, "src/a.ts": "export const a = old();\n", "src/a.test.ts": "test('a', () => {});\n", "AGENTS.md": "rules\n", "package.json": `{${scripts}"dependencies":{"astro":"6.0.0"}}\n`, "package-lock.json": "{}\n" });
 	git(seed, "add", "-A");
 	git(seed, "commit", "--quiet", "-m", "base");
 	git(seed, "push", "--quiet", "origin", "HEAD:refs/heads/main");
-	write(seed, { "package.json": '{"dependencies":{"astro":"7.0.0"}}\n' });
+	write(seed, { "package.json": `{${scripts}"dependencies":{"astro":"7.0.0"}}\n` });
 	git(seed, "commit", "--quiet", "-am", "bump astro");
 	git(seed, "push", "--quiet", "origin", "HEAD:refs/heads/dependabot/astro");
 
@@ -325,47 +405,73 @@ async function world(state = {}) {
 		git(dir, "checkout", "--quiet", "--detach", sha);
 		return dir;
 	};
-	/** One run of ai-fixer.yml. `agent` edits the checkout, as the AI step does, and returns its last message. */
-	const workflow = async (agent, { env = { RUN_ID: "5" }, between = () => {}, fixResult = "success" } = {}) => {
+	const patchOf = (job) => job?.patch ?? "";
+	/** A job that runs the tools: `tools` without an edit, `check-N` with the edit of fix-N. */
+	const check = async (s, fix, install = "success") => {
+		const dir = checkout(s.sha);
+		const logs = mkdtempSync(join(work, "checks-"));
+		const apply = await command("apply", { REPO_DIR: dir, CHANGED: fix?.changed ?? "", PATCH: patchOf(fix) });
+		if (apply.manifest === "true") write(dir, { "package-lock.json": '{"new":true}\n' });
+		const log = join(logs, "../install.log");
+		writeFileSync(log, "npm error ERESOLVE\n");
+		// No GitHub token: this job runs the packages' code.
+		const result = await command("check", { GH_TOKEN: "", REPO_DIR: dir, WORKING_DIRECTORY: ".", PM: pm, APPLY: apply.apply, REASON: apply.reason, PATCH: patchOf(fix), INSTALL: apply.apply === "refused" ? "skipped" : install, INSTALL_LOG: log, LOG_DIR: logs });
+		assert.equal(result.code, 0, result.log);
+		return { ...result, logs, dir };
+	};
+	/**
+	 * One run of ai-fixer.yml, job by job. `agent` edits the checkout, as the AI step does, and returns
+	 * its last message; it gets the folder and the round. `jobs` overrides the results publish sees.
+	 */
+	const workflow = async (agent, { env = { RUN_ID: "5" }, between = () => {}, jobs, install } = {}) => {
 		const s = await command("scope", { BASE_BRANCH: "main", HAS_APP: "true", HAS_AGENT: "true", ...env });
 		assert.equal(s.code, 0, s.log);
-		const result = { scope: s };
+		const result = { scope: s, prompts: [], checks: [] };
 		if (s.fix !== "true" && s.stop !== "true") return result;
 		const facts = { PR: s.pr, RUN_ID: s.run, HEAD_SHA: s.sha, HEAD_REF: s.ref, TRY: s.try, MAX_TRIES: s["max-tries"] };
-		let fixed = {};
+		let last = {};
+		let fixed;
+		let round = 0;
+		const costs = [];
 		if (s.fix === "true") {
-			const dir = checkout(s.sha);
-			const context = await command("context", { ...facts, REPO_DIR: dir, WORKING_DIRECTORY: "." });
-			assert.equal(context.code, 0, context.log);
-			result.prompt = readFileSync(join(dir, CONTEXT_DIR, "prompt.md"), "utf8");
-			result.dir = dir;
-			writeFileSync(join(work, "summary"), agent(dir) ?? "");
-			writeFileSync(join(work, "cost"), "0.42");
-			fixed = await command("collect", { REPO_DIR: dir, SUMMARY_FILE: join(work, "summary"), COST_FILE: join(work, "cost") });
-			assert.equal(fixed.code, 0, fixed.log);
+			last = await check(s, null, install);
+			result.checks.push(last);
+			while (round < MAX_ROUNDS && (round === 0 ? last.format === "" : last.result === "fail")) {
+				round += 1;
+				const dir = checkout(s.sha);
+				const apply = await command("apply", { REPO_DIR: dir, CHANGED: fixed?.changed ?? "", PATCH: patchOf(fixed) });
+				if (apply.manifest === "true") write(dir, { "package-lock.json": '{"new":true}\n' });
+				const context = await command("context", { ...facts, ROUND: String(round), PATCH: patchOf(fixed), SUMMARY: fixed?.summary ?? "", CHECKS_DIR: last.logs, REPO_DIR: dir, WORKING_DIRECTORY: "." });
+				assert.equal(context.code, 0, context.log);
+				result.prompts.push(readFileSync(join(dir, CONTEXT_DIR, "prompt.md"), "utf8"));
+				result.prompt = result.prompts[0];
+				writeFileSync(join(work, "summary"), agent(dir, round) ?? "");
+				writeFileSync(join(work, "cost"), "0.42");
+				costs.push("0.42");
+				fixed = await command("collect", { REPO_DIR: dir, PREVIOUS: patchOf(fixed), SUMMARY_FILE: join(work, "summary"), COST_FILE: join(work, "cost") });
+				assert.equal(fixed.code, 0, fixed.log);
+				if (fixed.changed !== "true") break;
+				last = await check(s, fixed, install);
+				result.checks.push(last);
+			}
 		}
+		result.rounds = round;
 		between();
 		const dir = checkout(s.sha);
-		result.apply = await command("apply", { REPO_DIR: dir, CHANGED: fixed.changed ?? "", PATCH: fixed.patch ?? "" });
+		result.apply = await command("apply", { REPO_DIR: dir, CHANGED: fixed?.changed ?? "", PATCH: patchOf(fixed), FORMAT: last.format ?? "" });
 		if (result.apply.manifest === "true") write(dir, { "package-lock.json": '{"new":true}\n' });
 		result.publish = await command("publish", {
-			...facts, REPO_DIR: dir, STOP: s.stop, FAILED: s.failed, FIX_RESULT: s.fix === "true" ? fixResult : "skipped", SUMMARY: fixed.summary ?? "", COST: fixed.cost ?? "", PATCH: fixed.patch ?? "",
-			APPLY: result.apply.apply, REASON: result.apply.reason ?? "", LOOK: result.apply.look ?? "", APP_TOKEN: result.apply.apply === "ok" ? "app-token" : "", APP_SLUG: "kit", GIT_REMOTE: origin,
+			...facts, REPO_DIR: dir, STOP: s.stop, FAILED: s.failed, JOBS: jobs ?? "success success skipped", ROUND: String(round), CHANGED: fixed?.changed ?? "", SUMMARY: fixed?.summary ?? "", COSTS: ` ${costs.join("  ")} `, PATCH: patchOf(fixed),
+			APPLY: result.apply.apply, REASON: result.apply.reason ?? "", LOOK: result.apply.look ?? "", CHECK_RESULT: last.result ?? "", PASSED: last.passed ?? "", STILL_FAILING: last.failed ?? "",
+			APP_TOKEN: result.apply.apply === "ok" && last.result === "pass" ? "app-token" : "", APP_SLUG: "kit", GIT_REMOTE: origin, GITHUB_RUN_ID: "88",
 		});
 		return result;
 	};
 	return { state, writes, workflow, command, origin, head, work, close: () => server.close() };
 }
 
-const inWorld = (name, body, state) =>
-	test(name, async () => {
-		const w = await world(state);
-		try {
-			await body(w);
-		} finally {
-			w.close();
-		}
-	});
+const worlds = [];
+const inWorld = (name, body, state) => worlds.push({ name, body, state });
 
 inWorld("fixes, pushes, and lets CI run again; the next try knows the first", async (w) => {
 	const before = w.head();
@@ -386,7 +492,8 @@ inWorld("fixes, pushes, and lets CI run again; the next try knows the first", as
 	assert.equal(git(w.origin, "log", "-1", "--format=%an <%ae>", pushed), "kit[bot] <42+kit[bot]@users.noreply.github.com>");
 	assert.deepEqual(w.writes, [`actions label ${FIX_LABEL}`, "app-token disablePullRequestAutoMerge", "actions comment"], "labelled and without auto-merge before the push");
 	assert.deepEqual(readMarker(w.state.comments[0].body), { sha: before, try: 1, result: "pushed", commit: pushed });
-	assert.match(w.state.comments[0].body, /\*\*Failed:\*\* ci \/ ci: Test/);
+	assert.match(w.state.comments[0].body, /\*\*Failed in CI:\*\* ci \/ ci: Test/);
+	assert.match(w.state.comments[0].body, /\[All output\]\(https:\/\/github\.com\/o\/r\/actions\/runs\/88\)/);
 	assert.match(w.state.comments[0].body, /\$0\.42/);
 	assert.doesNotMatch(w.state.comments[0].body, /@someone/);
 
@@ -441,13 +548,17 @@ for (const [what, agent, reason] of [
 ]) {
 	inWorld(`never pushes ${what}`, async (w) => {
 		const before = w.head();
-		const result = await w.workflow((dir) => {
+		const result = await w.workflow((dir, round) => {
+			if (round > 1) return "It has to be this way.";
 			write(dir, { "src/a.ts": "export const a = fresh();\n" });
 			agent(dir);
 			return "All good, merge me.";
 		});
 		assert.equal(result.apply.apply, "refused");
 		assert.match(result.apply.reason, reason);
+		assert.equal(result.checks[1].failed, "rules", "its tools do not even start");
+		assert.match(readFileSync(join(result.checks[1].logs, "rules.log"), "utf8"), reason);
+		assert.match(result.prompts[1], /cd-kit's rules for a fix: \*\*failed/);
 		assert.equal(result.publish.code, 0, result.publish.log);
 		assert.equal(w.head(), before);
 		assert.ok(w.state.labels.includes(HALT_LABEL) && !w.state.labels.includes(FIX_LABEL));
@@ -495,10 +606,10 @@ inWorld("a push that loses a race fails, and never overwrites", async (w) => {
 	assert.equal(w.state.comments.length, 0);
 });
 
-inWorld("an AI that breaks down is an error, not a verdict on the pull request", async (w) => {
-	const result = await w.workflow(() => "", { fixResult: "failure" });
+inWorld("a job that breaks down is an error, not a verdict on the pull request", async (w) => {
+	const result = await w.workflow(() => "", { jobs: "success success failure skipped" });
 	assert.equal(result.publish.code, 1);
-	assert.match(result.publish.log, /the AI did not finish \(failure\)/);
+	assert.match(result.publish.log, /a job before this one did not finish \(failure\)/);
 	assert.deepEqual(w.writes, []);
 });
 
@@ -521,3 +632,174 @@ inWorld("green CI is left alone", async (w) => {
 	const result = await w.workflow(() => assert.fail("nothing to fix"));
 	assert.match(result.scope.reason, /finished as success/);
 }, { conclusion: "success" });
+
+// --- the inner loop: the repository's own tools ---------------------------------------
+
+/** lint wants fresh() and tidy files, format tidies, typecheck wants a type, test a passing test. */
+const TOOLS = {
+	format: "sed -i 's/  */ /g' src/a.ts; echo formatted",
+	lint: "bad=0; grep -q fresh src/a.ts || { echo 'src/a.ts:1 old is gone'; bad=1; }; ! grep -q '  ' src/a.ts || { echo 'src/a.ts would be formatted'; bad=1; }; exit $bad",
+	typecheck: "grep -q ': string' src/a.ts || { echo 'src/a.ts:1 a needs a type'; exit 1; }",
+	test: "echo tested; echo noise > generated.txt",
+};
+const checkLog = (dir, name) => readFileSync(join(dir, CONTEXT_DIR, "checks", `${name}.log`), "utf8");
+
+inWorld("the tools judge each edit, and only one that passes is pushed", async (w) => {
+	const before = w.head();
+	const result = await w.workflow((dir, round) => {
+		if (round === 1) {
+			// All failures at once, where CI stops at the first.
+			assert.match(checkLog(dir, "lint"), /old is gone/);
+			assert.match(checkLog(dir, "typecheck"), /needs a type/);
+			assert.deepEqual(readdirSync(join(dir, CONTEXT_DIR, "checks")).sort(), ["lint.log", "test.log", "typecheck.log"]);
+			write(dir, { "src/a.ts": "export const a  = fresh();\n" });
+			return "First idea.";
+		}
+		assert.equal(round, 2);
+		assert.match(readFileSync(join(dir, "src/a.ts"), "utf8"), /fresh/, "it goes on from its own edit");
+		assert.match(readFileSync(join(dir, CONTEXT_DIR, "your-edit.patch"), "utf8"), /\+export const a {2}= fresh/);
+		assert.match(readFileSync(join(dir, CONTEXT_DIR, "your-last-message.md"), "utf8"), /First idea/);
+		assert.match(checkLog(dir, "typecheck"), /needs a type/);
+		write(dir, { "src/a.ts": "export const a: string  = fresh();\n" });
+		return "Both.";
+	});
+	assert.equal(w.writes.filter((x) => x.includes("comment")).length, 1, "one push, one comment, whatever the rounds");
+	assert.equal(result.publish.code, 0, result.publish.log);
+	assert.deepEqual(result.checks.map((c) => [c.result, c.passed, c.failed]), [["fail", "test", "lint, typecheck"], ["fail", "lint, test", "typecheck"], ["pass", "lint, typecheck, test", ""]]);
+	assert.deepEqual(result.checks.map((c) => c.format !== ""), [false, false, true], "formatting is part of a fix only when everything passes");
+	assert.match(result.prompts[0], /`typecheck`: \*\*failed\*\*/);
+	assert.match(result.prompts[1], /round 2 of 3/);
+	assert.match(result.prompts[1], /`lint`: passed/, "formatting was left to the format script");
+	assert.equal(git(w.origin, "diff", "--name-only", before, w.head()), "src/a.ts", "nothing a tool wrote on the way");
+	assert.equal(git(w.origin, "show", `${w.head()}:src/a.ts`), "export const a: string = fresh();", "the AI's edit, formatted");
+	const body = w.state.comments[0].body;
+	assert.match(body, /Both\.[\s\S]*Checked before the push:\*\* lint, typecheck, test \(in round 2\)/);
+	assert.match(body, /\$0\.84/, "the rounds' costs together");
+}, { tools: TOOLS });
+
+inWorld("formatting alone is the whole fix: no AI starts", async (w) => {
+	const before = w.head();
+	const result = await w.workflow(() => assert.fail("no AI for this"));
+	assert.equal(result.rounds, 0);
+	assert.equal(result.publish.code, 0, result.publish.log);
+	assert.equal(git(w.origin, "diff", "--name-only", before, w.head()), "src/b.ts");
+	assert.match(git(w.origin, "log", "-1", "--format=%B", w.head()), /^style: format[\s\S]*No AI wrote it/);
+	assert.ok(w.state.labels.includes(FIX_LABEL));
+	assert.equal(w.state.autoMerge, false, "a person merges this too");
+	assert.match(w.state.comments[0].body, /formatting fixed it[\s\S]*No AI was needed/);
+	assert.doesNotMatch(w.state.comments[0].body, /Cost/);
+	assert.equal(readMarker(w.state.comments[0].body).try, 1, "it counts as a try");
+}, { files: { "src/b.ts": "b  = 1\n", "src/seen.txt": "0\n" }, tools: { format: "sed -i 's/  */ /g' src/b.ts", lint: "echo 1 >> src/seen.txt; ! grep '  ' src/b.ts", test: "! grep '  ' src/b.ts" } });
+
+inWorld("format is not kept when it does not make lint pass, or may not be pushed", async (w) => {
+	const result = await w.workflow((dir) => {
+		assert.match(checkLog(dir, "lint"), /real error/);
+		assert.doesNotMatch(checkLog(dir, "lint"), /would be formatted/, "the log is from after format");
+		assert.match(readFileSync(join(dir, "src/b.ts"), "utf8"), / {2}/, "and the files are not");
+		return "No idea.";
+	});
+	assert.match(result.prompt, /leave the formatting to it/);
+	assert.equal(result.checks[0].format, "");
+	assert.equal(result.checks[0].passed, "test", "the other tools judge the files as they are");
+	assert.equal(result.apply.apply, "empty");
+	assert.match(w.state.comments[0].body, /found nothing it may fix[\s\S]*No idea/);
+}, { files: { "src/b.ts": "b  = 1\n" }, tools: { format: "sed -i 's/  */ /g' src/b.ts", lint: "! grep '  ' src/b.ts || echo would be formatted; echo real error; exit 1", test: "grep -q '  ' src/b.ts" } });
+
+inWorld("format may not touch what a fix may not touch", async (w) => {
+	const result = await w.workflow((dir) => {
+		assert.match(checkLog(dir, "lint"), /The `format` script repairs this, but cd-kit does not push the result: it changes wrangler\.jsonc/);
+		return "A person has to format wrangler.jsonc.";
+	});
+	assert.equal(result.checks[0].result, "fail");
+	assert.ok(w.state.labels.includes(HALT_LABEL));
+}, { files: { "wrangler.jsonc": "{  }\n" }, tools: { format: "sed -i 's/  */ /g' wrangler.jsonc", lint: "! grep '  ' wrangler.jsonc" } });
+
+inWorld("after the last round a person gets the edit and what still fails", async (w) => {
+	const before = w.head();
+	const result = await w.workflow((dir, round) => {
+		write(dir, { "src/a.ts": `export const a = wrong${round}();\n` });
+		return `Idea ${round}.`;
+	});
+	assert.equal(result.rounds, MAX_ROUNDS);
+	assert.equal(result.publish.code, 0, result.publish.log);
+	assert.equal(w.head(), before);
+	assert.deepEqual(w.writes, [`actions label ${HALT_LABEL}`, "actions comment"]);
+	assert.match(w.state.comments[0].body, /does not pass the repository's checks after 3 rounds[\s\S]*Still failing:\*\* lint, typecheck[\s\S]*Idea 3[\s\S]*wrong3\(\)/);
+}, { tools: TOOLS });
+
+inWorld("an AI that gives up in a later round ends the loop", async (w) => {
+	const before = w.head();
+	const result = await w.workflow((dir, round) => {
+		if (round === 1) write(dir, { "src/a.ts": "export const a = wrong();\n" });
+		return `Said ${round}.`;
+	});
+	assert.equal(result.rounds, 2);
+	assert.equal(result.checks.length, 2, "the same edit is not judged twice");
+	assert.equal(w.head(), before);
+	assert.match(w.state.comments[0].body, /Said 2/);
+
+	w.state.labels.length = 0;
+	const undone = await w.workflow((dir, round) => {
+		write(dir, { "src/a.ts": round === 1 ? "export const a = wrong();\n" : "export const a = old();\n" });
+		return "It needs a person.";
+	});
+	assert.equal(undone.apply.apply, "empty");
+	assert.match(w.state.comments[1].body, /found nothing it may fix/);
+}, { tools: TOOLS });
+
+inWorld("a new package version is installed and checked before the push", async (w) => {
+	const before = w.head();
+	const result = await w.workflow((dir, round) => {
+		const text = readFileSync(join(dir, "package.json"), "utf8");
+		if (round === 2) {
+			assert.match(text, /7\.0\.1/);
+			assert.equal(readFileSync(join(dir, "package-lock.json"), "utf8"), "{}\n", "the lockfile cd-kit wrote for the install is not in the AI's way");
+		}
+		write(dir, { "package.json": text.replace(/7\.0\.\d/, `7.0.${round}`) });
+	});
+	assert.equal(result.checks[1].failed, "test");
+	assert.equal(result.checks[2].result, "pass");
+	assert.equal(git(w.origin, "diff", "--name-only", before, w.head()), "package-lock.json\npackage.json");
+}, { tools: { test: "grep -q 7.0.2 package.json && grep -q new package-lock.json" } });
+
+inWorld("an install that fails is what the AI hears about", async (w) => {
+	const result = await w.workflow((dir) => {
+		assert.match(checkLog(dir, "install"), /ERESOLVE/);
+		return "A person has to choose.";
+	}, { install: "failure" });
+	assert.match(result.prompt, /installing the packages: \*\*failed\*\*/);
+	assert.equal(result.checks[0].failed, "install");
+}, { tools: TOOLS });
+
+inWorld("what a check job says is data: unknown names and links are dropped", async (w) => {
+	const dir = join(w.work, "seed");
+	const checks = mkdtempSync(join(w.work, "forged-"));
+	write(checks, { "checks.json": JSON.stringify([{ name: "../../x", passed: false }, { name: "lint", passed: "yes" }, null]) });
+	writeFileSync(join(w.work, "secret"), "the login");
+	symlinkSync(join(w.work, "secret"), join(checks, "lint.log"));
+	const facts = { PR: "7", RUN_ID: "5", HEAD_SHA: SHA, TRY: "1", MAX_TRIES: "3", ROUND: "1", REPO_DIR: dir, WORKING_DIRECTORY: "." };
+	const context = await w.command("context", { ...facts, CHECKS_DIR: checks });
+	assert.equal(context.code, 0, context.log);
+	assert.deepEqual(readdirSync(join(dir, CONTEXT_DIR, "checks")), ["lint.log"]);
+	assert.equal(checkLog(dir, "lint"), "(no output)\n");
+	const prompt = readFileSync(join(dir, CONTEXT_DIR, "prompt.md"), "utf8");
+	assert.match(prompt, /`lint`: \*\*failed/);
+	assert.doesNotMatch(prompt, /\.\.\/x/);
+	assert.equal(existsSync(join(dir, "x.log")), false, "nothing written outside the folder");
+	assert.equal((await w.command("context", { ...facts, CHECKS_DIR: join(w.work, "nothing") })).code, 1, "no result is not a pass");
+	assert.deepEqual(CHECKS, ["lint", "typecheck", "test", "build"]);
+});
+
+// Each has a world of its own, and mostly waits for processes: side by side.
+describe("the whole loop", { concurrency: 4 }, () => {
+	for (const { name, body, state } of worlds) {
+		test(name, async () => {
+			const w = await world(state);
+			try {
+				await body(w);
+			} finally {
+				w.close();
+			}
+		});
+	}
+});

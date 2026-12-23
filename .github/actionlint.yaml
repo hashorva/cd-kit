@@ -9,6 +9,8 @@ paths:
   .github/workflows/ai-fixer.yml:
     ignore:
       - 'property "workflow_(repository|sha)" is not defined in object type'
+      # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#cache-mode
+      - 'unexpected key "cache-mode" for "workflow" section'
   .github/workflows/ai-review.yml:
     ignore:
       - 'property "workflow_(repository|sha)" is not defined in object type'
