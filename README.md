@@ -995,20 +995,22 @@ One feature has **one flag and one issue**. The flag lives in [Cloudflare Flagsh
 | `/flag release all` | on for everyone |
 | `/flag off` | off for users |
 
+The percentage can also be moved in the Cloudflare dashboard, on the flag's last rule. cd-kit notes the change on the issue on its next run, a day later at most.
+
 ```mermaid
 %%{init: {"theme": "base", "themeVariables": {"fontFamily": "ui-sans-serif, system-ui, sans-serif", "lineColor": "#62748e", "primaryTextColor": "#0f172b", "edgeLabelBackground": "#f1f5f9", "clusterBkg": "#f8fafc", "clusterBorder": "#cad5e2", "titleColor": "#314158"}}}%%
 flowchart TD
   issue(["an issue for one feature"]) --> first("first pull request:<br/>the flag in flags.json, one check of it in the Worker,<br/>the line “Flag: new-checkout”")
   first --> check{"check, on each pull request:<br/>is the flag known, read by the code,<br/>and its issue open?"}
   check -- no --> first
-  check -- "yes, then CI and review" --> deploy("merge and deploy:<br/>the flag is created in Flagship,<br/>on for testers, off for users")
+  check -- "yes, then CI and review" --> deploy("merge and deploy:<br/>the flag is created if it is new,<br/>on for testers, off for users")
   deploy --> ask("cd-kit comments on the issue:<br/>ready to test in production, at this address")
   ask --> try{"a person tries it<br/>on the production site"}
   try -- "/flag broken" --> broken("off for users, on for testers")
   broken --> fix("another pull request<br/>with the same Flag line")
   try -- "/flag ok, more to build" --> fix
   fix --> check
-  try -- "/flag ok, finished" --> part("/flag release 10:<br/>on for 10% of users, no deploy")
+  try -- "/flag ok, finished" --> part("/flag release 10, or 10% in the dashboard:<br/>on for 10% of users, no deploy")
   part -- "/flag broken" --> broken
   part -- "/flag release 50, …" --> part
   part -- "/flag release all" --> all("on for everyone")
@@ -1043,59 +1045,70 @@ flowchart TD
 and checks it **once**, where the new behaviour starts: a route, a page, a button. What lies behind it needs no check of its own.
 
 ```ts
-const isOn = await env.FLAGS.getBooleanValue("new-checkout", false, {
-  targetingKey: visitorId, // the same for a visitor on every request: a percentage follows it
-  userId: session?.userId ?? "", // from the verified session, never from the request itself: testers are found by it
-});
-return isOn ? newCheckout(request, env) : checkout(request, env);
+// One small function, the only place that knows Flagship.
+const isOn = (env: Env, flag: string, who: { visitorId: string; account?: Account }) =>
+  env.FLAGS.getBooleanValue(flag, false, {
+    targetingKey: who.visitorId, // the same on every request: a percentage follows it
+    tester: who.account?.tester === true, // a mark on the account, read on the server
+  });
+
+return (await isOn(env, "new-checkout", who)) ? newCheckout(request, env) : checkout(request, env);
 ```
 
-The second argument is what everybody gets if Flagship does not answer: the old behaviour. When several Workers serve the feature, bind the same Flagship app in each and pass the same two values, so that they agree.
+`false` is what everybody gets if Flagship does not answer: the old behaviour. **Every Worker asks Flagship itself**, with the same app and the same two values, so that they agree. Never hand an answer to another service in a cookie or a header: it goes stale, and the page and the API then disagree.
+
+- **A flag covers a feature, not a page.** Pages are content: publish them where you edit them. A page with a draft status and a flag has two locks, and opening one shows nothing.
+- **A page that Cloudflare serves as a static file** asks nobody. Route it through the Worker while its flag exists.
+- **Code in the browser** has no binding. Give it an endpoint of your Worker that answers with the flags it needs.
+- **A percentage of visitors who are not signed in** needs an ID that stays the same between visits, usually a cookie. Check that your cookie policy covers it. Without one, use 0% and 100% only: Flagship would draw again on every request.
 
 **2. Every pull request says which flag it works on**, with a line in its description: `Flag: new-checkout`, or `Flag: none, <why users may see this at once>` for a fix or a refactoring. It says `Part of #12`, not `Closes #12`: the issue stays open until the flag is out of the code. The check tells the author when one of these is missing. It is not part of `gate`, so it does not block yet.
 
-**3. Test in production.** After the deploy, cd-kit comments on the issue with the address, and labels it `flag: to test`. Sign in as a tester and look. Users see nothing of it.
+**3. Test in production.** After the deploy, cd-kit comments on the issue with the address, and labels it `flag: to test`. Sign in with an account that has the tester mark and use the product as usual. That account sees every feature that is not released yet; users see nothing of it. A new colleague is marked once.
 
 **4. It works, or it doesn't.** `/flag ok` allows the release. `/flag broken` keeps the feature away from users, and the next pull request with the same `Flag:` line brings the question back. Every new pull request of a flag that is not yet on for everyone needs a new `/flag ok`, because the one before was about other code.
 
-**5. Release.** All at once, or in steps: `/flag release 10`, look at your dashboards, `/flag release 50`, `/flag release all`. Going back is always possible, without a test and without a deploy.
+**5. Release.** All at once, or in steps: `/flag release 10`, look at your dashboards, `/flag release 50`, `/flag release all`. With few visitors a step proves little, so go from testers to everyone. Going back is always possible, without a test and without a deploy.
 
-**6. Clean up.** Two weeks after `all`, cd-kit asks for the pull request that removes the flag. It also reminds you each month of a flag that is still off: finished code nobody uses is inventory.
+**6. Clean up.** Two weeks after everyone has it, however it was released, cd-kit asks for the pull request that removes the flag. It also reminds you each month of a flag that is still off: finished code nobody uses is inventory.
 
 What keeps it honest:
 
 - **Who may decide.** Only a person with write access to the repository can write `/flag ok` or `/flag release`. A comment that an AI agent posts through a GitHub App may only make things safer: `/flag broken` and `/flag off`. An agent that posts with a person's own token looks like that person, so give agents an App.
 - **Nothing is skipped.** Every run looks at all flags and answers every command it has not answered yet, in order. If GitHub drops a run, the next one does its work.
-- **An answer is true.** cd-kit reads each change back from Flagship before it says that it is done. If a change fails, it says so on the issue. The switch of the flag in the Flagship dashboard turns it off for everybody, testers included, and works without GitHub.
-- **Changes in the dashboard are respected.** If you write rules of your own there, for a country for example, cd-kit leaves them alone and only accepts `/flag off` and `/flag broken`.
+- **An answer is true.** cd-kit reads each change back from Flagship before it says that it is done. If a change fails, it says so on the issue. The switch of the flag in the Flagship dashboard turns it off for everybody and works without GitHub. That includes testers, so nobody can try a fix until it is on again: to take a feature back from users only, use `/flag off` or set the percentage to 0.
+- **A deploy never changes who has a flag.** It creates a missing one and asks for a test.
+- **Changes in the dashboard are respected.** cd-kit writes a new percentage on the issue, says so if nobody had tested what is live, and counts the two weeks from there. It cannot refuse a release made in the dashboard; only the one on the issue waits for `/flag ok`. If you write rules of your own there, for a country for example, cd-kit leaves them alone and only accepts `/flag off` and `/flag broken`.
 - **It runs none of your code.** It reads `flags.json` from the production branch. The pull request check holds no secret.
 
 To turn it on:
 
-1. In the Cloudflare dashboard, under Compute, Flagship, create an app. One for a repository is enough. Bind it in each Worker that reads flags (`"flagship": [{ "binding": "FLAGS", "app_id": "<app id>" }]` in `wrangler.jsonc`).
-2. Give the token in `CLOUDFLARE_API_TOKEN` the permissions Flagship Read and Flagship Write. Or keep a token with only those two in the secret `CD_FLAGS_TOKEN` of the `production` environment.
+1. In the Cloudflare dashboard, under Compute, Flagship, create one app for the repository. Bind it in every Worker of the repository (`"flagship": [{ "binding": "FLAGS", "app_id": "<app id>" }]` in `wrangler.jsonc`).
+2. [Create a token](https://developers.cloudflare.com/flagship/api-tokens/) for that app only, with Flagship App Read and Flagship App Write, and save it: `gh secret set CD_FLAGS_TOKEN --env production`. Without it cd-kit uses `CLOUDFLARE_API_TOKEN`, which then needs the two permissions.
 3. Run `install.sh --flags`. It writes `cd-flags.yml` and sets `CD_FLAGS=true`.
-4. `gh variable set CD_FLAGS_APP --body <app id>` and `gh variable set CD_FLAGS_TESTERS --body <your user ID in the application>` (several with commas).
-5. Commit a `flags.json` with `{}`. From then on the check asks for the `Flag:` line.
+4. `gh variable set CD_FLAGS_APP --body <app id>`.
+5. Give accounts a tester mark that only your team can set, and mark your own. Users must not be able to change it, so it does not belong in a profile they edit. If your accounts cannot have one, list user IDs in the variable `CD_FLAGS_TESTERS` and pass `userId` to Flagship too.
+6. Commit a `flags.json` with `{}`. From then on the check asks for the `Flag:` line.
 
 | Input | Default | Purpose |
 |---|---|---|
 | `runs-on` | `"ubuntu-latest"` | JSON runner spec |
 | `app` | | ID of the Flagship app (`CD_FLAGS_APP`) |
-| `testers` | | user IDs that get every flag before users do (`CD_FLAGS_TESTERS`) |
+| `testers` | | optional list of user IDs that get every flag before users do (`CD_FLAGS_TESTERS`) |
 | `production-branch` | `main` | the branch that deploys |
 | `environment` | `production` | GitHub environment with the Cloudflare token |
 
 | Secret | Required | Purpose |
 |---|---|---|
-| `CLOUDFLARE_API_TOKEN` | unless `CD_FLAGS_TOKEN` is set | with Flagship Read and Write |
+| `CLOUDFLARE_API_TOKEN` | unless `CD_FLAGS_TOKEN` is set | with Flagship App Read and Write |
 | `CD_FLAGS_TOKEN` | no | a token for the flags alone |
 | `CLOUDFLARE_ACCOUNT_ID` | no | falls back to the repository variable of that name |
 
 What it does not do yet:
 
-- **Flagship is a public beta, and Cloudflare has not announced its price** (December 2026). Only `scripts/flagship.mjs` knows Flagship, and the Worker's one check for each feature is all that would change in an application.
-- Testers are found by their user ID, so a site without sign-in has no testers yet.
+- **Flagship is a public beta, and Cloudflare has not announced its price** (December 2026). Only `scripts/flagship.mjs` knows Flagship here, and one small function in your application. Flagship also supports [OpenFeature](https://openfeature.dev/), the open standard for asking a flag service.
+- Testers are signed in, so a site without accounts has none yet.
+- CI does not run the tests with a flag on and off, and the smoke test does not sign in as a tester.
 - The steps of a release are a person's comments. Nothing widens it by the clock, and nothing stops it by itself when errors rise.
 - A test in production uses production's data. Use a test account, and keep it out of your reports.
 

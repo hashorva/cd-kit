@@ -118,7 +118,7 @@ export async function read(api, name) {
   const folderOfApp = (variables.ok && variables.data.find((v) => v.name === "CD_WORKING_DIRECTORY")?.value) || ".";
   const at = encodeURIComponent(branch);
 
-  const [secrets, environments, environmentSecrets, policies, rules, runners, orgSecrets, orgVariables, workflows, runs, checks, updates, pkg, templates] =
+  const [secrets, environments, environmentSecrets, policies, rules, runners, orgSecrets, orgVariables, workflows, runs, flagRuns, checks, updates, pkg, templates] =
     await Promise.all([
       api.list(`${R}/actions/secrets`, "secrets"),
       api.list(`${R}/environments`, "environments"),
@@ -130,6 +130,7 @@ export async function read(api, name) {
       org ? api.list(`${R}/actions/organization-variables`, "variables") : { ok: true, data: [] },
       api.list(`${R}/actions/workflows`, "workflows"),
       files["cd.yml"] ? api.get(`${R}/actions/workflows/cd.yml/runs?branch=${at}&per_page=30`) : { ok: true, data: { workflow_runs: [] } },
+      files["cd-flags.yml"] ? api.get(`${R}/actions/workflows/cd-flags.yml/runs?branch=${at}&per_page=30`) : { ok: true, data: { workflow_runs: [] } },
       api.get(`${R}/commits/${at}/check-runs?per_page=100`),
       api.get(`${R}/pulls?state=open&head=${owner}:cd-kit/update`),
       api.get(`${R}/contents/${folderOfApp === "." ? "" : `${folderOfApp}/`}package.json`, { raw: true }),
@@ -137,7 +138,7 @@ export async function read(api, name) {
     ]);
   return {
     repo, owner, org, branch, ref, files, variables, secrets, environments, environmentSecrets, policies, rules, runners,
-    orgSecrets, orgVariables, workflows, runs, checks, updates, pkg, templates: Object.fromEntries(templates),
+    orgSecrets, orgVariables, workflows, runs, flagRuns, checks, updates, pkg, templates: Object.fromEntries(templates),
     visibility: meta.data.visibility, autoMerge: meta.data.allow_auto_merge,
   };
 }
@@ -398,7 +399,11 @@ export function diagnose(s, { runsOn = null, now = Date.now() } = {}) {
   if (value("CD_FLAGS") === "true") {
     if (!s.files["cd-flags.yml"]) problem("CD_FLAGS is on but cd-flags.yml is not installed, so no flag is created or changed", "Install with --flags (README, flags.yml)");
     if (!value("CD_FLAGS_APP")) problem("CD_FLAGS is on without CD_FLAGS_APP, so every run of cd-flags fails", setVariable("CD_FLAGS_APP", "<id of the Flagship app>"));
-    if (!value("CD_FLAGS_TESTERS")) advice("CD_FLAGS_TESTERS is not set, so nobody can test a feature in production before users get it", setVariable("CD_FLAGS_TESTERS", "<user id in the application>"));
+    using("the last run of the feature flags", s.flagRuns, ({ workflow_runs: all }) => {
+      const last = all.find((r) => r.event !== "pull_request" && r.status === "completed" && !["skipped", "cancelled"].includes(r.conclusion));
+      if (last?.conclusion === "success") ok("the feature flags reach Flagship");
+      else if (last) problem(`the last run of cd-flags ended as ${last.conclusion}`, [last.html_url, "Its log says why: a missing setting, or a token without Flagship App Read and Flagship App Write"]);
+    });
   } else if (s.files["cd-flags.yml"]) {
     using("whether the feature flags are on", s.variables, () => advice("cd-flags.yml is installed but CD_FLAGS is not true, so it does nothing", setVariable("CD_FLAGS", "true")));
   }

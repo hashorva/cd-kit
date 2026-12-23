@@ -15,7 +15,8 @@
 #          branch and runs none of the repository's code.
 #
 # The token comes from the GitHub environment, like the deploy's: FLAGS_TOKEN, or
-# else CLOUDFLARE_API_TOKEN. It needs Flagship Read and Flagship Write.
+# else CLOUDFLARE_API_TOKEN. It needs Flagship App Read and Flagship App Write for
+# this one app.
 #
 #   uses: hashorva/cd-kit/.github/workflows/flags.yml@v0
 name: flags
@@ -32,7 +33,7 @@ on:
         type: string
         default: ""
       testers:
-        description: User IDs that get every flag in production before users do, separated by commas.
+        description: Optional, for an application whose accounts have no tester mark. User IDs that get every flag before users do, separated by commas.
         type: string
         default: ""
       production-branch:
@@ -45,7 +46,7 @@ on:
         default: production
     secrets:
       CD_FLAGS_TOKEN:
-        description: Cloudflare API token with Flagship Read and Write. Empty means CLOUDFLARE_API_TOKEN.
+        description: Cloudflare API token with Flagship App Read and Write. Empty means CLOUDFLARE_API_TOKEN.
         required: false
       CLOUDFLARE_API_TOKEN:
         description: The deploy's token, used when CD_FLAGS_TOKEN is empty.

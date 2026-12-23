@@ -169,10 +169,10 @@ The book's point that only a person can judge requirement fit stays true, which 
 - The smoke tests only reach code with flags off.
 - Nothing checks production between deploys.
 - The watch sees only the share of 5xx responses.
-- Testers are found by user ID, so a site without sign-in has none. Nothing keeps their test data out of reports.
+- Testers are signed in, so a site without accounts has none. Nothing keeps their test data out of reports.
 
 **Next pieces (experimental)**
-- A smoke input that sends a per-person override header, so flag-ON paths get smoke-tested.
+- A smoke test signed in as a tester. It reports and does not block, because an unfinished feature may fail.
 - A scheduled smoke workflow.
 
 ## 8. Release 🟡
@@ -190,7 +190,7 @@ The book's point that only a person can judge requirement fit stays true, which 
 - A person chooses each step and watches the dashboards.
 - One person can test and release alone.
 
-**Next piece (experimental):** steps by the clock with holds between them, and a stop on the post-deploy signals. **Our addition:** a release agent proposes the next step from the metrics, and a person approves it.
+**Last piece (experimental):** steps by the clock with holds between them, and a stop on the post-deploy signals. It comes last, because a step proves something only with enough visitors to compare. **Our addition:** a release agent proposes the next step from the metrics, and a person approves it.
 
 ## 9. Cleanup 🟡
 
@@ -234,6 +234,7 @@ The book's point that only a person can judge requirement fit stays true, which 
 1. **Review loop, failing closed, plus auto-merge for non-critical pull requests (built, experimental).** This ends merges ahead of review, and hands findings back to the author.
 2. **Migration alone, which brings the schema compatibility check with it (built, experimental).** This resolves v0.9.0's conflict with chapter 10. Each repository then makes its database test exercise the application's database paths.
 3. **Scorecard.** Every later step then shows up as a number that moves.
-4. **Feature flags (built, experimental): test in production, release by a comment, reminder to remove.** Built ahead of the scorecard: without it, deployed features do not reach users. Steps by the clock with a stop on errors come next.
-5. **Flag-ON smoke and scheduled smoke.**
+4. **Feature flags (built, experimental): test in production, release by a comment, reminder to remove.** Built ahead of the scorecard: without it, deployed features do not reach users.
+5. **Tests with a flag on and off, smoke as a tester, scheduled smoke.**
 6. **Story template and deployment plan.**
+7. **Release steps by the clock, with a stop on errors.** Only where there are enough visitors to judge a step.

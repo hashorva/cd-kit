@@ -1,46 +1,51 @@
 // Cloudflare Flagship, the flag service behind flags.mjs. This file is the only one that knows it: another
-// service needs another file with the same `read`, `list` and `write`.
+// service needs another file with the same `read`, `list`, `write` and `remember`.
 // API: https://developers.cloudflare.com/api/resources/flagship
 //
-// A flag cd-kit writes has two rules, in this order, and is off for whoever matches neither:
-//   1. on for the testers: the context's `userId` is in the list
-//   2. on for users: everyone, or a percentage of them, bucketed by the context's `targetingKey`
+// A flag cd-kit writes has these rules, in this order, and is off for whoever matches none:
+//   1. on for testers: the context says `tester: true`, from a mark on the person's account
+//   2. on for the user IDs of an optional list: the context's `userId`
+//   3. on for a percentage of users, bucketed by the context's `targetingKey`. The rule is there at 0% too,
+//      so that a person can move the number in the dashboard.
 //
 // Env: CLOUDFLARE_ACCOUNT_ID, FLAGS_APP, FLAGS_TOKEN, CLOUDFLARE_API_URL (tests).
 
 import { retry } from "./ai-review.mjs";
 
-export const TESTER_ATTRIBUTE = "userId";
+const on = (conditions, more) => ({ conditions, serve_variation: "on", ...more });
+const only = (attribute, operator, value) => [{ attribute, operator, value }];
 
-/** The rules for these testers and this share of users (0 to 100). */
+/** The rules for this list of user IDs and this share of users (0 to 100). */
 export function rulesFor({ testers, users }) {
-	const rules = [];
-	if (testers.length > 0) {
-		rules.push({ conditions: [{ attribute: TESTER_ATTRIBUTE, operator: "in", value: testers }], serve_variation: "on" });
-	}
-	if (users > 0) {
-		rules.push({ conditions: [], serve_variation: "on", ...(users < 100 && { rollout: { percentage: users, attribute: "targetingKey" } }) });
-	}
-	return rules.map((rule, i) => ({ priority: i + 1, ...rule }));
+	return [
+		on(only("tester", "equals", true)),
+		...(testers.length > 0 ? [on(only("userId", "in", testers))] : []),
+		on([], { rollout: { percentage: users, attribute: "targetingKey" } }),
+	].map((rule, i) => ({ priority: i + 1, ...rule }));
 }
 
 /**
- * Who has the flag, read from its definition. `users` is null when its rules are not the ones cd-kit
- * writes: somebody changed them in the dashboard, and guessing could show a feature to people.
+ * Who has the flag, read from its definition. `marked` says whether accounts with the tester mark have it,
+ * `testers` lists the IDs that do. `users` is null when its rules are not the ones cd-kit writes: somebody
+ * changed them in the dashboard, and guessing could show a feature to people.
  */
 export function readFlag(flag) {
-	const state = { key: flag.key, disabled: flag.enabled === false, testers: [], users: 0, meta: flag.metadata ?? {}, raw: flag };
-	const known = flag.default_variation === "off" && flag.variations?.on === true && flag.variations?.off === false;
+	const state = { key: flag.key, disabled: flag.enabled === false, marked: false, testers: [], users: 0, meta: flag.metadata ?? {}, raw: flag };
 	const rules = [...(flag.rules ?? [])].sort((a, b) => a.priority - b.priority);
-	const [first] = rules;
-	const condition = first?.conditions?.[0];
-	if (first?.conditions?.length === 1 && condition.attribute === TESTER_ATTRIBUTE && condition.operator === "in" && first.serve_variation === "on" && !first.rollout) {
-		state.testers = condition.value;
-		rules.shift();
-	}
+	const known = flag.variations?.on === true && flag.variations?.off === false;
+	// Cloudflare's advice for a finished rollout: no rules, and `on` as the default. Its switch does nothing then.
+	if (known && flag.default_variation === "on" && rules.length === 0) return { ...state, disabled: false, users: 100 };
+	const take = (attribute, operator) => {
+		const { conditions, serve_variation: serve, rollout } = rules[0] ?? {};
+		const [condition] = conditions ?? [];
+		if (conditions?.length !== 1 || condition.attribute !== attribute || condition.operator !== operator || serve !== "on" || (rollout?.percentage ?? 100) < 100) return null;
+		return rules.shift().conditions[0].value;
+	};
+	state.marked = take("tester", "equals") === true;
+	state.testers = take("userId", "in") ?? [];
 	const [open, ...others] = rules;
 	if (open) state.users = open.rollout ? open.rollout.percentage : 100;
-	if (!known || others.length > 0 || (open && (open.conditions?.length > 0 || open.serve_variation !== "on"))) state.users = null;
+	if (!known || flag.default_variation !== "off" || others.length > 0 || (open && (open.conditions?.length > 0 || open.serve_variation !== "on"))) state.users = null;
 	return state;
 }
 
@@ -54,7 +59,7 @@ export function flagship(env) {
 		});
 		if (response.ok) return response.json();
 		const { errors } = await response.json().catch(() => ({}));
-		const hint = [401, 403].includes(response.status) ? " (the token needs Flagship Read and Flagship Write)" : "";
+		const hint = [401, 403].includes(response.status) ? " (the token needs Flagship App Read and Flagship App Write)" : "";
 		throw Object.assign(new Error(`Flagship ${method} ${path || "/"}: HTTP ${response.status}${errors?.[0]?.message ? `, ${errors[0].message}` : ""}${hint}`), { status: response.status });
 	});
 	const read = async (key) => {
@@ -96,6 +101,13 @@ export function flagship(env) {
 			else await request("POST", "", flag);
 			const now = await read(key);
 			if (now?.users !== users || now.testers.join() !== testers.join()) throw new Error(`Flagship did not keep the change to ${key}`);
+			return now;
+		},
+		/** Changes what cd-kit remembers about the flag, and nothing about who has it. */
+		remember: async (key, meta) => {
+			await request("PATCH", `/${key}`, { metadata: meta });
+			const now = await read(key);
+			if (Object.entries(meta).some(([name, value]) => now?.meta[name] !== value)) throw new Error(`Flagship did not keep the change to ${key}`);
 			return now;
 		},
 	};
