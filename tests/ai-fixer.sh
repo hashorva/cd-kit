@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Tests for the AI fixer: scripts/ai-fixer.mjs (its rules, and the whole loop against a fake
-# GitHub and a real git remote), the shape of ai-fixer.yml and templates/cd-fixer.yml that keeps
-# the AI away from the write access, the step that starts another AI, and the pinned Claude Code
-# against a scripted API: what it can reach, and what it cannot.
+# Tests for the AI fixer: scripts/ai-fixer.mjs (its rules, and both loops against a fake GitHub, a
+# real git remote and fake tools), the shape of ai-fixer.yml and templates/cd-fixer.yml that keeps
+# the AI, the packages' code and the write access apart, the step that starts another AI, and the
+# pinned Claude Code against a scripted API: what it can reach, and what it cannot.
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -20,7 +20,7 @@ npm ci --prefix agents/claude --no-audit --no-fund >"$work/npm.log" 2>&1 &
 npm=$!
 
 # --- the shape of the workflow ------------------------------------------------
-python3 -I - .github/workflows/ai-fixer.yml templates/cd-fixer.yml agents/claude "$work/command.sh" <<'PY' || fails=$((fails + 1))
+python3 -I - .github/workflows/ai-fixer.yml templates/cd-fixer.yml agents/claude "$work/command.sh" .github/workflows/ci.yml scripts/ai-fixer.mjs <<'PY' || fails=$((fails + 1))
 import json, re, sys, yaml
 
 fails = 0
@@ -50,7 +50,8 @@ check("it is off by default", cond.startswith("vars.CD_FIXER == 'true' &&"))
 check("a run starts it only when it failed, on a Dependabot branch of this repository", all(c in cond for c in (
     "workflow_run.conclusion == 'failure'", "workflow_run.event == 'pull_request'",
     "workflow_run.head_repository.full_name == github.repository", "startsWith(github.event.workflow_run.head_branch, 'dependabot/')")))
-check("one at a time for each pull request, none cut off", caller["concurrency"]["cancel-in-progress"] is False and "head_branch" in caller["concurrency"]["group"])
+check("one at a time for each pull request, however it started, none cut off", caller["concurrency"] == {"cancel-in-progress": False,
+      "group": "cd-fixer-${{ github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.head_branch || inputs.pull-request }}"})
 check("the caller is pinned to the release", call["uses"] == "hashorva/cd-kit/.github/workflows/ai-fixer.yml@__CD_KIT_REF__")
 check("every input and secret it passes exists", set(call["with"]) <= set(inputs["inputs"]) and set(call["secrets"]) == set(inputs["secrets"]))
 check("every input has a default and no secret is required",
@@ -60,10 +61,48 @@ check("the caller grants what the jobs ask for, and no more", call["permissions"
     k: max((j["permissions"].get(k, "") for j in jobs.values()), key=lambda v: RANK.get(v, 0)) for j2 in jobs.values() for k in j2["permissions"]})
 
 check("no token by default", wf["permissions"] == {})
-check("only publish can write", all("write" not in jobs[j]["permissions"].values() for j in ("scope", "fix")) and "write" not in jobs["publish"]["permissions"].get("contents", ""))
-check("the job with the AI never sees the App", not holds(jobs["fix"], "APP_PRIVATE_KEY") and "create-github-app-token" not in json.dumps(jobs["fix"]))
+ROUNDS = int(re.search(r"^export const MAX_ROUNDS = (\d);", open(sys.argv[6]).read(), re.M)[1])
+fixes = [f"fix-{n}" for n in range(1, ROUNDS + 1)]
+tools = ["tools"] + [f"check-{n}" for n in range(1, ROUNDS + 1)]
+check("the jobs are the rounds the script counts", list(jobs) == ["scope", "tools"] + [j for pair in zip(fixes, tools[1:]) for j in pair] + ["publish"])
+check("only publish can write", all("write" not in job["permissions"].values() for name, job in jobs.items() if name != "publish") and "write" not in jobs["publish"]["permissions"].get("contents", ""))
+check("a job with the AI never sees the App", not any(holds(jobs[j], "APP_PRIVATE_KEY") or "create-github-app-token" in json.dumps(jobs[j]) for j in fixes))
 check("the job with the App never sees an AI's login", not holds(jobs["publish"], *AI))
-agents = [s for s in jobs["fix"]["steps"] if holds(s, *AI)]
+check("every round is the same", all(jobs[j][k] == jobs[fixes[0]][k] for j in fixes for k in ("steps", "outputs", "permissions", "timeout-minutes"))
+      and all(jobs[j][k] == jobs["tools"][k] for j in tools for k in ("steps", "outputs", "permissions", "timeout-minutes")))
+
+# The jobs that run the packages' code.
+code = json.dumps([jobs[j] for j in tools])
+check("no secret, no token and no write access where the packages' code runs", "secrets." not in code and "secrets[" not in code and "github.token" not in code
+      and all(jobs[j]["permissions"] == {"contents": "read"} for j in tools))
+check("and nothing it leaves in a cache reaches main", wf["cache-mode"] == "none" and "cache-mode" not in json.dumps(jobs))
+def runs_code(job):
+    return any(re.search(r"\b(npm ci|pnpm install|yarn install|bun install)\b(?!.*(--ignore-scripts|--prefix))", l) and "YARN_ENABLE_SCRIPTS=false" not in l
+               for s in job["steps"] for l in s.get("run", "").split("\n")) or "ai-fixer.mjs check" in json.dumps(job)
+check("it runs nowhere else", [j for j in jobs if runs_code(jobs[j])] == tools)
+names = [s.get("name", "") for s in jobs["tools"]["steps"]]
+check("an edit is checked before its packages are installed", [n for n in names if n.split(" ")[0] in ("Apply", "Write", "Install", "Run")] == [
+    "Apply the edit so far, and check that it may be pushed", "Write the lockfile", "Install the packages", "Run the repository's tools"])
+ci = yaml.safe_load(open(sys.argv[5]))["jobs"]["ci"]["steps"]
+ci_step = {s.get("name"): s for s in ci}
+squash = lambda text: re.sub(r"\s+", " ", text).strip()
+install = step("tools", "Install the packages")[1]["run"]
+check("they are installed as in CI", squash(install) == "{ " + squash(ci_step["Install dependencies"]["run"]) + ' } 2>&1 | tee "$RUNNER_TEMP/install.log"')
+check("the scripts get the variables they get in CI", step("tools", "Repository variables")[1]["run"] == ci_step["Repository variables as environment variables"]["run"])
+checks = json.loads(re.search(r"^export const CHECKS = (\[.*\]);", open(sys.argv[6]).read(), re.M)[1])
+check("they are the scripts CI runs, in its order", checks == [s["env"]["SCRIPT"] for s in ci if "SCRIPT" in s.get("env", {})])
+
+# The rounds.
+check("the AI starts unless formatting was the whole fix", jobs["fix-1"]["if"] == "needs.tools.outputs.format == ''" and jobs["fix-1"]["needs"] == ["scope", "tools"])
+check("the tools judge every new edit", all(jobs[f"check-{n}"]["if"] == f"needs.fix-{n}.outputs.changed == 'true'" and jobs[f"check-{n}"]["env"]["EDIT_JOB"] == f"fix-{n}" for n in range(1, ROUNDS + 1)))
+check("the next round follows a failure, and goes on from the last edit", all(
+    jobs[f"fix-{n}"]["if"] == f"needs.check-{n - 1}.outputs.result == 'fail'" and jobs[f"fix-{n}"]["env"] == {"ROUND": str(n), "EDIT_JOB": f"fix-{n - 1}"} for n in range(2, ROUNDS + 1)))
+check("a job reads only from jobs it waits for", all(set(re.findall(r"needs\.([a-z]+(?:-\d)?)\.", json.dumps(job))) | ({job["env"]["EDIT_JOB"]} - {"none"} if name not in ("scope", "publish") else set())
+      <= set([job["needs"]] if isinstance(job.get("needs"), str) else job.get("needs", [])) for name, job in jobs.items()))
+kept = step("tools", "Keep their output")[1]["with"]
+check("the tools' output reaches the next round", kept["name"] == step("fix-1", "Get what the tools said")[1]["with"]["name"] == "cd-fixer-checks-after-${{ env.EDIT_JOB }}" and kept["overwrite"] is True)
+
+agents = [s for s in jobs["fix-1"]["steps"] if holds(s, *AI)]
 check("only the two AI steps get a login", [s["name"] for s in agents] == ["Fix with Claude", "Fix with the command of CD_FIXER_COMMAND"])
 check("no AI step gets a GitHub token", not any("github.token" in json.dumps(s) or "GH_TOKEN" in json.dumps(s) for s in agents))
 check("the command gets its own secrets only", not holds(agents[1], "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"))
@@ -77,12 +116,13 @@ check("every checkout drops its credentials", all(s["with"]["persist-credentials
 check("cd-kit's scripts lie outside the AI's folder", {s["with"]["path"] for s in checkouts} == {".cd-kit", "repo"})
 check("the pull request is checked out at the commit that scope read",
       all(s["with"]["ref"] == "${{ needs.scope.outputs.sha }}" for s in checkouts if s["with"]["path"] == "repo"))
-installs = [line.strip() for j in jobs.values() for s in j["steps"] for line in s.get("run", "").split("\n")
+installs = [line.strip() for name, j in jobs.items() if name not in tools for s in j["steps"] for line in s.get("run", "").split("\n")
             if re.search(r"\b(npm (ci|install)|pnpm install|yarn install|bun install)\b", line) and "agents/claude" not in line]
-check("no install runs a package's scripts", len(installs) >= 10 and all("--ignore-scripts" in l or "YARN_ENABLE_SCRIPTS=false" in l for l in installs))
-order = [step("publish", n)[0] for n in ("Check the fix", "Write the lockfile", "Sign in as the GitHub App", "Push the fix")]
+check("no other install runs a package's scripts", len(installs) >= 10 and all("--ignore-scripts" in l or "YARN_ENABLE_SCRIPTS=false" in l for l in installs))
+order = [step("publish", n)[0] for n in ("Check the fix once more", "Write the lockfile", "Sign in as the GitHub App", "Push the fix")]
 check("the fix is checked and the lockfile written before the App signs in", order == sorted(order))
-check("the App signs in only for a fix that was accepted", step("publish", "Sign in")[1]["if"] == "steps.apply.outputs.apply == 'ok'")
+check("the App signs in only for a fix that was accepted and passed", step("publish", "Sign in")[1]["if"] ==
+      "steps.apply.outputs.apply == 'ok' && needs[env.CHECK_JOB].outputs.result == 'pass'")
 check("publish follows a failed AI too, and never a scope that said no", jobs["publish"]["if"] ==
       "${{ !cancelled() && needs.scope.result == 'success' && (needs.scope.outputs.fix == 'true' || needs.scope.outputs.stop == 'true') }}")
 check("no script holds an expression", not any("${{" in s.get("run", "") for j in jobs.values() for s in j["steps"]))
@@ -184,7 +224,7 @@ check "the OAuth token works on its own" test "$(jq -r '.auth | unique | join(",
 check "a login that is refused fails the step" test "$(cat "$work/refused/status")" = 1
 check "and says so" grep -q '^::error title=ai-fixer::Claude did not finish: ' "$work/refused/log"
 
-if wait "$unit"; then pass "ai-fixer.mjs: $(grep -c '^ok ' "$work/unit.log") tests"; else grep -A20 '^not ok' "$work/unit.log" | head -80; fail "ai-fixer.mjs tests"; fi
+if wait "$unit"; then pass "ai-fixer.mjs: $(sed -n 's/^# pass //p' "$work/unit.log") tests"; else grep -A20 '^ *not ok' "$work/unit.log" | head -80; fail "ai-fixer.mjs tests"; fi
 
 [ "$fails" -eq 0 ] || { echo "$fails check(s) failed"; exit 1; }
 echo "all ai-fixer tests passed"

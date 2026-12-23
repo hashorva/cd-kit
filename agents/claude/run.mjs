@@ -15,8 +15,8 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const TOOLS = "Read,Grep,Glob,Edit,Write";
-/** Dollars at API prices for one try; a stop for a run that goes in circles. */
-const MAX_COST = "5";
+/** Dollars at API prices for one round, and a try has at most three; a stop for a run that goes in circles. */
+const MAX_COST = "2";
 
 const { ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN, ...rest } = process.env;
 const env = {

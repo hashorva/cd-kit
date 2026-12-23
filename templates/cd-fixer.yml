@@ -1,7 +1,9 @@
 # Installed by cd-kit (https://github.com/hashorva/cd-kit) at __CD_KIT_REF__.
-# When the `cd` run of a Dependabot pull request fails, an AI reads the log,
-# fixes the code and pushes, so CI runs again; after a few tries it labels the
-# pull request `needs-human`. It never merges one. It does nothing until the
+# When the `cd` run of a Dependabot pull request fails, the repository's own
+# scripts (format, lint, typecheck, test, build) and an AI repair the code: the
+# scripts judge the AI's edit until it passes, and only then is it pushed, so CI
+# runs again. After a few tries it labels the pull request `needs-human`. It
+# never merges one. It does nothing until the
 # repository variable CD_FIXER is `true`. To try it on a pull request that is
 # already red, start it by hand with the number.
 #
@@ -25,7 +27,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: cd-fixer-${{ github.event.workflow_run.head_branch || inputs.pull-request }}
+  # One queue for each pull request, however the run started.
+  group: cd-fixer-${{ github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.head_branch || inputs.pull-request }}
   cancel-in-progress: false
 
 jobs:

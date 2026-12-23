@@ -1,25 +1,32 @@
 # Reusable AI fixer for red Dependabot pull requests (experimental). The caller,
 # templates/cd-fixer.yml, starts it when the `cd` run of such a pull request
-# fails, and the repository variable CD_FIXER is true. An AI reads the failed
-# logs and edits the code; the edit is checked and pushed, and CI runs again. If
-# CI is still red the next try starts from the new log. After max-tries, or when
-# the AI finds nothing it may fix, the pull request is labelled `needs-human`
-# and the fixer stops until a person removes the label. It never merges.
-# The logic is in scripts/ai-fixer.mjs, tested by tests/ai-fixer.sh.
+# fails, and the repository variable CD_FIXER is true. The repository's own tools
+# and an AI repair the code; the edit is checked and pushed, and CI runs again.
+# If CI is still red the next try starts from the new log. After max-tries, or
+# when the AI finds nothing it may fix, the pull request is labelled
+# `needs-human` and the fixer stops until a person removes the label. It never
+# merges. The logic is in scripts/ai-fixer.mjs, tested by tests/ai-fixer.sh.
 #
 #   scope    Fix this pull request, and which try is it? Not when a person or
 #            another agent pushed to it, and not when it moved on.
-#   fix      The AI, in a checkout of the pull request. It has its own login and
-#            nothing that can write to GitHub. The updated packages are
-#            installed for it to read, and none of their code runs: this job
-#            holds a login, and a bad package version could take it. CI is what
-#            runs them, without secrets.
-#   publish  Has the write access, and takes the fix as untrusted input: it
-#            refuses one that touches workflows, agent instructions, the deploy
-#            configuration or migrations, adds a package, or silences a check.
-#            Then it writes the lockfile, turns auto-merge off, pushes with the
-#            repository's App (a push with GITHUB_TOKEN starts no CI), and says
-#            on the pull request what it did.
+#   tools    The repository's lint, typecheck, test and build, as CI runs them,
+#            on the pull request. If lint fails, its format script gets a chance:
+#            when that alone turns them green, it is the fix, and no AI starts.
+#   fix-1    The AI, in a checkout of the pull request, with the tools' whole
+#            output and CI's logs. It has its own login and nothing that can
+#            write to GitHub. The updated packages are installed for it to read,
+#            and none of their code runs: this job holds a login, and a bad
+#            package version could take it.
+#   check-1  The same tools, on the AI's edit. If one fails, its output goes to
+#            fix-2, and so on: at most three rounds. Like `tools`, this job runs
+#            the updated packages' code, so it holds no secret, and no cache
+#            that main's runs read is within its reach (cache-mode).
+#   publish  Has the write access. It pushes only an edit that passed, and takes
+#            it as untrusted input: it refuses one that touches workflows, agent
+#            instructions, the deploy configuration or migrations, adds a
+#            package, or silences a check. Then it writes the lockfile, turns
+#            auto-merge off, pushes with the repository's App (a push with
+#            GITHUB_TOKEN starts no CI), and says on the pull request what it did.
 #
 # Which AI is a setting. The default is Claude (agents/claude). With `command`
 # it is any program that edits the files in its working directory, with the keys
@@ -89,6 +96,10 @@ on:
 
 permissions: {}
 
+# The jobs that run the packages' code must not leave anything for main's runs. A
+# start by hand could write main's caches by default.
+cache-mode: none
+
 jobs:
   scope:
     runs-on: ${{ fromJSON(inputs.runs-on) }}
@@ -136,24 +147,25 @@ jobs:
           HAS_AGENT: ${{ inputs.command != '' || secrets.ANTHROPIC_API_KEY != '' || secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
         run: node .cd-kit/scripts/ai-fixer.mjs scope
 
-  fix:
+  tools:
+    name: Tools on the pull request
     needs: scope
     if: needs.scope.outputs.fix == 'true'
     runs-on: ${{ fromJSON(inputs.runs-on) }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     permissions:
-      actions: read
       contents: read
-      pull-requests: read
-    outputs:
-      changed: ${{ steps.collect.outputs.changed }}
-      patch: ${{ steps.collect.outputs.patch }}
-      summary: ${{ steps.collect.outputs.summary }}
-      cost: ${{ steps.collect.outputs.cost }}
-    defaults:
+    outputs: &check-outputs
+      result: ${{ steps.check.outputs.result }}
+      passed: ${{ steps.check.outputs.passed }}
+      failed: ${{ steps.check.outputs.failed }}
+      format: ${{ steps.check.outputs.format }}
+    env:
+      EDIT_JOB: none
+    defaults: &bash
       run:
         shell: bash
-    steps:
+    steps: &check-steps
       - *kit
 
       # Next to cd-kit's scripts, not around them: the AI cannot reach out of it.
@@ -193,6 +205,127 @@ jobs:
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         if: steps.pm.outputs.name == 'bun'
 
+      - &apply
+        name: Apply the edit so far, and check that it may be pushed
+        id: apply
+        env:
+          REPO_DIR: repo
+          CHANGED: ${{ needs[env.EDIT_JOB].outputs.changed }}
+          PATCH: ${{ needs[env.EDIT_JOB].outputs.patch }}
+        run: node .cd-kit/scripts/ai-fixer.mjs apply
+
+      # Without the packages' scripts, also where nothing could be stolen: publish
+      # writes the same one.
+      - &lockfile
+        name: Write the lockfile
+        if: steps.apply.outputs.manifest == 'true'
+        working-directory: repo/${{ inputs.working-directory }}
+        env:
+          PM: ${{ steps.pm.outputs.name }}
+        run: |
+          case "$PM" in
+            npm)  npm install --package-lock-only --ignore-scripts --no-audit --no-fund ;;
+            pnpm) pnpm install --lockfile-only --ignore-scripts ;;
+            yarn)
+              if [[ "$(yarn --version)" == 1.* ]]; then
+                yarn install --ignore-scripts --non-interactive
+              else
+                YARN_ENABLE_SCRIPTS=false yarn install --mode=update-lockfile
+              fi
+              ;;
+            bun)  bun install --lockfile-only --ignore-scripts ;;
+          esac
+
+      # From here on the packages' code runs, as in CI. This job holds no secret.
+      - name: Install the packages
+        id: install
+        if: steps.apply.outputs.apply != 'refused'
+        continue-on-error: true
+        working-directory: repo/${{ inputs.working-directory }}
+        env:
+          PM: ${{ steps.pm.outputs.name }}
+        run: |
+          {
+            case "$PM" in
+              npm)  npm ci ;;
+              pnpm) pnpm install --frozen-lockfile ;;
+              yarn)
+                if [[ "$(yarn --version)" == 1.* ]]; then
+                  yarn install --frozen-lockfile
+                else
+                  yarn install --immutable
+                fi
+                ;;
+              bun)  bun install --frozen-lockfile ;;
+            esac
+          } 2>&1 | tee "$RUNNER_TEMP/install.log"
+
+      # As in ci.yml: the scripts may need them. Variables are not secret.
+      - name: Repository variables as environment variables
+        env:
+          CD_VARS: ${{ toJSON(vars) }}
+        run: |
+          set -euo pipefail
+          eof="CD_KIT_$(od -An -tx1 -N12 /dev/urandom | tr -d ' \n')"
+          printf '%s' "$CD_VARS" | jq -r --arg eof "$eof" '
+            to_entries[]
+            | select(.key | test("^[A-Za-z_][A-Za-z0-9_]*$"))
+            | select(.key | test("^(GITHUB_|RUNNER_|ACTIONS_)|^NODE_OPTIONS$"; "i") | not)
+            | "\(.key)<<\($eof)\n\(.value | tostring)\n\($eof)"' >> "$GITHUB_ENV"
+          echo "Exported: $(printf '%s' "$CD_VARS" | jq -r 'keys | join(" ")')"
+
+      - name: Run the repository's tools
+        id: check
+        env:
+          REPO_DIR: repo
+          WORKING_DIRECTORY: ${{ inputs.working-directory }}
+          PM: ${{ steps.pm.outputs.name }}
+          APPLY: ${{ steps.apply.outputs.apply }}
+          REASON: ${{ steps.apply.outputs.reason }}
+          PATCH: ${{ needs[env.EDIT_JOB].outputs.patch }}
+          INSTALL: ${{ steps.install.outcome }}
+          INSTALL_LOG: ${{ runner.temp }}/install.log
+          LOG_DIR: ${{ runner.temp }}/checks
+        run: node .cd-kit/scripts/ai-fixer.mjs check
+
+      - name: Keep their output for the AI
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cd-fixer-checks-after-${{ env.EDIT_JOB }}
+          path: ${{ runner.temp }}/checks
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  fix-1:
+    name: AI, round 1
+    needs: [scope, tools]
+    if: needs.tools.outputs.format == ''
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 45
+    permissions: &fix-permissions
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs: &fix-outputs
+      changed: ${{ steps.collect.outputs.changed }}
+      patch: ${{ steps.collect.outputs.patch }}
+      summary: ${{ steps.collect.outputs.summary }}
+      cost: ${{ steps.collect.outputs.cost }}
+    env:
+      ROUND: "1"
+      EDIT_JOB: none
+    defaults: *bash
+    steps: &fix-steps
+      - *kit
+      - *pull
+      - *detect
+      - *node
+      - *corepack
+      - *bun
+      - *apply
+      - *lockfile
+
       # A failed install may be the very thing to fix, so the AI starts anyway.
       - name: Install the packages for the AI to read, without running their scripts
         continue-on-error: true
@@ -213,7 +346,13 @@ jobs:
             bun)  bun install --frozen-lockfile --ignore-scripts ;;
           esac
 
-      - name: Gather the failed logs, the diff and the earlier tries
+      - name: Get what the tools said
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cd-fixer-checks-after-${{ env.EDIT_JOB }}
+          path: ${{ runner.temp }}/checks
+
+      - name: Gather it with the failed logs, the diff and the earlier tries
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ needs.scope.outputs.pr }}
@@ -221,6 +360,9 @@ jobs:
           HEAD_SHA: ${{ needs.scope.outputs.sha }}
           TRY: ${{ needs.scope.outputs.try }}
           MAX_TRIES: ${{ needs.scope.outputs.max-tries }}
+          PATCH: ${{ needs[env.EDIT_JOB].outputs.patch }}
+          SUMMARY: ${{ needs[env.EDIT_JOB].outputs.summary }}
+          CHECKS_DIR: ${{ runner.temp }}/checks
           WORKING_DIRECTORY: ${{ inputs.working-directory }}
           REPO_DIR: repo
         run: node .cd-kit/scripts/ai-fixer.mjs context
@@ -278,16 +420,87 @@ jobs:
           bash -euo pipefail -c "$command" </dev/null
 
       # GitHub drops a job output that holds a secret of this job.
-      - name: Collect the fix
+      - name: Collect the edit
         id: collect
         env:
           REPO_DIR: repo
+          PREVIOUS: ${{ needs[env.EDIT_JOB].outputs.patch }}
           SUMMARY_FILE: ${{ runner.temp }}/cd-fixer-summary
           COST_FILE: ${{ runner.temp }}/cd-fixer-cost
         run: node .cd-kit/scripts/ai-fixer.mjs collect
 
+  check-1:
+    name: Tools on the edit, round 1
+    needs: [scope, fix-1]
+    if: needs.fix-1.outputs.changed == 'true'
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs: *check-outputs
+    env:
+      EDIT_JOB: fix-1
+    defaults: *bash
+    steps: *check-steps
+
+  fix-2:
+    name: AI, round 2
+    needs: [scope, fix-1, check-1]
+    if: needs.check-1.outputs.result == 'fail'
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 45
+    permissions: *fix-permissions
+    outputs: *fix-outputs
+    env:
+      ROUND: "2"
+      EDIT_JOB: fix-1
+    defaults: *bash
+    steps: *fix-steps
+
+  check-2:
+    name: Tools on the edit, round 2
+    needs: [scope, fix-2]
+    if: needs.fix-2.outputs.changed == 'true'
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs: *check-outputs
+    env:
+      EDIT_JOB: fix-2
+    defaults: *bash
+    steps: *check-steps
+
+  fix-3:
+    name: AI, round 3
+    needs: [scope, fix-2, check-2]
+    if: needs.check-2.outputs.result == 'fail'
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 45
+    permissions: *fix-permissions
+    outputs: *fix-outputs
+    env:
+      ROUND: "3"
+      EDIT_JOB: fix-2
+    defaults: *bash
+    steps: *fix-steps
+
+  check-3:
+    name: Tools on the edit, round 3
+    needs: [scope, fix-3]
+    if: needs.fix-3.outputs.changed == 'true'
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs: *check-outputs
+    env:
+      EDIT_JOB: fix-3
+    defaults: *bash
+    steps: *check-steps
+
   publish:
-    needs: [scope, fix]
+    needs: [scope, tools, fix-1, check-1, fix-2, check-2, fix-3, check-3]
     if: ${{ !cancelled() && needs.scope.result == 'success' && (needs.scope.outputs.fix == 'true' || needs.scope.outputs.stop == 'true') }}
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     timeout-minutes: 15
@@ -295,9 +508,12 @@ jobs:
       contents: read
       issues: write
       pull-requests: write
-    defaults:
-      run:
-        shell: bash
+    env:
+      # The last round that ran, and the last verdict of the tools.
+      ROUND: ${{ needs.fix-3.result != 'skipped' && '3' || needs.fix-2.result != 'skipped' && '2' || needs.fix-1.result != 'skipped' && '1' || '0' }}
+      EDIT_JOB: ${{ needs.fix-3.result != 'skipped' && 'fix-3' || needs.fix-2.result != 'skipped' && 'fix-2' || 'fix-1' }}
+      CHECK_JOB: ${{ needs.check-3.result != 'skipped' && 'check-3' || needs.check-2.result != 'skipped' && 'check-2' || needs.check-1.result != 'skipped' && 'check-1' || 'tools' }}
+    defaults: *bash
     steps:
       - *kit
       - *pull
@@ -306,37 +522,21 @@ jobs:
       - *corepack
       - *bun
 
-      - name: Check the fix
+      - name: Check the fix once more
         id: apply
         env:
           REPO_DIR: repo
-          CHANGED: ${{ needs.fix.outputs.changed }}
-          PATCH: ${{ needs.fix.outputs.patch }}
+          CHANGED: ${{ needs[env.EDIT_JOB].outputs.changed }}
+          PATCH: ${{ needs[env.EDIT_JOB].outputs.patch }}
+          FORMAT: ${{ needs[env.CHECK_JOB].outputs.format }}
         run: node .cd-kit/scripts/ai-fixer.mjs apply
 
-      # Before the App signs in, and without the packages' scripts.
-      - name: Write the lockfile
-        if: steps.apply.outputs.manifest == 'true'
-        working-directory: repo/${{ inputs.working-directory }}
-        env:
-          PM: ${{ steps.pm.outputs.name }}
-        run: |
-          case "$PM" in
-            npm)  npm install --package-lock-only --ignore-scripts --no-audit --no-fund ;;
-            pnpm) pnpm install --lockfile-only --ignore-scripts ;;
-            yarn)
-              if [[ "$(yarn --version)" == 1.* ]]; then
-                yarn install --ignore-scripts --non-interactive
-              else
-                YARN_ENABLE_SCRIPTS=false yarn install --mode=update-lockfile
-              fi
-              ;;
-            bun)  bun install --lockfile-only --ignore-scripts ;;
-          esac
+      # Before the App signs in.
+      - *lockfile
 
       - name: Sign in as the GitHub App
         id: app
-        if: steps.apply.outputs.apply == 'ok'
+        if: steps.apply.outputs.apply == 'ok' && needs[env.CHECK_JOB].outputs.result == 'pass'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ inputs.app-client-id }}
@@ -359,10 +559,14 @@ jobs:
           MAX_TRIES: ${{ needs.scope.outputs.max-tries }}
           STOP: ${{ needs.scope.outputs.stop }}
           FAILED: ${{ needs.scope.outputs.failed }}
-          FIX_RESULT: ${{ needs.fix.result }}
-          PATCH: ${{ needs.fix.outputs.patch }}
-          SUMMARY: ${{ needs.fix.outputs.summary }}
-          COST: ${{ needs.fix.outputs.cost }}
+          JOBS: ${{ join(needs.*.result, ' ') }}
+          CHANGED: ${{ needs[env.EDIT_JOB].outputs.changed }}
+          PATCH: ${{ needs[env.EDIT_JOB].outputs.patch }}
+          SUMMARY: ${{ needs[env.EDIT_JOB].outputs.summary }}
+          COSTS: ${{ join(needs.*.outputs.cost, ' ') }}
+          CHECK_RESULT: ${{ needs[env.CHECK_JOB].outputs.result }}
+          PASSED: ${{ needs[env.CHECK_JOB].outputs.passed }}
+          STILL_FAILING: ${{ needs[env.CHECK_JOB].outputs.failed }}
           APPLY: ${{ steps.apply.outputs.apply }}
           REASON: ${{ steps.apply.outputs.reason }}
           LOOK: ${{ steps.apply.outputs.look }}

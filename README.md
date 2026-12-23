@@ -44,7 +44,7 @@ flowchart TD
     direction TB
     a1("🤖 planned: the agent posts the deployment plan<br/>before coding; the review checks the pull request against it")
     a2("🤖 in use: coding agents write the code<br/>planned: each written rule becomes a CI check")
-    a3("🤖 built: AI fixer repairs red Dependabot pull requests<br/>and pushes, at most 3 tries · a person merges")
+    a3("🤖 built: AI fixer repairs red Dependabot pull requests:<br/>lint, typecheck, test and build judge each edit before the push,<br/>at most 3 tries · a person merges")
     a4("🤖 built: AI review loop, required by gate<br/>blocks: back to draft with findings, the agent fixes and pushes<br/>passes: marked ready · 5 blocks in a row: a person decides")
     a5("🤖 built: a passing review turns on auto-merge<br/>(critical pull requests: a person merges)")
     a6("🤖 planned: on-call agent watches after a merge at night<br/>and opens the smallest revert first")
@@ -855,7 +855,12 @@ What it does not stop:
 
 ### `ai-fixer.yml` (experimental)
 
-A Dependabot pull request that breaks something stays red until someone looks at it. With the fixer on, an AI looks first: it reads the failed CI log, corrects the code and pushes, and CI runs again. If CI is still red, it tries again from the new log. After three tries, or as soon as it finds nothing it may fix, it says why on the pull request, adds the label `needs-human` and stops. It never merges, and it is off by default.
+A Dependabot pull request that breaks something stays red until someone looks at it. With the fixer on, the repository's own tools and an AI work on it first, in two loops:
+
+1. **The tools.** `lint`, `typecheck`, `test` and `build` run on the pull request, and `format` repairs what it can. If that alone makes them pass, it is the fix, and no AI starts. Otherwise the AI gets their whole output and edits the code; the same tools judge the edit, and their output goes back to the AI, for at most three rounds. Only an edit that passes them all is pushed. This loop costs no CI run.
+2. **CI.** The push starts CI again, with the longer suites and the AI review. If that is red, the first loop starts again from the new logs, for at most three tries.
+
+After that, or as soon as the AI finds nothing it may fix, the fixer says why on the pull request, adds the label `needs-human` and stops. It never merges, and it is off by default.
 
 ```mermaid
 %%{init: {"theme": "base", "themeVariables": {"fontFamily": "ui-sans-serif, system-ui, sans-serif", "lineColor": "#62748e", "primaryTextColor": "#0f172b", "edgeLabelBackground": "#f1f5f9", "clusterBkg": "#f8fafc", "clusterBorder": "#cad5e2", "titleColor": "#314158"}}}%%
@@ -867,20 +872,23 @@ flowchart TD
   subgraph wf ["ai-fixer.yml (called by cd-fixer.yml)"]
     direction TB
     scope{"scope: may it try?"}
-    scope -- yes --> read("fix, with no write access:<br/>failed logs, diff, earlier tries,<br/>packages installed but never run")
+    scope -- yes --> tools{"tools, with no secret in the job:<br/>lint · typecheck · test · build,<br/>and format if lint fails"}
+    tools -- "fail, or only CI is red" --> read("fix, with no write access:<br/>the tools' whole output, CI's logs, diff,<br/>earlier tries, packages installed but never run")
     read --> which{"CD_FIXER_COMMAND set?"}
     which -- no --> claude("Claude: file tools in the checkout only")
     which -- yes --> other("your command, with the keys<br/>of CD_FIXER_SECRETS")
-    claude --> patch("a patch and an explanation")
+    claude --> patch("an edit and an explanation")
     other --> patch
-    patch --> check{"publish, with no AI in it:<br/>is the patch allowed?"}
-    check -- yes --> push("lockfile written, label ai-fix,<br/>auto-merge off, pushed by the App")
+    patch --> judge{"check, with no secret in the job:<br/>an edit cd-kit allows?<br/>the same tools pass?"}
+    judge -- "no: the output goes back,<br/>at most 3 rounds" --> read
+    judge -- yes --> push("publish, with no AI in it: rules checked again,<br/>lockfile written, label ai-fix,<br/>auto-merge off, pushed by the App")
+    tools -- "pass once formatted: no AI" --> push
   end
 
   scope -- "a person pushed, the branch moved on,<br/>it is labelled needs-human, or no App or AI is set up" --> back(["it stands back"])
   scope -- "three fixes, still red" --> human
   patch -- "it changed nothing" --> human
-  check -- "no: a workflow, a test skipped,<br/>a new package, deploy settings, …" --> human
+  judge -- "still no after round 3" --> human
   push --> ci{"CI runs on the fix"}
   ci -- "red again" --> red
   ci -- green --> person(["a person reads it and merges"])
@@ -892,16 +900,18 @@ flowchart TD
   classDef deploy fill:#d0fae5,stroke:#009966,color:#004f3b
   classDef refused fill:#ffe4e6,stroke:#ec003f,color:#8b0836
   class red,off,back event
-  class on,scope,which,check,ci decision
+  class on,scope,tools,which,judge,ci decision
   class read,claude,other,patch,push ci
   class person deploy
   class human refused
 ```
 
 - **Which pull requests.** Dependabot's, from this repository, into the production branch, red on their newest commit. If anyone else pushed a commit to the branch, the fixer leaves it to them; merging the base branch in is fine. cd-kit's own update pull requests are never touched.
-- **What the AI gets.** The full log of each failed job, the diff without lockfiles, the pull request's text with its release notes, its own earlier fixes, and the AI review if that is what blocked. The updated packages are installed for it to read, with their install scripts off. None of their code runs next to the AI's login. CI is what runs it.
-- **What a fix may change.** A fixed script checks the patch, not the AI. It refuses a patch that touches `.github/`, agent instructions, wrangler and other deploy settings, migrations and SQL, environment files, or package manager and git settings; that deletes or skips a test or adds an ignore comment; that adds a package or changes anything in `package.json` but versions; or that is larger than 20 files or 400 lines. A refused patch is not pushed. It is shown in the comment, for a person to take over. cd-kit writes the lockfile itself.
-- **Who may do what.** The job with the AI has no write access and never sees the App's key. The job that pushes has no AI in it and treats the patch as untrusted.
+- **The tools.** The same `package.json` scripts CI runs, in the same order (`lint`, `typecheck`, `test`, `build`), with the same install and the same repository variables; the ones a repository does not have are skipped. All of them run, where CI stops at the first that fails, so every error shows at once. When `lint` fails, `format` runs, and is kept only if `lint` passes then. Each script is stopped after 15 minutes. The suites in `CD_TEST_SCRIPTS` stay with CI.
+- **What the AI gets.** The whole output of those tools, the full log of each failed CI job, the diff without lockfiles, the pull request's text with its release notes, its own earlier edits, and the AI review if that is what blocked. The updated packages are installed for it to read, with their install scripts off.
+- **Where the packages' code runs.** Only in the jobs with the tools. They hold no secret and cannot write to the repository, and [`cache-mode: none`](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#cache-mode) keeps them away from the caches that `main`'s runs read. It never runs next to the AI's login: a bad package version could take it. That is why the AI does not start the tools itself.
+- **What a fix may change.** A fixed script checks the patch, not the AI. It refuses a patch that touches `.github/`, agent instructions, wrangler and other deploy settings, migrations and SQL, environment files, or package manager and git settings; that deletes or skips a test or adds an ignore comment; that adds a package or changes anything in `package.json` but versions; or that is larger than 20 files or 400 lines. A refusal goes back to the AI like a failed tool. If the last round is refused or still fails, nothing is pushed, and the comment shows the edit for a person to take over. cd-kit writes the lockfile itself.
+- **Who may do what.** The jobs with the AI have no write access and never see the App's key. The job that pushes has no AI in it and treats the edit as untrusted: it checks the rules once more.
 - **A person merges.** Before it pushes, the fixer turns auto-merge off and adds the label `ai-fix`. `dependabot-auto-merge.yml` leaves a pull request with that label alone, and the AI review counts it as critical. If Dependabot later replaces the branch, the label stays; remove it to let auto-merge work again.
 - **Its memory.** Each try is one comment written by `github-actions`; its first line records the commit and the try. Comments by anyone else do not count. Removing `needs-human` starts the tries again.
 - **When the fixer itself fails** (no login, no quota, a crash), its run is red in the Actions tab, and the pull request gets no comment and no label. Re-run it.
@@ -912,11 +922,11 @@ To turn it on, run `install.sh --fixer`. It writes `cd-fixer.yml` and sets `CD_F
 2. For Claude, add the repository secret `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) or `ANTHROPIC_API_KEY`. The API key wins when both are set. Any other AI: see below.
 3. Merge `cd-fixer.yml` into the production branch; GitHub starts it only from there. To try it on a pull request that is already red: `gh workflow run cd-fixer.yml -f pull-request=<number>`.
 
-Each comment names the cost of its try at API prices, when the AI reports one. One try with Claude stops at $5.
+Each comment names the cost of its try at API prices, when the AI reports one, and links to the run with all output. One round with Claude stops at $2, so a try costs at most $6. What the tools print is all the AI sees, so let them print everything: some linters cut their output (Biome needs `--max-diagnostics=none`).
 
 #### Another AI
 
-Claude is the default, not a requirement. Choosing which pull request, gathering the logs, checking the patch, counting tries, pushing and commenting are cd-kit's, and the same for every AI. To use another one, set two things on the repository:
+Claude is the default, not a requirement. Choosing which pull request, gathering the logs, running the tools, checking the edit, counting rounds and tries, pushing and commenting are cd-kit's, and the same for every AI. To use another one, set two things on the repository:
 
 - the variable `CD_FIXER_COMMAND`: the shell command that starts it;
 - the secret `CD_FIXER_SECRETS`: a JSON object **on one line** with its keys. The command gets them as environment variables, and nothing else in cd-kit does. It gets no GitHub token and not Claude's login.
@@ -931,7 +941,7 @@ The command is any program that keeps this contract:
 | | |
 | --- | --- |
 | It starts in | a checkout of the pull request, packages installed |
-| `CD_FIXER_PROMPT_FILE` | the task, as text; it names the log and diff files to read |
+| `CD_FIXER_PROMPT_FILE` | the task, as text; it names the log and diff files to read. A later round is a new start: the edit so far is in the files, and the prompt says what failed |
 | `CD_FIXER_MODEL` | the repository variable of that name, or empty |
 | It answers by | editing files in that folder; changing nothing means "a person has to decide" |
 | `CD_FIXER_SUMMARY_FILE` | where it writes its last message, which goes into the comment |
@@ -955,7 +965,7 @@ Optional repository variables: `CD_FIXER_COMMAND`, `CD_FIXER_MODEL`, `CD_FIXER_M
 | `node-version-file` | | file that names the Node.js version; empty: 24 |
 | `command` | | another AI instead of Claude |
 | `model` | `opus` for Claude | passed on as `CD_FIXER_MODEL` |
-| `max-tries` | `3` | fixes pushed in a row before `needs-human`, 1 to 10 |
+| `max-tries` | `3` | fixes pushed in a row before `needs-human`, 1 to 10; each has at most three rounds with the tools |
 | `app-client-id` | | client ID of the repository's App |
 
 | Secret | Needed | |
