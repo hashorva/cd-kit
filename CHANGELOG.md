@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.19.0 (2026-12-24)
+
 - Added (experimental): the features page (`CD_FLAGS_PANEL`, input `panel`). A small Worker behind Cloudflare Access lists the features behind a flag, and a person turns one on for their own browser and tries it on the production site. Who has a feature is asked from Flagship each time the page is opened, with a token that can only read (`CD_FLAGS_READ_TOKEN`); the page says when, has a button to ask again, and shows no older state when Flagship doesn't answer. Each feature also shows its labels, milestone, epic, pull requests, history, what it waits for, and how often its new version was shown (the last needs Account Analytics Read on the page's token). There are filters, a timeline and a map.
 - Added (experimental): `install.sh --flags` also writes `cd-kit/features.ts`, the code with which every Worker reads a flag and the choice made on the features page, and `.agents/skills/cd-kit-flags/SKILL.md`, a short guide for AI agents, with a link in `.claude/skills` where the repository uses Claude Code. Update pull requests keep both current, so they no longer change only `.github/workflows`.
 - Added (experimental): a page that depends on a flag is never cached, for testers and users alike. `withFeatures` of `cd-kit/features.ts` is the only way to ask for a flag and sets the headers, and the check of a pull request fails for code that asks Flagship itself.
