@@ -2,7 +2,7 @@
 // Flagship that evaluates the rules it is given. What a story asks is who sees the feature.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -209,8 +209,8 @@ test("a flag's rules read back as they were written, and foreign ones as unknown
 });
 
 test("the check of a pull request", () => {
-	const found = (body, { flags = { checkout: FLAG }, before = {}, issue = "open", used = true, type = "User" } = {}) =>
-		problems({ pr: { body, user: { type } }, registry: { flags, errors: [] }, before, issues: new Map(issue ? [[12, issue]] : []), used: () => used }).join("\n");
+	const found = (body, { flags = { checkout: FLAG }, before = {}, issue = "open", used = true, direct, type = "User" } = {}) =>
+		problems({ pr: { body, user: { type } }, registry: { flags, errors: [] }, before, issues: new Map(issue ? [[12, issue]] : []), used: () => used, direct }).join("\n");
 	assert.equal(found("Part of #12\nFlag: checkout"), "");
 	assert.equal(found("Flag: none, a fix for a crash"), "");
 	assert.match(found("no line"), /needs a line "Flag: <name>"/);
@@ -221,6 +221,8 @@ test("the check of a pull request", () => {
 	assert.match(found("Flag: checkout", { issue: null }), /#12 does not exist/);
 	assert.match(found("Flag: checkout", { used: false }), /no code reads it/);
 	assert.equal(found("Closes #12\nFlag: checkout", { flags: {}, before: { checkout: FLAG } }), "", "the pull request that removes the flag");
+	assert.match(found("Flag: checkout", { direct: ["src/index.ts"] }), /^src\/index\.ts asks Flagship itself\. Use withFeatures of cd-kit\/features\.ts/);
+	assert.match(found("Bump x", { type: "Bot", direct: ["a.ts"] }), /asks Flagship itself/, "a bot changes code too");
 	assert.equal(found("Bump x from 1 to 2", { type: "Bot" }), "", "bots write no Flag line");
 	assert.match(found("Bump x", { type: "Bot", issue: "closed" }), /is closed/);
 });
@@ -707,9 +709,21 @@ test("the check, on a real checkout", async () => {
 		child.on("close", (code) => resolve({ code, out }));
 	});
 	assert.match((await run()).out, /no code reads it/, "the README and flags.json are not code");
-	writeFileSync(join(repo, "app.ts"), 'if (await env.FLAGS.getBooleanValue("checkout", false, who)) {}');
+	const inOrder = { code: 0, out: "Feature flags are in order.\n" };
+	mkdirSync(join(repo, "cd-kit"));
+	writeFileSync(join(repo, "cd-kit/features.ts"), "return await flags.getBooleanValue(name, false, {});");
+	writeFileSync(join(repo, "app.ts"), 'if (await isOn("checkout", visitor)) {}');
+	writeFileSync(join(repo, "app.test.ts"), "const flags = { getBooleanValue: mock.fn(async () => true) }; flags.getBooleanValue.mock.callCount();");
 	git("add", ".");
-	assert.deepEqual(await run(), { code: 0, out: "Feature flags are in order.\n" });
+	assert.deepEqual(await run(), inOrder, "the installed code asks Flagship, and a test may stand in for it");
+	for (const call of ['env.FLAGS.getBooleanValue("checkout", false, who)', "client.getObjectDetails<Checkout>(name, {})", "env.FLAGS\n\t.getStringValue ('checkout', '')"]) {
+		writeFileSync(join(repo, "app.ts"), `/* checkout */ await ${call};`);
+		const { code, out } = await run();
+		assert.equal(code, 1, call);
+		assert.match(out, /::error title=Feature flags::app\.ts asks Flagship itself/);
+	}
+	writeFileSync(join(repo, "app.ts"), 'if (await isOn("checkout", visitor)) {}');
+	assert.deepEqual(await run(), inOrder);
 	issue = { state: "open", pull_request: {} };
 	assert.match((await run()).out, /#12 does not exist/, "a pull request is not an issue");
 	issue = { state: "open" };

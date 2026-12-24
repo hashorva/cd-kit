@@ -39,6 +39,10 @@ import { DEPLOY_STEPS, didStep } from "./trial.mjs";
 export { REMOVE_AFTER, settle, stageOf };
 
 export const FILE = "flags.json";
+/** The code that install.sh --flags writes. Only this file may ask Flagship. */
+const CODE = "cd-kit/features.ts";
+/** A call of the binding, or of an OpenFeature client. A stand-in in a test defines these and calls nothing. */
+const ASKS = "\\.get(Boolean|String|Number|Object)(Value|Details)[[:space:]]*[<(]";
 /** The comments that count as cd-kit's own. Anyone can write the marker; only this login posts it. */
 const SELF = "github-actions[bot]";
 /** Days off before a reminder: code nobody uses is inventory (ch. 3, "Hiding Work in Progress"). */
@@ -221,7 +225,7 @@ export function readMarks(comments) {
 // --- check ----------------------------------------------------------------------------
 
 /** Problems of a pull request. `issues` maps an issue number to its state, `used` says whether code names a flag. */
-export function problems({ pr, registry, before, issues, used }) {
+export function problems({ pr, registry, before, issues, used, direct = [] }) {
 	const { flags, errors } = registry;
 	const found = [...errors];
 	for (const [name, { issue }] of Object.entries(flags)) {
@@ -230,6 +234,7 @@ export function problems({ pr, registry, before, issues, used }) {
 		if (!used(name)) found.push(`flag ${name}: no code reads it. Read it where the new behaviour starts, or remove it from ${FILE}`);
 		if (closes(pr.body).includes(issue)) found.push(`merging this would close #${issue}, the issue of flag ${name}. Write "Part of #${issue}": the test and the release happen there`);
 	}
+	for (const file of direct) found.push(`${file} asks Flagship itself. Use withFeatures of ${CODE}: it keeps an answer that depends on a flag out of every cache, so that users never get a tester's page`);
 	if (pr.user?.type === "Bot") return found;
 	const { names, none, reason } = readFlagLine(pr.body);
 	if (none && !reason) found.push('say why after "Flag: none", for example "Flag: none, a fix users should get at once"');
@@ -256,12 +261,14 @@ async function runCheck(env) {
 		const found = await retry(() => gh.request("GET", `${repo}/issues/${issue}`)).catch(missing);
 		if (found && !found.pull_request) issues.set(issue, found.state);
 	}
-	const used = (name) => {
-		const { status, stderr } = spawnSync("git", ["grep", "-q", "-F", "-e", name, "--", ".", `:!${FILE}`, ":!*.md"], { cwd: env.REPO_DIR, encoding: "utf8" });
-		if (status > 1) throw new Error(`git grep: ${stderr.trim()}`);
-		return status === 0;
+	const grep = (...args) => {
+		const { status, stdout, stderr } = spawnSync("git", ["grep", ...args, "--", ".", `:!${FILE}`, ":!*.md", `:!${CODE}`], { cwd: env.REPO_DIR, encoding: "utf8" });
+		if (status !== 0 && status !== 1) throw new Error(`git grep: ${stderr?.trim()}`);
+		return stdout.split("\0").filter(Boolean);
 	};
-	const found = problems({ pr, registry, before: base ? parseRegistry(base).flags : {}, issues, used });
+	const used = (name) => grep("-l", "-z", "-F", "-e", name).length > 0;
+	const direct = grep("-l", "-z", "-E", "-e", ASKS);
+	const found = problems({ pr, registry, before: base ? parseRegistry(base).flags : {}, issues, used, direct });
 	for (const problem of found) console.log(`::error title=Feature flags::${problem}`);
 	if (found.length > 0) process.exitCode = 1;
 	else console.log("Feature flags are in order.");

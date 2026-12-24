@@ -1001,7 +1001,7 @@ The percentage can also be moved in the Cloudflare dashboard, on the flag's last
 %%{init: {"theme": "base", "themeVariables": {"fontFamily": "ui-sans-serif, system-ui, sans-serif", "lineColor": "#62748e", "primaryTextColor": "#0f172b", "edgeLabelBackground": "#f1f5f9", "clusterBkg": "#f8fafc", "clusterBorder": "#cad5e2", "titleColor": "#314158"}}}%%
 flowchart TD
   issue(["an issue for one feature"]) --> first("first pull request, as the installed guide says:<br/>the flag in flags.json, one check of it in the Worker,<br/>the line “Flag: new-checkout”")
-  first --> check{"check, on each pull request:<br/>is the flag known, read by the code,<br/>and its issue open?"}
+  first --> check{"check, on each pull request:<br/>is the flag known, read through<br/>cd-kit/features.ts, and its issue open?"}
   check -- no --> first
   check -- "yes, then CI and review" --> deploy("merge and deploy to the real site:<br/>the flag is created if it is new,<br/>off for users")
   deploy --> ask("cd-kit comments on the issue:<br/>ready to test in production, at this address")
@@ -1047,16 +1047,23 @@ flowchart TD
 and checks it **once**, where the new behaviour starts: a route, a page, a button. What lies behind it needs no check of its own.
 
 ```ts
-import { chosenFeatures, isOn, keepPrivate } from "../cd-kit/features"; // written by install.sh --flags
+import { withFeatures } from "../cd-kit/features"; // written by install.sh --flags
 
-// What this browser turned on for itself on the features page. Nothing, for every user.
-const chosen = await chosenFeatures(request, FEATURES_PUBLIC_KEY);
-
-const response = (await isOn(env.FLAGS, "new-checkout", { chosen, visitorId }))
-  ? await newCheckout(request, env)
-  : await checkout(request, env);
-return keepPrivate(response, chosen); // no cache may give a tester's page to users
+export default {
+  // Around the whole fetch, once. isOn also knows what this browser turned on for itself on the features page.
+  fetch: (request, env) =>
+    withFeatures(request, { flags: env.FLAGS, publicKey: FEATURES_PUBLIC_KEY }, async (isOn) =>
+      (await isOn("new-checkout", visitorId)) ? newCheckout(request, env) : checkout(request, env),
+    ),
+};
 ```
+
+**A page that depends on a flag is never cached, whoever it is for.** A cache would give a tester's page to users, or the page of the 10% to everyone, and it would answer without asking the flag, so that `/flag off` comes late. `withFeatures` sends every answer for which `isOn` was called with `Cache-Control: private, no-store`, and removes the headers that Cloudflare's cache or another one follows first (`Cloudflare-CDN-Cache-Control`, `CDN-Cache-Control`, `Surrogate-Control`). A page that asks for no flag keeps the cache it has. Two things follow:
+
+- **Ask before the page starts.** Once an answer has left, for example while a page is streamed, `isOn` says no and writes an error to the Worker's log, because the page may already be in a cache.
+- **Nothing else asks Flagship.** The check of a pull request fails for code that calls the binding itself. What it can't see is code that puts such a page into a cache by hand (`caches.default`, KV), or changes the headers later. The book asks to look at every point between the visitor and the server where something may be cached (ch. 5, "Invalidation of Client-Side Caches").
+
+While a flag exists, its pages cost a run of the Worker for each visit. That ends with the pull request that removes the flag.
 
 **AI agents** find all of this in `.agents/skills/cd-kit-flags/SKILL.md`, a short guide that `install.sh --flags` writes: when a change needs a flag, how to add, test, fix and remove it, and which comments they may not write. Codex and Cursor read skills from there, and Claude Code through a link in `.claude/skills`. Update pull requests keep the guide and `cd-kit/features.ts` current, so nobody copies either by hand. Don't edit them: rules of your own belong in the repository's agent instructions.
 

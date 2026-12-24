@@ -30,15 +30,16 @@ One feature has one flag and one open issue of its own. Cloudflare Flagship is t
 3. Ask for the flag **once**, where the new behaviour starts, with `cd-kit/features.ts`:
 
    ```ts
-   import { chosenFeatures, isOn, keepPrivate } from "<path to>/cd-kit/features";
+   import { withFeatures } from "<path to>/cd-kit/features";
 
-   const chosen = await chosenFeatures(request, FEATURES_PUBLIC_KEY); // once for each request
-   const response = (await isOn(env.FLAGS, "new-checkout", { chosen, visitorId }))
-     ? await newCheckout(request, env)
-     : await checkout(request, env);
-   return keepPrivate(response, chosen);
+   // Around the Worker's whole fetch, once. Pass isOn on to the code that needs it.
+   return withFeatures(request, { flags: env.FLAGS, publicKey: FEATURES_PUBLIC_KEY }, async (isOn) =>
+     (await isOn("new-checkout", visitorId)) ? newCheckout(request, env) : checkout(request, env),
+   );
    ```
 
+   - **An answer that depends on a flag is never cached**, for testers and users alike: a cache would give a tester's page to users. `withFeatures` sees to the headers of every answer for which `isOn` was called. Never call `env.FLAGS` yourself (the check of the pull request fails), never change the cache headers after it, and never put such an answer, or a part of it, into a cache by hand (`caches.default`, KV, a variable of the module).
+   - Ask before the page starts. `isOn` says no once the answer has left, for example from a component that is rendered while the page is streamed.
    - `env.FLAGS` is the Flagship binding. The features page shows the public key at its end; it is not a secret.
    - `visitorId` must be the same on every visit of a person, because a percentage follows it.
    - Every Worker asks Flagship itself. Never pass an answer on to another service: it goes stale, and the page and the API then disagree.

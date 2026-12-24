@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { chosenFeatures, COOKIE, isOn, keepPrivate } from "../app/features.ts";
+import { chosenFeatures, COOKIE, withFeatures } from "../app/features.ts";
 import { audience, locked } from "../panel/model.mjs";
 import { backTo, handle, sign } from "../panel/worker.mjs";
 import { address, build, content, workerName } from "./panel.mjs";
@@ -51,22 +51,63 @@ test("nobody else can make one, and it ends", async () => {
 	assert.deepEqual(await chosen(""), []);
 });
 
-test("the application asks Flagship as a tester only for what was chosen, and no answer means off", async () => {
+/** A page of an application. It wants to be in every cache, and says which flags it asked. */
+const CACHED = { "cache-control": "public, max-age=60", "cdn-cache-control": "max-age=60", "cloudflare-cdn-cache-control": "max-age=60", "surrogate-control": "max-age=60", etag: "x" };
+const app = async (names, { flags, cookie = "", status = 201, late } = {}) => {
 	const asked = [];
-	const flags = { getBooleanValue: async (name, fallback, context) => (asked.push([name, fallback, context]), context.tester) };
-	const who = { chosen: new Set(["checkout"]), visitorId: "v1" };
-	assert.equal(await isOn(flags, "checkout", who), true);
-	assert.equal(await isOn(flags, "hero", who), false);
+	flags ??= { getBooleanValue: async (name, fallback, context) => (asked.push([name, fallback, context]), context.tester) };
+	const response = await withFeatures(ask(cookie), { flags: flags === "none" ? undefined : flags, publicKey: KEY.x }, async (isOn) => {
+		const on = [];
+		for (const name of names) if (await isOn(name, "v1")) on.push(name);
+		late?.(isOn);
+		return new Response(on.join(), { status, headers: CACHED });
+	});
+	const headers = Object.fromEntries(response.headers);
+	return { asked, headers, status: response.status, text: await response.text(), cache: Object.keys(headers).filter((name) => /cache|surrogate/.test(name)).map((name) => headers[name]) };
+};
+
+test("the application asks Flagship as a tester only for what was chosen, and no answer means off", async () => {
+	const cookie = `${COOKIE}=${await sign(["checkout"], KEY, Date.now())}`;
+	const { asked, text } = await app(["checkout", "hero"], { cookie });
 	assert.deepEqual(asked, [["checkout", false, { tester: true, targetingKey: "v1" }], ["hero", false, { tester: false, targetingKey: "v1" }]]);
-	assert.equal(await isOn({ getBooleanValue: async () => { throw new Error("down"); } }, "checkout", who), false);
-	assert.equal(await isOn(undefined, "checkout", who), false, "a Worker without the binding");
+	assert.equal(text, "checkout");
+	for (const flags of [{ getBooleanValue: async () => { throw new Error("down"); } }, "none"]) {
+		const { text: nothing, cache } = await app(["checkout"], { cookie, flags });
+		assert.deepEqual([nothing, cache], ["", ["private, no-store"]], "a page that could not ask is as little for a cache");
+	}
 });
 
-test("a page made for one browser stays out of every cache", async () => {
-	const response = () => new Response("page", { status: 201, headers: { "cache-control": "public, max-age=60", etag: "x" } });
-	const mine = keepPrivate(response(), new Set(["checkout"]));
-	assert.deepEqual([mine.status, mine.headers.get("cache-control"), mine.headers.get("etag"), await mine.text()], [201, "private, no-store", "x", "page"]);
-	assert.equal(keepPrivate(response(), new Set()).headers.get("cache-control"), "public, max-age=60");
+test("a page that depends on a flag is never cached, whoever it is for", async () => {
+	const everyone = { getBooleanValue: async () => true };
+	const nobody = { getBooleanValue: async () => false };
+	const cookie = `${COOKIE}=${await sign(["checkout"], KEY, Date.now())}`;
+	for (const [who, options] of [["a tester", { cookie }], ["a user without it", {}], ["a user of the 10%", { flags: everyone }], ["a user, before its release", { flags: nobody }]]) {
+		const { cache, headers, status } = await app(["checkout"], options);
+		assert.deepEqual([cache, headers.etag, status], [["private, no-store"], "x", 201], who);
+	}
+	assert.deepEqual((await app(["checkout"], { status: 200 })).status, 200);
+});
+
+test("a page that asks for no flag keeps its cache, also for a tester", async () => {
+	const { headers, asked } = await app([], { cookie: `${COOKIE}=${await sign(["checkout"], KEY, Date.now())}` });
+	assert.deepEqual([asked, headers["cache-control"], headers["cdn-cache-control"]], [[], "public, max-age=60", "max-age=60"]);
+});
+
+test("whoever asks first when the page has already left gets the old version", async (t) => {
+	const said = t.mock.method(console, "error", () => {});
+	let isOnLater;
+	const everyone = { getBooleanValue: async () => true };
+	const { headers } = await app([], { flags: everyone, late: (isOn) => (isOnLater = isOn) });
+	assert.equal(await isOnLater("checkout", "v1"), false, "the page may be in a cache by now");
+	assert.equal(headers["cache-control"], "public, max-age=60");
+	assert.match(said.mock.calls[0].arguments[0], /"checkout" was asked for after the answer had left/);
+	await app(["hero"], { flags: everyone, late: (isOn) => (isOnLater = isOn) });
+	assert.equal(await isOnLater("checkout", "v1"), true, "a page that asked in time is in no cache");
+	assert.equal(said.mock.callCount(), 1);
+});
+
+test("an error of the application stays its own", async () => {
+	await assert.rejects(withFeatures(ask(""), { flags: undefined, publicKey: KEY.x }, () => { throw new Error("mine"); }), /mine/);
 });
 
 // --- the page ---------------------------------------------------------------------------
