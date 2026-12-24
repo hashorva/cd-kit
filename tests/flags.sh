@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests for the feature flags: scripts/flags.mjs and flagship.mjs (the rules, and whole stories against
-# a fake GitHub and a fake Flagship), and the shape of flags.yml and templates/cd-flags.yml: what starts
-# them, what they may write, and that a pull request never comes near the token.
+# a fake GitHub and a fake Flagship), the features page (panel-data.mjs, panel.mjs, panel/, app/features.ts),
+# and the shape of flags.yml and templates/cd-flags.yml: what starts them, what they may write, and that a pull
+# request never comes near the token.
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -14,8 +15,10 @@ check() { local n=$1; shift; if "$@"; then pass "$n"; else fail "$n"; fi; }
 
 node --test scripts/flags.test.mjs >"$work/unit.log" 2>&1 &
 unit=$!
+node --test scripts/panel.test.mjs scripts/panel-data.test.mjs panel/page.test.mjs >"$work/panel.log" 2>&1 &
+panel=$!
 
-python3 -I - .github/workflows/flags.yml templates/cd-flags.yml "$work/settings.sh" scripts/flags.mjs scripts/flagship.mjs <<'PY' || fails=$((fails + 1))
+python3 -I - .github/workflows/flags.yml templates/cd-flags.yml "$work/settings.sh" scripts/flags.mjs scripts/flagship.mjs scripts/panel.mjs "$work/page.sh" <<'PY' || fails=$((fails + 1))
 import json, re, sys, yaml
 
 fails = 0
@@ -64,16 +67,24 @@ check("one run at a time, never cut off", run["concurrency"] == {"group": "cd-fl
 steps = [s for j in jobs.values() for s in j["steps"]]
 kits = [s for s in steps if s.get("with", {}).get("path") == ".cd-kit"]
 check("cd-kit's scripts are the ones of this version", len(kits) == 2 and all(s["with"]["ref"] == "${{ job.workflow_sha }}" for s in kits))
+check("they are all there: every folder that a script reads from", all(set(s["with"]["sparse-checkout"].split()) == {"scripts", "panel", "app"} for s in kits))
 check("no checkout keeps its token", all(s["with"]["persist-credentials"] is False for s in steps if "checkout@" in s.get("uses", "")))
 branch = [s for s in run["steps"] if s.get("with", {}).get("path") == "repo"][0]["with"]
 check("flags.json comes from the production branch, and nothing else does", branch["ref"] == "${{ inputs.production-branch }}" and branch["sparse-checkout"] == "/flags.json")
-check("nothing of the repository runs", all(re.fullmatch(r"node \.cd-kit/scripts/flags\.mjs (check|run)", line.strip())
+check("nothing of the repository runs", all(re.fullmatch(r"node \.cd-kit/scripts/(flags\.mjs (check|run)|panel\.mjs)|npm install --prefix \"\$TOOLS\" --ignore-scripts --no-audit --no-fund wrangler@\d+\.\d+\.\d+", line.strip())
       for s in steps for line in s.get("run", "").splitlines() if re.match(r"\s*(node|npm|bun|npx|bash|sh)\b", line)))
 check("what people write never reaches a shell", not any("${{" in s.get("run", "") for s in steps))
 env = [s for s in run["steps"] if "FLAGS_TOKEN" in s.get("env", {})]
 check("one step holds the token, and has all the script reads", len(env) == 1
       and set(re.findall(r"env\.([A-Z_]+)", scripts)) - {"GITHUB_REPOSITORY", "GITHUB_API_URL", "GITHUB_STEP_SUMMARY", "CLOUDFLARE_API_URL", "TODAY", "PR"} <= set(env[0]["env"]))
+page = run["steps"][-2:]
+check("the features page is off by default, and does not wait for flags that failed", all(s["if"] == "${{ !cancelled() && inputs.panel != '' }}" for s in page))
+check("wrangler is installed without a secret, and only its deploy has the token",
+      "secrets." not in json.dumps(page[0]) and [s["name"] for s in run["steps"] if "CLOUDFLARE_API_TOKEN" in s.get("env", {})] == [page[1]["name"]])
+check("the page reads what the flags step wrote", page[1]["env"]["FEATURES"] == env[0]["env"]["FEATURES"] and page[1]["env"]["PANEL"] == env[0]["env"]["PANEL"] == "${{ inputs.panel }}")
+check("its deploy has all the script reads", set(re.findall(r"env\.([A-Z_]+)", open(sys.argv[6]).read())) - {"GITHUB_REPOSITORY", "CLOUDFLARE_API_URL"} <= set(page[1]["env"]))
 open(sys.argv[3], "w").write(env[0]["run"])
+open(sys.argv[7], "w").write(page[1]["run"])
 sys.exit(1 if fails else 0)
 PY
 
@@ -95,6 +106,27 @@ check "with all of them it starts" test "$out" = "started .cd-kit/scripts/flags.
 out=$(settings gone FLAGS_APP=a FLAGS_TOKEN=t CLOUDFLARE_ACCOUNT_ID=c 2>&1) || true
 check "a flags.json that was deleted still starts it, to say so on the issues" test "$out" = "started .cd-kit/scripts/flags.mjs run"
 
+# --- the step that deploys the features page -------------------------------------
+page() { # name, environment...
+  local dir="$work/page-$1"; shift
+  mkdir -p "$dir/bin" "$dir/tools/node_modules/.bin"
+  # shellcheck disable=SC2016 # the stand-ins expand them, not this script
+  printf '#!/bin/sh\nmkdir -p "$OUT"; echo key >"$OUT/secrets.json"; echo "started $*"\n' >"$dir/bin/node"
+  # shellcheck disable=SC2016
+  printf '#!/bin/sh\necho "wrangler $*"; exit "${WRANGLER_FAILS:-0}"\n' >"$dir/tools/node_modules/.bin/wrangler"
+  chmod +x "$dir/bin/node" "$dir/tools/node_modules/.bin/wrangler"
+  [ "${READ:-}" != yes ] || echo '[]' >"$dir/features.json"
+  (cd "$dir" && env -i PATH="$dir/bin:$PATH" TOOLS=tools OUT=out FEATURES=features.json "$@" bash -e "$work/page.sh")
+}
+out=$(page unread CLOUDFLARE_API_TOKEN=t 2>&1) && check "flags that were not read leave the page as it is" test "$out" = "The flags were not read: the features page stays as it is."
+if out=$(READ=yes page token 2>&1); then fail "the page needs the deploy's token"; else check "the page says which token is missing" grep -qF 'the secret CLOUDFLARE_API_TOKEN' <<<"$out"; fi
+out=$(READ=yes page full CLOUDFLARE_API_TOKEN=t 2>&1) || true
+check "the page is prepared, then deployed with its key" test "$out" = "started .cd-kit/scripts/panel.mjs
+wrangler deploy --config out/wrangler.json --secrets-file out/secrets.json"
+if READ=yes page broken CLOUDFLARE_API_TOKEN=t WRANGLER_FAILS=1 >/dev/null 2>&1; then fail "a deploy that fails is an error"; else pass "a deploy that fails is an error"; fi
+check "the key never stays on the runner" test ! -e "$work/page-full/out" -a ! -e "$work/page-broken/out"
+
+if wait "$panel"; then pass "features page: $(sed -n 's/^# pass //p' "$work/panel.log") tests"; else grep -A20 '^ *not ok' "$work/panel.log" | head -80; fail "features page tests"; fi
 if wait "$unit"; then pass "flags.mjs: $(sed -n 's/^# pass //p' "$work/unit.log") tests"; else grep -A20 '^ *not ok' "$work/unit.log" | head -80; fail "flags.mjs tests"; fi
 
 [ "$fails" -eq 0 ] || { echo "$fails check(s) failed"; exit 1; }

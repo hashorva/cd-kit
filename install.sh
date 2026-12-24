@@ -107,11 +107,11 @@ Options:
                            CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY, for any other
                            CD_FIXER_COMMAND (README, Another AI). Off by default.
   --flags                  Experimental. Also write cd-flags.yml and set the repository
-                           variable CD_FLAGS=true: new code is on for testers only, and
-                           a comment on the flag's issue releases it, without a deploy.
-                           Needs a Cloudflare Flagship app (CD_FLAGS_APP), testers
-                           (CD_FLAGS_TESTERS) and a token that may write it (README,
-                           flags.yml). Off by default.
+                           variable CD_FLAGS=true: users don't see new code, a person tries
+                           it in production, and a comment on the flag's issue releases
+                           it, without a deploy.
+                           Needs a Cloudflare Flagship app (CD_FLAGS_APP) and a token
+                           that may write it (README, flags.yml). Off by default.
   --force                  Overwrite existing workflow files
   --update                 Re-render the installed cd-kit files from this release:
                            reads the pinned ref, the production branch and the
@@ -540,12 +540,15 @@ EOF
   if [ "$flags" -eq 1 ]; then
     cat >&2 <<EOF
   Feature flags (experimental): they start once cd-flags.yml is on $branch. Before that:
-     1. In the Cloudflare dashboard, create a Flagship app, and add Flagship Read and
-        Flagship Write to the token in CLOUDFLARE_API_TOKEN (or keep a token of its own
-        in the environment secret CD_FLAGS_TOKEN).
+     1. In the Cloudflare dashboard, create a Flagship app, and a token for that app only
+        with Flagship App Read and Flagship App Write. Account Analytics Read is optional,
+        for the numbers on the features page.
      2. gh variable set CD_FLAGS_APP --body <app id>
-     3. gh variable set CD_FLAGS_TESTERS --body <your user id in the application>
-     Then flags go in flags.json, and the Worker reads them (README, flags.yml).
+     3. gh secret set CD_FLAGS_TOKEN --env production
+     4. gh variable set CD_FLAGS_PANEL --body features.<your domain>
+        The first run puts the features page there. It stays closed until you choose who may
+        open it: Workers & Pages, the Worker <repository>-features, Access.
+     Then flags go in flags.json, and every Worker reads them (README, flags.yml).
 EOF
   fi
 fi

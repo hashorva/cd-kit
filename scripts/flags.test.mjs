@@ -2,14 +2,14 @@
 // Flagship that evaluates the rules it is given. What a story asks is who sees the feature.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { readFlag, rulesFor } from "./flagship.mjs";
-import { announce, answer, closes, parseCommand, parseRegistry, problems, readFlagLine, readMarks, reminder, stageOf, STAGES } from "./flags.mjs";
+import { announce, answer, closes, follow, parseCommand, parseRegistry, problems, readFlagLine, readMarks, reminder, settle, stageOf, STAGES } from "./flags.mjs";
 
 const SCRIPT = fileURLToPath(new URL("./flags.mjs", import.meta.url));
 const TODAY = "2026-03-20";
@@ -63,7 +63,7 @@ test("commands: only at the start of a comment, and nothing guessed", () => {
 
 // --- the rules ------------------------------------------------------------------------
 
-const state = (change = {}) => ({ key: "checkout", disabled: false, testers: ["zoe"], users: 0, meta: { verdict: "test", since: TODAY }, ...change });
+const state = (change = {}) => ({ key: "checkout", disabled: false, marked: true, testers: [], users: 0, meta: { verdict: "test", since: TODAY }, ...change });
 const say = (body, s, more) => answer(parseCommand(body), s, { name: "checkout", today: TODAY, ...more });
 const ok = { verdict: "ok", since: TODAY };
 
@@ -89,10 +89,9 @@ test("switching off always works, whatever happened to the flag", () => {
 			const { write } = say("/flag broken it crashes", s, { agent });
 			assert.equal(write.users, 0);
 			assert.equal(write.meta.verdict, "broken");
-			assert.equal(write.meta.live_since, undefined);
 		}
 	}
-	assert.doesNotMatch(say("/flag off", state({ disabled: true })).text, /testers still/);
+	assert.match(say("/flag off", state({ disabled: true })).text, /off for everybody.*Switch it on there when testers/);
 	assert.match(say("/flag off", state()).text, /testers still/);
 });
 
@@ -113,12 +112,28 @@ test("a flag changed by hand in the dashboard is not opened", () => {
 	}
 });
 
-test("the date it went live survives a second release and an ok, and goes with a narrower one", () => {
-	const live = state({ users: 100, meta: { ...ok, live_since: "2026-03-01" } });
-	assert.equal(say("/flag release all", live).write.meta.live_since, "2026-03-01");
-	assert.equal(say("/flag ok", live).write.meta.live_since, "2026-03-01");
-	assert.equal(say("/flag release 50", live).write.meta.live_since, undefined);
-	assert.equal(say("/flag release all", state({ meta: ok })).write.meta.live_since, TODAY);
+test("the date it went live is kept while everyone has it, however that came about", () => {
+	const since = (meta, users, disabled = false) => settle(meta, { users, disabled }, TODAY).live_since;
+	assert.equal(since({}, 100), TODAY);
+	assert.equal(since({ live_since: "2026-03-01" }, 100), "2026-03-01");
+	assert.equal(since({ live_since: "2026-03-01" }, 50), "");
+	assert.equal(since({ live_since: "2026-03-01" }, 100, true), "");
+	assert.equal(since({ live_since: "" }, 100), TODAY);
+});
+
+test("a change made in the dashboard is noticed once, and an untested release is said to be one", () => {
+	const told = (s) => follow(s, { name: "checkout", today: TODAY });
+	const seen = (change, shown, verdict = "ok") => told(state({ ...change, meta: { verdict, shown, since: "2026-03-01" } }));
+	assert.equal(seen({ users: 25 }, "25"), null);
+	assert.equal(seen({ users: null }, "0"), null);
+	assert.match(seen({ users: 25 }, "0").text, /on for 25% of users\*\*\.$/);
+	assert.match(seen({ users: 25 }, "0", "test").text, /Nobody has said yet that what is live works/);
+	assert.match(seen({ users: 100 }, "25", "broken").text, /on for everyone.*It is marked broken/);
+	assert.doesNotMatch(seen({ users: 25 }, "50", "test").text, /Nobody has said/);
+	assert.match(seen({ users: 0 }, "50").text, /off for users.*testers still have it/);
+	assert.match(seen({ users: 100, disabled: true }, "100").text, /off for everybody.*testers too/);
+	assert.equal(seen({ users: 100, disabled: true }, "disabled"), null);
+	assert.equal(seen({ users: 25 }, "0").write.users, 25, "it changes nothing about who has it");
 });
 
 test("stages", () => {
@@ -131,6 +146,7 @@ test("stages", () => {
 	assert.equal(at(100, { ...ok, live_since: "2026-03-07" }), "live");
 	assert.equal(at(100, { ...ok, live_since: "2026-03-06" }), "remove");
 	assert.equal(at(null, ok), null);
+	assert.equal(stageOf(state({ users: 100, disabled: true, meta: { ...ok, live_since: "2026-01-01" } }), TODAY), "broken");
 });
 
 test("a new pull request asks for a new test, unless everyone has the feature already", () => {
@@ -143,7 +159,9 @@ test("a new pull request asks for a new test, unless everyone has the feature al
 	assert.equal(part.write.users, 10);
 	assert.match(part.text, /The 10% of users who have the flag see it too/);
 	assert.equal(told(state({ users: 100, meta: ok })).write, undefined);
-	assert.match(told(state({ testers: [] })).text, /CD_FLAGS_TESTERS/);
+	const dark = told(state({ users: 100, disabled: true, meta: ok }));
+	assert.match(dark.text, /switched off in the \[Flagship dashboard\][\s\S]*Set its percentage there to 0 and switch it on\. As a tester, open/);
+	assert.equal(dark.write.meta.verdict, "test");
 	assert.equal(told(state({ users: null })).write, undefined);
 });
 
@@ -154,6 +172,7 @@ test("reminders: remove after two weeks, use or remove after a month, once each"
 	assert.equal(due(state({ meta: { since: "2026-02-19" } })), null);
 	assert.deepEqual([due(state({ meta: { since: "2026-02-18" } })).key, due(state({ meta: { since: "2026-01-01" } })).key], ["waiting-2026-02-18-1", "waiting-2026-01-01-2"]);
 	assert.equal(due(state({ users: 10, meta: { since: "2026-01-01" } })), null);
+	assert.match(due(state({ users: 100, disabled: true, meta: { since: "2026-01-01", live_since: "2025-12-01" } })).key, /^waiting/);
 });
 
 test("only cd-kit's own comments count as marks", () => {
@@ -169,17 +188,22 @@ test("a flag's rules read back as they were written, and foreign ones as unknown
 	for (const testers of [[], ["zoe"], ["zoe", "max"]]) {
 		for (const users of [0, 1, 50, 100]) {
 			const back = readFlag(stored(rulesFor({ testers, users })));
-			assert.deepEqual([back.testers, back.users], [testers, users]);
+			assert.deepEqual([back.marked, back.testers, back.users], [true, testers, users]);
 		}
 	}
-	const [mine, open] = rulesFor({ testers: ["zoe"], users: 10 });
+	const [mark, mine, open] = rulesFor({ testers: ["zoe"], users: 10 });
 	const country = { priority: 3, conditions: [{ attribute: "country", operator: "equals", value: "IT" }], serve_variation: "on" };
-	assert.equal(readFlag(stored([mine, open, country])).users, null);
-	assert.equal(readFlag(stored([mine, { ...country, priority: 2 }])).users, null);
+	assert.equal(readFlag(stored([mark, mine, open, { ...country, priority: 4 }])).users, null);
+	assert.equal(readFlag(stored([mark, mine, country])).users, null);
 	assert.equal(readFlag(stored([{ ...open, serve_variation: "off" }])).users, null);
-	assert.equal(readFlag(stored([], { default_variation: "on" })).users, null);
+	assert.equal(readFlag(stored([mark, open], { default_variation: "on" })).users, null);
+	assert.equal(readFlag(stored([{ ...mark, rollout: { percentage: 50 } }, open])).users, null);
+	assert.equal(readFlag(stored([{ ...mark, conditions: [{ attribute: "tester", operator: "equals", value: false }] }, open])).marked, false);
+	assert.equal(readFlag(stored([mark, { ...open, rollout: undefined }])).users, 100, "a rollout removed in the dashboard");
+	const finished = readFlag(stored([], { default_variation: "on", enabled: false }));
+	assert.deepEqual([finished.users, finished.disabled], [100, false], "on by default: everyone, whatever the switch says");
 	assert.equal(readFlag(stored([], { variations: { on: false, off: true } })).users, null);
-	assert.equal(readFlag(stored([open, mine])).users, 10, "the order is the priority, not the position");
+	assert.equal(readFlag(stored([open, mine, mark])).users, 10, "the order is the priority, not the position");
 	assert.equal(readFlag(stored([], { enabled: false })).disabled, true);
 });
 
@@ -210,6 +234,7 @@ function evaluate(flag, context) {
 	if (!flag) return false;
 	const matches = ({ attribute, operator, value }) => {
 		if (!(attribute in context)) return false;
+		if (operator === "equals") return value === context[attribute];
 		assert.equal(operator, "in");
 		return value.includes(context[attribute]);
 	};
@@ -224,16 +249,22 @@ function evaluate(flag, context) {
 }
 
 /** A repository with one flag, its issue, a deployed main and a Flagship app. */
-async function world({ registry = REGISTRY, testers = "zoe" } = {}) {
-	const w = { flags: {}, comments: [], labels: ["feature"], repoLabels: new Set(), prs: [], onMain: new Set(), calls: [], broken: null, today: TODAY, deploySteps: ["Dark deploy"], nextId: 100, testers };
+async function world({ registry = REGISTRY, testers = "" } = {}) {
+	const w = { flags: {}, comments: [], labels: ["feature"], repoLabels: new Set(), prs: [], onMain: new Set(), calls: [], broken: null, today: TODAY, deploySteps: ["Dark deploy"], nextId: 100, testers, changes: [], issue: {}, timeline: [], usage: null };
+	const keep = (event, flag) => (w.changes.unshift({ flag_key: flag.key, event, after: { ...structuredClone(flag), updated_at: `${w.today}T09:00:00Z` } }), { result: flag });
 	const dir = mkdtempSync(join(tmpdir(), "flags-"));
 	w.registry = (text) => writeFileSync(join(dir, "flags.json"), text);
 	w.registry(registry);
 	const routes = [
 		["GET", /^\/cf\/flags\/([^/]+)$/, ([key]) => (w.flags[key] ? { result: w.flags[key] } : 404)],
 		["GET", /^\/cf\/flags$/, () => ({ result: Object.values(w.flags), result_info: { count: 1, cursor: null } })],
-		["POST", /^\/cf\/flags$/, (_, body) => ((w.flags[body.key] = body), { result: body })],
-		["PUT", /^\/cf\/flags\/([^/]+)$/, ([key], body) => ((w.flags[key] = body), { result: body })],
+		["POST", /^\/cf\/flags$/, (_, body) => ((w.flags[body.key] = body), keep("create", body))],
+		["PUT", /^\/cf\/flags\/([^/]+)$/, ([key], body) => ((w.flags[key] = body), keep("update", body))],
+		["PATCH", /^\/cf\/flags\/([^/]+)$/, ([key], { metadata }) => ((w.flags[key] = { ...w.flags[key], metadata }), keep("update", w.flags[key]))],
+		["GET", /^\/cf\/flags\/([^/]+)\/changelog$/, ([key]) => ({ result: w.changes.filter((c) => c.flag_key === key) })],
+		["POST", /^\/cf\/graphql$/, (_, { variables }) => ((w.asked = variables), w.usage ? { data: { viewer: { accounts: [{ flagshipFlagEvaluationsAdaptiveGroups: w.usage }] } }, errors: null } : { data: null, errors: [{ message: "not authorized for that account" }] })],
+		["GET", /^\/repos\/o\/r\/issues\/(\d+)$/, ([issue]) => ({ number: Number(issue), title: "The checkout", state: "open", html_url: `https://github.com/o/r/issues/${issue}`, labels: w.labels.map((name) => ({ name, color: "aabbcc" })), assignees: [], milestone: null, ...w.issue })],
+		["GET", /^\/repos\/o\/r\/issues\/\d+\/timeline$/, () => w.timeline],
 		["GET", /^\/repos\/o\/r\/issues\/(\d+)\/comments$/, ([issue]) => w.comments.filter((c) => c.issue === Number(issue))],
 		["POST", /^\/repos\/o\/r\/issues\/(\d+)\/comments$/, ([issue], { body }) => (w.comments.push({ id: w.nextId++, issue: Number(issue), user: { login: "github-actions[bot]", type: "Bot" }, body }), {})],
 		["GET", /^\/repos\/o\/r\/collaborators\/([^/]+)\/permission$/, ([login]) => ({ permission: login === "zam" ? "admin" : "read" })],
@@ -287,14 +318,15 @@ async function world({ registry = REGISTRY, testers = "zoe" } = {}) {
 	};
 	/** Who sees it: the tester, and how many of 100 users. */
 	w.sees = (key = "checkout") => ({
-		tester: evaluate(w.flags[key], { userId: "zoe", targetingKey: "zoe", bucket: 99.5 }),
+		tester: evaluate(w.flags[key], { tester: true, userId: "u1", targetingKey: "zoe", bucket: 99.5 }),
+		listed: evaluate(w.flags[key], { tester: false, userId: "zoe", targetingKey: "zoe", bucket: 99.5 }),
 		users: Array.from({ length: 100 }, (_, i) => evaluate(w.flags[key], { targetingKey: `v${i}`, bucket: i })).filter(Boolean).length,
 	});
 	w.said = () => w.comments.filter((c) => c.user.type === "Bot").map((c) => c.body);
 	w.stage = () => w.labels.filter((l) => l.startsWith("flag: ")).join();
 	return w;
 }
-const HIDDEN = { tester: true, users: 0 };
+const HIDDEN = { tester: true, listed: false, users: 0 };
 
 test("from the first merge to everyone: deploy, test, 10%, all, remove", async () => {
 	const w = await world();
@@ -315,12 +347,12 @@ test("from the first merge to everyone: deploy, test, 10%, all, remove", async (
 
 	w.write("zam", "/flag release 10");
 	await w.turn();
-	assert.deepEqual(w.sees(), { tester: true, users: 10 });
+	assert.deepEqual(w.sees(), { tester: true, listed: false, users: 10 });
 	assert.equal(w.stage(), STAGES.releasing[0]);
 
 	w.write("zam", "/flag release all");
 	await w.turn();
-	assert.deepEqual(w.sees(), { tester: true, users: 100 });
+	assert.deepEqual(w.sees(), { tester: true, listed: true, users: 100 });
 	assert.equal(w.stage(), STAGES.live[0]);
 
 	const before = w.said().length;
@@ -379,7 +411,7 @@ test("commands that arrive together run in order, once, even when GitHub dropped
 	await w.turn();
 	assert.deepEqual(w.sees(), HIDDEN);
 	const said = w.said().length;
-	const writes = () => w.calls.filter((c) => /^(PUT|POST) \/cf/.test(c)).length;
+	const writes = () => w.calls.filter((c) => /^(PUT|POST|PATCH) \/cf/.test(c)).length;
 	const written = writes();
 	await w.turn();
 	assert.equal(w.said().length, said);
@@ -419,14 +451,64 @@ test("a merge that is not deployed yet is not announced", async () => {
 	assert.match(w.said().at(-1), /#7 is live/);
 });
 
-test("the list of testers follows the variable, and changes nothing for users", async () => {
+test("a deploy never changes who has a flag", async () => {
 	const w = await world();
 	w.write("zam", "/flag ok");
 	w.write("zam", "/flag release 10");
 	await w.turn();
+	const { metadata, ...before } = structuredClone(w.flags.checkout);
+	const from = w.calls.length;
+	w.merge(7);
+	await w.turn();
+	const { metadata: after, ...now } = w.flags.checkout;
+	assert.deepEqual(now, before);
+	assert.equal(metadata.verdict, "ok");
+	assert.equal(after.verdict, "test");
+	assert.equal(w.calls.slice(from).some((c) => c.startsWith("PUT")), false);
+});
+
+test("released, disabled and finished in the dashboard: cd-kit follows, and asks for the removal in time", async () => {
+	const w = await world();
+	await w.turn();
+	const open = () => w.flags.checkout.rules.at(-1);
+	open().rollout.percentage = 100;
+	await w.turn();
+	await w.turn();
+	assert.equal(w.stage(), STAGES.live[0]);
+	assert.equal(w.said().length, 1);
+	assert.match(w.said()[0], /Changed in the Flagship dashboard: `checkout` is \*\*on for everyone[\s\S]*Nobody has said yet/);
+	w.flags.checkout.enabled = false;
+	w.today = "2026-04-10";
+	await w.turn();
+	assert.equal(w.stage(), STAGES.broken[0], "off for everybody is not live, however long ago it was released");
+	assert.match(w.said().at(-1), /off for everybody/);
+	w.flags.checkout.enabled = true;
+	await w.turn();
+	w.today = "2026-04-24";
+	await w.turn();
+	assert.equal(w.stage(), STAGES.remove[0]);
+	assert.match(w.said().at(-1), /since 2026-04-10\. Remove it/);
+});
+
+test("a flag from before the tester mark gets it, and users notice nothing", async () => {
+	const w = await world();
+	await w.turn();
+	w.flags.checkout.rules = [{ priority: 1, conditions: [], serve_variation: "on", rollout: { percentage: 10, attribute: "targetingKey" } }];
+	w.flags.checkout.metadata.shown = "10";
+	await w.turn();
+	assert.deepEqual(w.sees(), { tester: true, listed: false, users: 10 });
+	assert.deepEqual(w.said(), []);
+});
+
+test("the optional list of user IDs follows the variable, and changes nothing for users", async () => {
+	const w = await world({ testers: "zoe" });
+	w.write("zam", "/flag ok");
+	w.write("zam", "/flag release 10");
+	await w.turn();
+	assert.deepEqual(w.sees(), { tester: true, listed: true, users: 10 });
 	w.testers = " max,\nada ";
 	await w.turn();
-	assert.deepEqual(w.sees(), { tester: false, users: 10 });
+	assert.deepEqual(w.sees(), { tester: true, listed: false, users: 10 });
 	assert.deepEqual(readFlag(w.flags.checkout).testers, ["max", "ada"]);
 	w.testers = "";
 	await w.turn();
@@ -452,15 +534,86 @@ test("a flag changed in the dashboard is left alone, and can still be switched o
 	assert.equal(w.flags.checkout.enabled, false, "its switch stays as it was put");
 });
 
+test("the features page gets every flag with its context, and the issue points at it", async () => {
+	const w = await world({ registry: JSON.stringify({ ...JSON.parse(REGISTRY), broken: { what: "Another feature", issue: 13, try: "https://example.com/b" } }) });
+	const file = join(mkdtempSync(join(tmpdir(), "features-")), "features.json");
+	const page = async () => ({ ...(await w.run("run", { PANEL: "https://features.example.com/", FEATURES: file })), ...JSON.parse(readFileSync(file, "utf8")) });
+	w.merge(7);
+	w.timeline = [{ event: "cross-referenced", source: { issue: { number: 7, title: "One step", state: "closed", html_url: "https://github.com/o/r/pull/7", body: "Flag: checkout", pull_request: { merged_at: `${TODAY}T08:00:00Z` } } } }];
+	w.usage = [
+		{ count: 4, dimensions: { date: TODAY, flagKey: "checkout", variant: "on" } },
+		{ count: 90, dimensions: { date: "2026-03-19", flagKey: "checkout", variant: "off" } },
+		{ count: 96, dimensions: { date: TODAY, flagKey: "checkout", variant: "off" } },
+		{ count: 1, dimensions: { date: TODAY, flagKey: "checkout", variant: "" } },
+		{ count: 5, dimensions: { date: TODAY, flagKey: "gone", variant: "off" } },
+	];
+	w.broken = (method, path) => path.endsWith("/flags/broken");
+	const first = await page();
+	assert.equal(first.code, 1, "the flag that failed is an error");
+	assert.match(first.out, /flag broken: /);
+	const { what, issue, try: at } = JSON.parse(REGISTRY).checkout;
+	assert.deepEqual([first.repository, first.today, first.from, first.missing], ["o/r", TODAY, "2026-02-19", []]);
+	assert.deepEqual([w.asked.account, w.asked.app, w.asked.from], ["acc", "app", "2026-02-19T00:00:00Z"]);
+	const [other, checkout] = first.features;
+	assert.deepEqual([other.name, other.failed, other.title], ["broken", true, "The checkout"], "its context is there although its state is not");
+	const { labels, prs, events, shares, usage, ...rest } = checkout;
+	assert.deepEqual({ ...rest, people: 0, steps: 0, blockedBy: 0, blocks: 0, mentions: 0 }, { name: "checkout", what, issue, try: at, users: 0, disabled: false, marked: true, since: TODAY, stage: "test", title: "The checkout", closed: false, milestone: null, epic: null, people: 0, steps: 0, blockedBy: 0, blocks: 0, mentions: 0 });
+	assert.deepEqual(labels, [{ name: "feature", color: "aabbcc" }], "the stage is not shown twice");
+	assert.deepEqual(prs, [{ number: 7, title: "One step", url: "https://github.com/o/r/pull/7", state: "merged", at: `${TODAY}T08:00:00Z`, flagged: true }]);
+	assert.deepEqual([events.map((e) => e.kind), shares], [["created"], [{ at: `${TODAY}T09:00:00Z`, users: 0, broken: false }]]);
+	assert.deepEqual(usage, [{ date: "2026-03-19", on: 0, off: 90, failed: 0 }, { date: TODAY, on: 4, off: 96, failed: 1 }]);
+	assert.match(w.said()[0], new RegExp(`1\\. Turn it on for yourself on \\[its features page\\]\\(https://features\\.example\\.com/f/checkout\\), then open ${at.replaceAll(".", "\\.")}`));
+
+	w.write("zam", "/flag ok");
+	w.write("zam", "/flag release 10");
+	await page();
+	w.write("zam", "/flag broken it crashes");
+	const last = (await page()).features[1];
+	assert.equal(last.stage, "broken");
+	assert.deepEqual(last.events.map((e) => [e.kind, e.users, e.taken]), [["created", undefined, undefined], ["ok", undefined, undefined], ["release", 10, undefined], ["broken", undefined, true]]);
+	assert.deepEqual(last.shares.map((s) => [s.users, s.broken]), [[0, false], [10, false], [0, true]]);
+});
+
+test("context that cannot be read is named on the page, and stops no run", async () => {
+	const w = await world();
+	const file = join(mkdtempSync(join(tmpdir(), "features-")), "features.json");
+	w.broken = (method, path) => /timeline|changelog/.test(path);
+	const { code, out } = await w.run("run", { PANEL: "features.example.com", FEATURES: file });
+	assert.equal(code, 0, out);
+	const { missing, features: [checkout] } = JSON.parse(readFileSync(file, "utf8"));
+	assert.deepEqual(missing.map((m) => m.part).sort(), ["History of the flags", "How often each version was shown", "Issues and pull requests"]);
+	assert.match(missing.find((m) => m.part.startsWith("How often")).why, /not authorized.*needs Account Analytics Read/);
+	assert.match(out, /::warning title=Features page::History of the flags: /);
+	assert.deepEqual([checkout.stage, checkout.events, checkout.usage, checkout.prs], ["test", [], undefined, undefined]);
+	assert.equal(w.calls.filter((c) => c.endsWith("/graphql")).length, 1, "a refusal is not asked again");
+});
+
+test("without a features page, none of its context is read", async () => {
+	const w = await world();
+	await w.turn();
+	assert.deepEqual(w.calls.filter((c) => /timeline|changelog|graphql/.test(c)), []);
+});
+
+test("a wrong address of the features page stops no command", async () => {
+	const w = await world();
+	await w.turn();
+	w.write("zam", "/flag off");
+	const { code, out } = await w.run("run", { PANEL: "shop.workers.dev" });
+	assert.equal(code, 1);
+	assert.match(out, /CD_FLAGS_PANEL is "shop\.workers\.dev"/);
+	assert.equal(w.said().length, 1, "the command is answered");
+});
+
 test("a change that failed is said on the issue, the run is red, and the other flags are looked at", async () => {
 	const w = await world({ registry: JSON.stringify({ checkout: FLAG, search: { ...FLAG, issue: 13 } }) });
 	w.labels = [STAGES.test[0]];
 	await w.run();
+	w.flags.checkout.rules.at(-1).rollout.percentage = 50;
 	w.write("zam", "/flag off");
 	w.broken = (method, path) => method === "PUT" && path.endsWith("/checkout");
 	const { code, out } = await w.run();
 	assert.equal(code, 1);
-	assert.match(out, /flag checkout: Flagship PUT \/checkout: HTTP 403, denied \(the token needs Flagship Read and Flagship Write\)/);
+	assert.match(out, /flag checkout: Flagship PUT \/checkout: HTTP 403, denied \(the token needs Flagship App Read and Flagship App Write\)/);
 	assert.match(w.said().at(-1), /may not have changed[\s\S]*dashboard/);
 	assert.ok(w.calls.lastIndexOf("GET /cf/accounts/acc/flagship/apps/app/flags/search") > w.calls.lastIndexOf("PUT /cf/accounts/acc/flagship/apps/app/flags/checkout"));
 });

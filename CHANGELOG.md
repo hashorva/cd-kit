@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Added (experimental): the features page (`CD_FLAGS_PANEL`, input `panel`). A small Worker behind Cloudflare Access lists the features behind a flag, and a person turns one on for their own browser and tries it on the production site. Each feature shows its labels, milestone, epic, pull requests, history, what it waits for, and how often its new version was shown (the last needs Account Analytics Read on the token of the flags). There are filters, a timeline and a map. `app/features.ts` reads that choice in the application.
+- Changed (experimental): the application tells Flagship who is testing with `tester: true`, from the features page or from a mark on the account. The list in `CD_FLAGS_TESTERS` still works and is optional.
+- Added (experimental): the feature flags follow the Flagship dashboard. A percentage changed there is noted on the issue and counts for the reminder to remove the flag. Every flag has its percentage from the start, at 0, so that a person can move it.
+- Changed (experimental): a deploy never rewrites the rules of a flag that exists.
+- Fixed (experimental): a flag that was switched off in the dashboard was reported as live.
+- Added: `doctor.mjs` says when the last run of the feature flags failed.
+
 ## v0.18.0 (2026-12-23)
 
 - Added (experimental): feature flags. `cd-flags.yml` (`install.sh --flags`, `CD_FLAGS=true`) keeps a new feature on for testers and off for users in Cloudflare Flagship, asks for a test on the feature's issue after each deploy, and releases it with a comment, without a deploy: `/flag ok`, `/flag broken`, `/flag release 10`, `/flag release all`, `/flag off`. Nothing is released before a person has tested it in production. A check on each pull request asks for its `Flag:` line. Reusable workflow: `flags.yml`.

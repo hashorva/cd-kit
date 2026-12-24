@@ -1,7 +1,7 @@
 # Installed by cd-kit (https://github.com/hashorva/cd-kit) at __CD_KIT_REF__.
-# Feature flags: a merge deploys code that only testers see, a person tries it in
-# production, and a comment on the flag's issue gives it to users, without a
-# deploy:
+# Feature flags: a merge deploys code that users don't see, a person turns it on
+# for their own browser and tries it in production, and a comment on the flag's
+# issue gives it to users, without a deploy:
 #
 #   /flag ok             it works in production
 #   /flag broken <what>  off for users; the fix is another pull request
@@ -53,6 +53,7 @@ jobs:
       runs-on: ${{ github.event.repository.visibility != 'public' && vars.CD_RUNS_ON || '"ubuntu-latest"' }}
       app: ${{ vars.CD_FLAGS_APP }}
       testers: ${{ vars.CD_FLAGS_TESTERS }}
+      panel: ${{ vars.CD_FLAGS_PANEL }}
       production-branch: __BRANCH__
       environment: production
     # Named here so GitHub fills them from the production environment inside the

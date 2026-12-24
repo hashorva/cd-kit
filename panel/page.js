@@ -1,0 +1,112 @@
+// Makes the features page quicker: a filter, a switch or a link changes the page in place. Without this script
+// each of them loads the page again, and everything still works.
+
+const parts = (root) => new Map([...root.querySelectorAll("[data-part]")].map((node) => [node.dataset.part, node]));
+let latest = 0;
+
+/** Puts the new parts in place of the old ones. While somebody filters, the fields stay as they are. */
+function put(text, filtering) {
+	const next = new DOMParser().parseFromString(text, "text/html");
+	const [now, then] = [parts(document), parts(next)];
+	// Without all of its parts it is another page, such as the sign-in.
+	if (!then.has("main") || !then.has("mine")) return false;
+	const focus = document.activeElement?.id;
+	for (const [name, node] of now) {
+		if (filtering ? name === "main" : node.parentElement.closest("[data-part]")) continue;
+		const fresh = then.get(name);
+		if (fresh) node.replaceWith(document.adoptNode(fresh));
+	}
+	document.title = next.title;
+	if (focus) document.getElementById(focus)?.focus({ preventScroll: true });
+	return true;
+}
+
+async function go(url, { body, keep, filtering } = {}) {
+	const turn = ++latest;
+	try {
+		const response = await fetch(url, body ? { method: "POST", body } : {});
+		const text = await response.text();
+		if (turn !== latest) return;
+		if (!put(text, filtering)) throw new Error("not this page");
+		if (!body) history[keep ? "replaceState" : "pushState"](null, "", url);
+		if (!body && !keep) scrollTo(0, 0);
+	} catch {
+		if (body) location.reload();
+		else location.assign(url);
+	}
+}
+
+const viewOf = (form) => {
+	const query = new URLSearchParams([...new FormData(form)].filter(([, value]) => value));
+	return `${form.getAttribute("action")}${query.size > 0 ? `?${query}` : ""}`;
+};
+
+document.addEventListener("submit", (event) => {
+	const form = event.target;
+	if (form.matches("[data-filter]")) go(viewOf(form), { keep: true, filtering: true });
+	else if (form.matches("[data-swap]")) {
+		const body = new URLSearchParams(new FormData(form, event.submitter));
+		go(form.getAttribute("action"), { body });
+	} else return;
+	event.preventDefault();
+});
+
+let typing;
+document.addEventListener("input", (event) => {
+	const form = event.target.closest("[data-filter]");
+	if (!form) return;
+	clearTimeout(typing);
+	typing = setTimeout(() => go(viewOf(form), { keep: true, filtering: true }), event.target.type === "search" ? 150 : 0);
+});
+
+document.addEventListener("click", (event) => {
+	const copy = event.target.closest("[data-copy]");
+	if (copy) {
+		const label = copy.querySelector("span");
+		navigator.clipboard.writeText(copy.dataset.copy).then(() => (label.textContent = "Copied"), () => (label.textContent = "Select it"));
+		setTimeout(() => (label.textContent = "Copy"), 2000);
+	}
+	const link = event.target.closest("a[data-swap]");
+	if (!link || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+	event.preventDefault();
+	go(link.getAttribute("href"));
+});
+
+addEventListener("popstate", () => go(location.pathname + location.search, { keep: true }));
+
+document.addEventListener("keydown", (event) => {
+	if (event.key !== "/" || event.target.closest("input, select, textarea")) return;
+	const search = document.getElementById("q");
+	if (search) event.preventDefault();
+	search?.focus();
+});
+
+// --- the chart: what each day holds, by pointer and by arrow keys ---------------------------
+
+let tip;
+function tell(column) {
+	document.querySelector(".columns .at")?.classList.remove("at");
+	tip?.remove();
+	tip = null;
+	if (!column) return;
+	column.classList.add("at");
+	tip = document.createElement("div");
+	tip.className = "tip";
+	tip.textContent = column.dataset.tip;
+	document.body.append(tip);
+	const [at, own] = [column.getBoundingClientRect(), tip.getBoundingClientRect()];
+	tip.style.left = `${Math.min(Math.max(8, at.x + at.width / 2 - own.width / 2), innerWidth - own.width - 8)}px`;
+	tip.style.top = `${Math.max(8, at.y - own.height - 8)}px`;
+}
+document.addEventListener("pointerover", (event) => tell(event.target.closest?.("[data-tip]")));
+document.addEventListener("focusout", () => tell(null));
+addEventListener("scroll", () => tell(null), { passive: true });
+document.addEventListener("keydown", (event) => {
+	const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+	const chart = event.target.closest("[data-chart]");
+	if (!step || !chart) return;
+	event.preventDefault();
+	const columns = [...chart.querySelectorAll("[data-tip]")];
+	const now = columns.findIndex((column) => column.classList.contains("at"));
+	tell(columns[now < 0 ? columns.length - 1 : Math.min(columns.length - 1, Math.max(0, now + step))]);
+});

@@ -11,7 +11,8 @@
 //   /flag broken <what>   off for users, still on for testers; the fix is another pull request
 //   /flag release 10      on for 10% of users (or `all`), only after ok
 //   /flag off             off for users
-// An agent may switch a feature off. Only a person with write access may say ok, or release.
+// An agent may switch a feature off. Only a person with write access may say ok, or release. The percentage
+// can be changed in the Flagship dashboard too; the next run notes it on the issue.
 //
 //   check  on a pull request: the flags and their issues are in order, and the description names the
 //          flag. It holds no secret.
@@ -21,14 +22,17 @@
 //
 // Env (both): GH_TOKEN, GITHUB_REPOSITORY, BRANCH, REPO_DIR.
 //   check:  PR
-//   run:    TESTERS, ISSUE (looked at first), and flagship.mjs's
+//   run:    TESTERS, ISSUE (looked at first), PANEL (address of the features page), FEATURES (where to
+//           write what the page shows), and flagship.mjs's
 
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { github, message, retry } from "./ai-review.mjs";
 import { flagship } from "./flagship.mjs";
+import { address } from "./panel.mjs";
+import { context } from "./panel-data.mjs";
 import { DEPLOY_STEPS, didStep } from "./trial.mjs";
 
 export const FILE = "flags.json";
@@ -39,6 +43,7 @@ export const REMOVE_AFTER = 14;
 /** Days off before a reminder: code nobody uses is inventory (ch. 3, "Hiding Work in Progress"). */
 export const WAITING_AFTER = 30;
 const RECENT_DAYS = 14;
+const DASHBOARD = "https://dash.cloudflare.com/?to=/:account/flagship";
 
 export const STAGES = {
 	test: ["flag: to test", "fbca04", "In production for testers only, waiting for /flag ok or /flag broken"],
@@ -108,8 +113,15 @@ export function parseCommand(body) {
 
 // --- the rules ------------------------------------------------------------------------
 
+/** Who has the flag, as cd-kit remembers it, to notice a change made in the dashboard. */
+const shown = (state) => (state.disabled ? "disabled" : String(state.users));
+
+/** What to remember with a change: who has the flag now, and since when everyone does. */
+export const settle = (meta, state, today) => ({ ...meta, shown: shown(state), live_since: shown(state) === "100" ? meta.live_since || today : "" });
+
 export function stageOf(state, today) {
 	if (state.users === null) return null;
+	if (state.disabled) return "broken";
 	const { verdict, live_since: since } = state.meta;
 	if (state.users === 100) return since && days(since, today) >= REMOVE_AFTER ? "remove" : "live";
 	if (verdict === "broken") return "broken";
@@ -121,7 +133,7 @@ export function whoHasIt(state) {
 	if (state.disabled) return "nobody: it is switched off in the Flagship dashboard";
 	if (state.users === null) return "unknown: its rules were changed in the Flagship dashboard";
 	if (state.users === 100) return "everyone";
-	const testers = state.testers.length > 0 ? "testers" : "";
+	const testers = state.marked || state.testers.length > 0 ? "testers" : "";
 	return [testers, state.users > 0 && `${state.users}% of users`].filter(Boolean).join(" and ") || "nobody";
 }
 
@@ -135,9 +147,10 @@ const RELEASE = "Release it with `/flag release 10` for 10% of users, or `/flag 
  */
 export function answer(command, state, { name, today, agent = false }) {
 	const { users, meta } = state;
-	const { live_since: _, ...rest } = meta;
-	const off = (change) => ({ users: 0, meta: { ...rest, ...change, since: today } });
-	const isOff = `\`${name}\` is **off for users**${state.disabled || state.testers.length === 0 ? "" : "; testers still have it"}.`;
+	const off = (change) => ({ users: 0, meta: { ...meta, ...change, since: today } });
+	const isOff = state.disabled
+		? `\`${name}\` is **off for everybody**, because it is switched off in the Flagship dashboard. Switch it on there when testers should have it back: users stay at 0%.`
+		: `\`${name}\` is **off for users**; testers still have it.`;
 	if (command.verb === "unknown") return { text: `I don't know that command. Use ${HELP}.` };
 	if (command.verb === "broken") {
 		return {
@@ -160,7 +173,7 @@ export function answer(command, state, { name, today, agent = false }) {
 	}
 	const everyone = command.users === 100;
 	return {
-		write: { users: command.users, meta: { ...rest, since: today, ...(everyone && { live_since: meta.live_since ?? today }) } },
+		write: { users: command.users, meta: { ...meta, since: today } },
 		text: everyone
 			? `\`${name}\` is **on for everyone**. If something is wrong: \`/flag broken\`. In ${REMOVE_AFTER} days I ask to remove the flag from the code.`
 			: `\`${name}\` is **on for ${command.users}% of users**, always the same ones. Watch it, then widen it, or \`/flag broken\`.`,
@@ -168,29 +181,45 @@ export function answer(command, state, { name, today, agent = false }) {
 }
 
 /** What to say when pull requests of a flag are deployed, and what changes: each needs a test. */
-export function announce(prs, state, { name, flag, today }) {
+export function announce(prs, state, { name, flag, today, panel }) {
 	const links = prs.map((n) => `#${n}`).join(", ");
 	const are = `${links} ${prs.length > 1 ? "are" : "is"} live`;
+	const turnOn = panel ? `Turn it on for yourself on [its features page](https://${panel}/f/${encodeURIComponent(name)}), then open ${flag.try}` : `As a tester, open ${flag.try}`;
+	const ask = "2. It works: comment `/flag ok`. It doesn't: `/flag broken` and what is wrong.";
+	const again = { users: state.users, meta: { ...state.meta, verdict: "test", since: today } };
+	if (state.disabled) {
+		return { write: again, text: `${are}, but \`${name}\` is switched off in the [Flagship dashboard](${DASHBOARD}), for testers too. To test it:\n\n1. Set its percentage there to 0 and switch it on. ${turnOn}\n${ask}` };
+	}
 	if (state.users === 100) return { text: `${are}. \`${name}\` is on for everyone, so users have it already.` };
 	if (state.users === null) return { text: `${are}. ${answer({ verb: "ok" }, state, { name, today }).text}` };
 	const seen = state.users > 0 ? `The ${state.users}% of users who have the flag see it too` : "Users don't see it";
-	const testers = state.testers.length > 0
-		? `1. Sign in as a tester and open ${flag.try}`
-		: "1. Nobody is a tester yet: put your user ID in the repository variable `CD_FLAGS_TESTERS`";
 	return {
-		write: { users: state.users, meta: { ...state.meta, verdict: "test", since: today } },
-		text: `**Ready to test in production: \`${name}\`** (${flag.what})\n\n${are}. ${seen}.\n\n${testers}\n2. It works: comment \`/flag ok\`. It doesn't: \`/flag broken\` and what is wrong.`,
+		write: again,
+		text: `**Ready to test in production: \`${name}\`** (${flag.what})\n\n${are}. ${seen}. [The flag in Cloudflare](${DASHBOARD})\n\n1. ${turnOn}\n${ask}`,
 	};
+}
+
+/** What to say when somebody changed who has the flag in the dashboard, or null. */
+export function follow(state, { name, today }) {
+	const { verdict, shown: before } = state.meta;
+	if (state.users === null || before === shown(state)) return null;
+	const wider = !state.disabled && state.users > (Number(before) || 0);
+	const untested = wider && verdict !== "ok" ? ` ${verdict === "broken" ? "It is marked broken" : "Nobody has said yet that what is live works"}: test it, then write \`/flag ok\` or \`/flag broken\`.` : "";
+	const now = state.disabled
+		? "**off for everybody**, testers too. To test a fix, set its percentage there to 0 and switch it on again"
+		: state.users === 100 ? `**on for everyone**. In ${REMOVE_AFTER} days I ask to remove the flag from the code`
+		: state.users > 0 ? `**on for ${state.users}% of users**` : "**off for users**; testers still have it";
+	return { write: { users: state.users, meta: { ...state.meta, since: today } }, text: `Changed in the Flagship dashboard: \`${name}\` is ${now}.${untested}` };
 }
 
 /** A reminder that is due, with the key that keeps it from being written twice. */
 export function reminder(state, { name, today }) {
 	const { live_since: live, since } = state.meta;
-	if (state.users === 100 && live && days(live, today) >= REMOVE_AFTER) {
+	if (state.users === 100 && !state.disabled && live && days(live, today) >= REMOVE_AFTER) {
 		return { key: `remove-${live}`, text: `\`${name}\` has been on for everyone since ${live}. Remove it: a pull request that deletes the old path, the check of the flag and its entry in ${FILE}.` };
 	}
 	const waited = since ? days(since, today) : 0;
-	if (state.users === 0 && waited >= WAITING_AFTER) {
+	if ((state.users === 0 || state.disabled) && waited >= WAITING_AFTER) {
 		const next = { ok: "It was tested: `/flag release`, or remove the code.", broken: "It is marked broken: fix it, or remove the code." }[state.meta.verdict] ?? "Nobody has tested it: `/flag ok`, `/flag broken`, or remove the code.";
 		return { key: `waiting-${since}-${Math.floor(waited / WAITING_AFTER)}`, text: `\`${name}\` has been off for users for ${waited} days. ${next}` };
 	}
@@ -274,6 +303,12 @@ async function runAll(env) {
 	const testers = [...new Set((env.TESTERS ?? "").split(/[\s,]+/).filter(Boolean))];
 	const { flags, errors } = readRegistry(env.REPO_DIR);
 	const failures = [...errors];
+	let panel = "";
+	try {
+		if (env.PANEL) panel = address(env.PANEL).host;
+	} catch (error) {
+		failures.push(error.message); // the flags come first: /flag off must work without the page
+	}
 	const post = (issue, body) => retry(() => gh.request("POST", `${repo}/issues/${issue}/comments`, { body: { body } }));
 
 	const people = new Map();
@@ -320,9 +355,14 @@ async function runAll(env) {
 	};
 
 	const one = async (name, flag) => {
-		const write = (users, meta, to = state.testers) => engine.write(name, { what: flag.what, testers: to, users, meta }, state);
 		let state = await engine.read(name);
-		state ??= await write(0, { kit: true, issue: flag.issue, verdict: "test", since: today }, testers);
+		/** Rewrites the rules only when who has the flag changes. */
+		const write = ({ users, meta }, to = state.testers) => {
+			const next = settle({ ...meta, kit: true, issue: flag.issue }, { users, disabled: state?.disabled }, today);
+			const same = state?.marked && users === state.users && to.join() === state.testers.join();
+			return same ? engine.remember(name, next) : engine.write(name, { what: flag.what, testers: to, users, meta: next }, state);
+		};
+		state ??= await write({ users: 0, meta: { verdict: "test", since: today } }, testers);
 		const comments = await retry(() => gh.list(`${repo}/issues/${flag.issue}/comments`));
 		const done = readMarks(comments);
 
@@ -332,7 +372,7 @@ async function runAll(env) {
 			if (!command || !(await mayDecide(comment.user.login))) continue;
 			const { write: change, text } = answer(command, state, { name, today, agent: Boolean(comment.performed_via_github_app) });
 			try {
-				if (change) state = await write(change.users, { ...change.meta, kit: true, issue: flag.issue });
+				if (change) state = await write(change);
 			} catch (error) {
 				await post(flag.issue, `${mark(`comment=${comment.id}`)}\n**\`${name}\` may not have changed**: ${message(error)}. Look at it in the Flagship dashboard, where its switch turns it off for everybody, or write the command again.`);
 				throw error;
@@ -340,12 +380,17 @@ async function runAll(env) {
 			await post(flag.issue, `${mark(`comment=${comment.id}`)}\n${text}`);
 		}
 
-		if (state.users !== null && state.testers.join() !== testers.join()) state = await write(state.users, state.meta, testers);
+		const byHand = follow(state, { name, today });
+		if (byHand) {
+			state = await write(byHand.write);
+			await post(flag.issue, byHand.text);
+		}
+		if (state.users !== null && (!state.marked || state.testers.join() !== testers.join())) state = await write(state, testers);
 
 		const prs = (await deployed(name)).filter((n) => !done.prs.has(n));
 		if (prs.length > 0) {
-			const { write: change, text } = announce(prs, state, { name, flag, today });
-			if (change) state = await write(change.users, change.meta);
+			const { write: change, text } = announce(prs, state, { name, flag, today, panel });
+			if (change) state = await write(change);
 			await post(flag.issue, `${mark(`pr=${prs.join(",")}`)}\n${text}`);
 		}
 
@@ -354,15 +399,20 @@ async function runAll(env) {
 
 		const stage = stageOf(state, today);
 		if (stage) await setLabel(flag.issue, stage);
-		return `| \`${name}\` | #${flag.issue} | ${whoHasIt(state)} | ${stage ? STAGES[stage][0].slice(6) : "changed by hand"} |`;
+		return { users: state.users, disabled: state.disabled, marked: state.marked, since: state.meta.since, stage, who: whoHasIt(state) };
 	};
 
 	const rows = [];
+	const features = [];
 	const first = Number(env.ISSUE);
 	for (const [name, flag] of Object.entries(flags).sort(([, a], [, b]) => (b.issue === first) - (a.issue === first))) {
 		try {
-			rows.push(await one(name, flag));
+			const now = await one(name, flag);
+			rows.push(`| \`${name}\` | #${flag.issue} | ${now.who} | ${now.stage ? STAGES[now.stage][0].slice(6) : "changed by hand"} |`);
+			const { users, disabled, marked, since, stage } = now;
+			features.push({ name, ...flag, users, disabled, marked, since, stage });
 		} catch (error) {
+			features.push({ name, ...flag, failed: true });
 			failures.push(`flag ${name}: ${message(error)}`);
 		}
 	}
@@ -376,6 +426,11 @@ async function runAll(env) {
 		}
 	}
 
+	if (panel && env.FEATURES) {
+		const page = await context(features.sort((a, b) => a.name.localeCompare(b.name)), { gh, engine, repository: env.GITHUB_REPOSITORY, today, flagsOf: (body) => readFlagLine(body).names });
+		for (const { part, why } of page.missing) console.log(`::warning title=Features page::${part}: ${why}`);
+		writeFileSync(env.FEATURES, JSON.stringify(page));
+	}
 	if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `### Feature flags\n\n${rows.length > 0 ? `| Flag | Issue | Who has it | Stage |\n| --- | --- | --- | --- |\n${rows.join("\n")}\n` : `${FILE} lists none.\n`}`);
 	for (const failure of failures) console.log(`::error title=Feature flags::${failure}`);
 	if (failures.length > 0) process.exitCode = 1;

@@ -180,6 +180,7 @@ jobs:
     uses: ./.github/workflows/flags.yml
     with:
       environment: cd-kit-self-test
+      panel: features.example.com # there are no flags here, so nothing is deployed
 
   # `false` on a pull request. On main, after a merge, it reads the record e2e-record
   # left in the pull request's last run: `true` if main had not moved on.

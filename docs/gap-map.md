@@ -163,16 +163,18 @@ The book's point that only a person can judge requirement fit stays true, which 
 - Smoke tests check production after each deploy and often run on a schedule as synthetic monitoring (case studies: OTTO, AutoScout24, TravelPerk).
 - Alerts are a must-have, and should be few and meaningful (ch. 4, "Observability and Monitoring").
 
-**cd-kit today:** smoke paths during the dark deploy (`CD_SMOKE_PATHS`), and a 5xx-rate watch after promotion. Experimental: `flags.yml` keeps a new feature on for testers and off for users, asks on the feature's issue for a test after each deploy, and takes the answer there (`/flag ok`, `/flag broken`), without a terminal.
+**cd-kit today:** smoke paths during the dark deploy (`CD_SMOKE_PATHS`), and a 5xx-rate watch after promotion. Experimental: `flags.yml` deploys a new feature hidden and asks on its issue for a test after each deploy. The features page, behind Cloudflare Access, shows each feature with its pull requests, milestone, timeline and what it waits for. A person turns it on there for their own browser, tries it on the production site, and answers on the issue (`/flag ok`, `/flag broken`), without a terminal or an account.
 
 **Gaps**
 - The smoke tests only reach code with flags off.
 - Nothing checks production between deploys.
 - The watch sees only the share of 5xx responses.
-- Testers are found by user ID, so a site without sign-in has none. Nothing keeps their test data out of reports.
+- Nothing keeps the data of a test out of reports.
+- The features page forgets a feature once its flag is removed, so nothing shows how releases went over a year.
 
 **Next pieces (experimental)**
-- A smoke input that sends a per-person override header, so flag-ON paths get smoke-tested.
+- A smoke test with a feature turned on. It reports and does not block, because an unfinished feature may fail.
+- Keep the history of removed flags, for the weekly numbers of stage 10.
 - A scheduled smoke workflow.
 
 ## 8. Release 🟡
@@ -190,7 +192,7 @@ The book's point that only a person can judge requirement fit stays true, which 
 - A person chooses each step and watches the dashboards.
 - One person can test and release alone.
 
-**Next piece (experimental):** steps by the clock with holds between them, and a stop on the post-deploy signals. **Our addition:** a release agent proposes the next step from the metrics, and a person approves it.
+**Last piece (experimental):** steps by the clock with holds between them, and a stop on the post-deploy signals. It comes last, because a step proves something only with enough visitors to compare. **Our addition:** a release agent proposes the next step from the metrics, and a person approves it.
 
 ## 9. Cleanup 🟡
 
@@ -234,6 +236,7 @@ The book's point that only a person can judge requirement fit stays true, which 
 1. **Review loop, failing closed, plus auto-merge for non-critical pull requests (built, experimental).** This ends merges ahead of review, and hands findings back to the author.
 2. **Migration alone, which brings the schema compatibility check with it (built, experimental).** This resolves v0.9.0's conflict with chapter 10. Each repository then makes its database test exercise the application's database paths.
 3. **Scorecard.** Every later step then shows up as a number that moves.
-4. **Feature flags (built, experimental): test in production, release by a comment, reminder to remove.** Built ahead of the scorecard: without it, deployed features do not reach users. Steps by the clock with a stop on errors come next.
-5. **Flag-ON smoke and scheduled smoke.**
+4. **Feature flags (built, experimental): test in production, release by a comment, reminder to remove.** Built ahead of the scorecard: without it, deployed features do not reach users.
+5. **Tests with a flag on and off, smoke with a flag on, scheduled smoke.**
 6. **Story template and deployment plan.**
+7. **Release steps by the clock, with a stop on errors.** Only where there are enough visitors to judge a step.
