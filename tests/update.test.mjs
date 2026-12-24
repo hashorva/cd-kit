@@ -165,7 +165,7 @@ test("renders this version's own files, keeps the pin, and pushes them", () => {
   git("init", "-q", "-b", "main");
   git("remote", "add", "origin", join(dir, "origin"));
   // As checked out by the step before.
-  for (const name of ["install.sh", "templates"]) cpSync(join(root, name), join(work, ".cd-kit", name), { recursive: true });
+  for (const name of ["install.sh", "templates", "app"]) cpSync(join(root, name), join(work, ".cd-kit", name), { recursive: true });
   kit("init", "-q");
   kit("add", ".");
   kit("commit", "-qm", "this version");
@@ -194,4 +194,29 @@ test("renders this version's own files, keeps the pin, and pushes them", () => {
   assert.equal(git("log", "-1", "--format=%s"), "ci: update cd-kit files (v0-next)");
   assert.deepEqual(git("show", "--name-only", "--format=").split("\n"), [".github/workflows/cd.yml"], "nothing else is committed");
   assert.match(readFileSync(cd, "utf8"), /workflows\/ci\.yml@v0-next/);
+
+  // With the flags: their code and their guide, and nothing that is not cd-kit's.
+  const put = (path, text) => writeFileSync(join(work, path), text);
+  const changed = () => git("show", "--name-only", "--format=").split("\n");
+  /** One more run, on a main that has the last update and `files`. */
+  const again = (...files) => {
+    git("add", ...files);
+    git("commit", "-qm", "more");
+    git("switch", "-qC", "main");
+    git("branch", "-qD", "cd-kit/update");
+    return step().changed;
+  };
+  put(".github/workflows/cd-flags.yml", "# Installed by cd-kit (https://github.com/hashorva/cd-kit) at v0-next.\n");
+  put("CLAUDE.md", "rules\n");
+  put("notes.txt", "not cd-kit's\n");
+  assert.equal(again(".github", "CLAUDE.md"), "true");
+  assert.deepEqual(changed(), [".agents/skills/cd-kit-flags/SKILL.md", ".claude/skills/cd-kit-flags", ".github/workflows/cd-flags.yml", "cd-kit/features.ts"]);
+  // A repository that ignores two of these places still gets the rest.
+  git("rm", "-rq", "--cached", ".agents", ".claude");
+  put(".gitignore", ".agents\n.claude\n");
+  put("cd-kit/features.ts", "old\n");
+  assert.equal(again(".gitignore", "cd-kit"), "true");
+  assert.deepEqual(changed(), ["cd-kit/features.ts"]);
+  put("rules.txt", "x\n");
+  assert.equal((git("add", "rules.txt"), git("commit", "-qm", "x"), step().changed), "false");
 });

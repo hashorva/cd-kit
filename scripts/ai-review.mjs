@@ -33,6 +33,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { message, retry } from "./retry.mjs";
+
+export { message, retry };
 
 export const RISKY_LABEL = "risky";
 /** On a pull request that holds an AI's fix (ai-fixer.mjs). It is always critical, so a person merges it. */
@@ -466,8 +469,6 @@ export function renderPullRequest({ title, body, issues }) {
 
 // --- GitHub ---------------------------------------------------------------------------
 
-export const message = (error) => (error instanceof Error ? error.message : String(error));
-
 export function github(env) {
 	const api = env.GITHUB_API_URL || "https://api.github.com";
 	const headers = (accept) => ({
@@ -508,23 +509,6 @@ export function github(env) {
 			return data.data;
 		},
 	};
-}
-
-/**
- * Tries `fn` again on a server error, a rate limit or a lost connection: GitHub answers HTTP 500
- * now and then, and a move left undone strands the pull request. Other errors are final.
- */
-export async function retry(fn, { attempts = 3, delayMs = 2000 } = {}) {
-	for (let attempt = 1; ; attempt++) {
-		try {
-			return await fn();
-		} catch (error) {
-			const status = Number(error?.status) || 0;
-			const final = status !== 0 && status < 500 && status !== 429;
-			if (final || attempt >= attempts) throw error;
-			await new Promise((resolve) => setTimeout(resolve, delayMs * attempt));
-		}
-	}
 }
 
 const COMMENTS = `query($owner: String!, $name: String!, $number: Int!) {

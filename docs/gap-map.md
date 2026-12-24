@@ -56,7 +56,7 @@ cd-kit is a library that four repositories call through the moving `@v0` tag. Ea
 - Refactor live code with expand and contract (ch. 3, "Hiding Work in Progress"; ch. 9).
 - Tests ship in the same change as the code, test-first is the default, and every bug fix starts with a failing test (ch. 4, "Test Automation").
 
-**cd-kit today:** each repository keeps its own agent instructions. Experimental: the pull request check of `flags.yml` asks every description which flag it works on, or why it needs none, and that the flag is in `flags.json` and read by the code.
+**cd-kit today:** each repository keeps its own agent instructions. Experimental: the pull request check of `flags.yml` asks every description which flag it works on, or why it needs none, and that the flag is in `flags.json` and read by the code. `install.sh --flags` also writes a guide for AI agents, from planning a feature on GitHub to removing its flag (`.agents/skills/cd-kit-flags`), and updates keep it current. **Our addition:** what cd-kit expects of an agent arrives with cd-kit, not by hand.
 
 **Gap.** Agents reliably follow checks and drift from rules that are only written down. **Our addition:** turn each rule into a CI check (stage 3) rather than more prose, and record each rule that has no check yet.
 
@@ -163,11 +163,12 @@ The book's point that only a person can judge requirement fit stays true, which 
 - Smoke tests check production after each deploy and often run on a schedule as synthetic monitoring (case studies: OTTO, AutoScout24, TravelPerk).
 - Alerts are a must-have, and should be few and meaningful (ch. 4, "Observability and Monitoring").
 
-**cd-kit today:** smoke paths during the dark deploy (`CD_SMOKE_PATHS`), and a 5xx-rate watch after promotion. Experimental: `flags.yml` deploys a new feature hidden and asks on its issue for a test after each deploy. The features page, behind Cloudflare Access, shows each feature with its pull requests, milestone, timeline and what it waits for. A person turns it on there for their own browser, tries it on the production site, and answers on the issue (`/flag ok`, `/flag broken`), without a terminal or an account.
+**cd-kit today:** smoke paths during the dark deploy (`CD_SMOKE_PATHS`), and a 5xx-rate watch after promotion. Experimental: `flags.yml` deploys a new feature hidden and asks on its issue for a test after each deploy. After each deploy and once a day it asks the site as a stranger, under many spellings of the address, whether a hidden feature shows; if it does, the run fails and issues open. The features page, behind Cloudflare Access, shows who has each feature, asked from Flagship at that moment, with its pull requests, milestone, timeline and what it waits for. A person turns it on there for their own browser, tries it on the production site, and answers on the issue (`/flag ok`, `/flag broken`), without a terminal or an account.
 
 **Gaps**
 - The smoke tests only reach code with flags off.
-- Nothing checks production between deploys.
+- Between deploys, only the pages of hidden features are checked, once a day, and only whether they stay hidden.
+- A feature that a script draws in the browser, or that only an API returns, is not seen by that check.
 - The watch sees only the share of 5xx responses.
 - Nothing keeps the data of a test out of reports.
 - The features page forgets a feature once its flag is removed, so nothing shows how releases went over a year.
@@ -186,7 +187,7 @@ The book's point that only a person can judge requirement fit stays true, which 
 - One flag state is shared by every service (ch. 12, "Coordinating Feature Flag Releases in Distributed Systems").
 - Flag changes follow the four-eyes principle (case study: N26).
 
-**cd-kit today (experimental):** `flags.yml`. The flags live in Cloudflare Flagship, one state that every Worker reads. `/flag release 10` on the feature's issue gives it to a fixed 10% of users without a deploy, `/flag release all` to everyone, `/flag off` to nobody. cd-kit refuses a release until a person has tested the deployed code. **Our addition:** an agent may switch a feature off, but only a person may release it.
+**cd-kit today (experimental):** `flags.yml`. The flags live in Cloudflare Flagship, one state that every Worker and the features page read directly, with no copy in between. `/flag release 10` on the feature's issue gives it to a fixed 10% of users without a deploy, `/flag release all` to everyone, `/flag off` to nobody. cd-kit refuses a release until a person has tested the deployed code. **Our addition:** an agent may switch a feature off, but only a person may release it.
 
 **Gaps**
 - A person chooses each step and watches the dashboards.

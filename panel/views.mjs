@@ -1,6 +1,6 @@
 // The features page, as HTML. Every value in a template is escaped unless it is a template itself.
 
-import { address, audience, beside, commands, daysBetween, facets, groups, issueUrl, layout, links, locked, matches, numbers, scale, spans, stageOf, STAGES, steps, timeline, usage } from "./model.mjs";
+import { address, agreed, audience, beside, called, commands, daysBetween, facets, groups, issueUrl, late, layout, leaking, links, locked, looked, matches, numbers, scale, spans, stageOf, STAGES, steps, timeline, usage } from "./model.mjs";
 
 class Html extends String {}
 const escape = (text) => String(text).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -32,6 +32,9 @@ const ICONS = new Html(`<svg width="0" height="0" aria-hidden="true" class="spri
 <symbol id="i-merged" viewBox="0 0 16 16"><circle cx="4" cy="3.5" r="1.75"/><circle cx="4" cy="12.5" r="1.75"/><circle cx="12" cy="8.5" r="1.75"/><path d="M4 5.25v5.5m0-5.5c0 2.25 2 3.25 6.25 3.25"/></symbol>
 <symbol id="i-out" viewBox="0 0 16 16"><path d="M6 3.5H3.5v9h9V10M9 2.75h4.25V7M13 3 7.5 8.5"/></symbol>
 <symbol id="i-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3.25 3.25"/></symbol>
+<symbol id="i-update" viewBox="0 0 16 16"><path d="M13.25 8a5.25 5.25 0 1 1-1.5-3.7M12.5 1.75v3h-3"/></symbol>
+<symbol id="i-planned" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.25" stroke-dasharray="2.4 2.5"/></symbol>
+<symbol id="i-building" viewBox="0 0 16 16"><path d="m5.25 4.5-3.5 3.5 3.5 3.5m5.5-7 3.5 3.5-3.5 3.5M9 3 7 13"/></symbol>
 <symbol id="i-wait" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.25"/><path d="M8 4.5V8l2.25 1.5"/></symbol>
 </defs></svg>`);
 
@@ -63,12 +66,14 @@ function row(feature, page) {
 	return html`<li class="row">
 ${toggle(feature, page)}
 <div class="what">
-<h3><a data-swap href="${detail(feature)}">${feature.name}</a></h3>
-<p>${feature.what}</p>
+<h3><a data-swap href="${detail(feature)}">${called(feature)}</a></h3>
+${feature.what && html`<p>${feature.what}</p>`}
 <p class="context">${chips(feature, view)}${feature.prs?.length > 0 && html`<span>${icon("pr")}${plural(feature.prs.length, "PR")}${open > 0 && `, ${open} open`}</span>`}<a href="${issueUrl(data.repository, feature.issue)}">#${feature.issue}</a>${waits.length > 0 && html`<span class="waits">${icon("wait")}waits for ${waits.map((i) => `#${i.number}`).join(", ")}</span>`}</p>
 </div>
 <div class="state">${(view.by || view.stage) && !(view.stage && !view.by) && stageBadge(stageOf(feature))}${track(feature)}<span class="soft">${audience(feature)}</span></div>
-<a class="button" href="${web(feature.try)}" aria-label="Open ${feature.name} on the site">Open${icon("out")}</a>
+${feature.planned
+		? html`<a class="button" href="${issueUrl(data.repository, feature.issue)}" aria-label="Open issue #${feature.issue}">Issue${icon("out")}</a>`
+		: html`<a class="button" href="${web(feature.try)}" aria-label="Open ${feature.name} on the site">Open${icon("out")}</a>`}
 </li>`;
 }
 
@@ -77,7 +82,7 @@ const meter = ({ closed, all }) => all > 0 && html`<span class="meter" title="${
 function results(page) {
 	const { data, view, chosen } = page;
 	const found = data.features.filter((f) => matches(f, view, chosen));
-	if (data.features.length === 0) return html`<div class="empty"><h2>No feature is behind a flag yet</h2><p>The first one appears here after a pull request adds it to <code>flags.json</code> and is merged.</p></div>`;
+	if (data.features.length === 0) return html`<div class="empty"><h2>No feature yet</h2><p>What is planned appears here as soon as an issue on GitHub has the type <b>Feature</b>. What is in production appears after a pull request adds it to <code>flags.json</code> and is merged.</p></div>`;
 	if (found.length === 0) return html`<div class="empty"><h2>No feature matches</h2><p><a data-swap href="/">Clear the filters</a> to see all ${data.features.length}.</p></div>`;
 	return groups(found, view.by).map((group) => html`<section class="group">
 ${group.title && html`<header><h2>${group.stage ? stageBadge(group.stage) : group.url ? html`<a href="${web(group.url)}">${group.title}</a>` : group.title}</h2><span class="soft">${group.hint ?? plural(group.features.length, "feature")}</span>${group.progress && meter(group.progress)}${group.due && html`<span class="soft">due ${day(group.due, long)}</span>`}</header>`}
@@ -88,6 +93,7 @@ ${group.title && html`<header><h2>${group.stage ? stageBadge(group.stage) : grou
 // --- numbers ------------------------------------------------------------------------------
 
 function tiles({ data, now }) {
+	if (data.down) return ""; // a zero here would be wrong
 	const { waiting, hidden, toEveryone } = numbers(data.features, now);
 	const days = usage(data.features, data);
 	const asked = data.features.some((f) => f.usage);
@@ -100,12 +106,12 @@ ${tile("In production, no users", hidden.count, "", hidden.days === null ? "fini
 ${tile("From merge to everyone", toEveryone.days === null ? "–" : count(Math.round(toEveryone.days)), toEveryone.days !== null && (Math.round(toEveryone.days) === 1 ? "day" : "days"), toEveryone.of > 0 ? `median of ${plural(toEveryone.of, "feature")}` : "no feature here has reached everyone")}
 ${asked
 		? tile("New versions shown", compact(week), "", "times in the last 7 days", html`<svg class="spark" viewBox="0 0 120 28" preserveAspectRatio="none" aria-hidden="true"><polyline points="${days.map((d, i) => `${((i / (days.length - 1)) * 120).toFixed(1)},${(26 - (d.on / top) * 24).toFixed(1)}`).join(" ")}"/></svg>`)
-		: tile("New versions shown", "–", "", "needs the permission Account Analytics Read")}
+		: tile("New versions shown", "–", "", "could not be read: see the end of the page")}
 </section>`;
 }
 
 function chart(feature, data) {
-	if (!feature.usage) return html`<p class="soft">Not available: the token of the flags needs the permission Account Analytics Read.</p>`;
+	if (!feature.usage) return html`<p class="soft">Could not be read: the end of the page says why.</p>`;
 	const days = usage([feature], data);
 	const total = (part) => days.reduce((sum, d) => sum + d[part], 0);
 	if (total("on") + total("off") + total("failed") === 0) return html`<p class="soft">Nobody has reached this feature in the last ${days.length} days, or the code does not ask for the flag yet.</p>`;
@@ -168,7 +174,7 @@ function history(list, { named }) {
 	const days = Map.groupBy(list, (event) => event.at.slice(0, 10));
 	return html`<ol class="history">${[...days].map(([date, all]) => html`<li><h3>${day(date, { ...long, year: "numeric" })}</h3><ul>${all.map((event) => {
 		const [sign, text] = happened(event);
-		return html`<li class="${sign}">${icon(sign)}<p>${named && html`${event.features.map((f, i) => html`${i > 0 && ", "}<a class="name" data-swap href="${detail(f)}">${f.name}</a>`)}${event.kind === "merged" ? ": " : " "}`}${named || event.kind === "merged" ? text : `${text[0].toUpperCase()}${text.slice(1)}`}</p><time datetime="${event.at}">${new Date(event.at).toISOString().slice(11, 16)}</time></li>`;
+		return html`<li class="${sign}">${icon(sign)}<p>${named && html`${event.features.map((f, i) => html`${i > 0 && ", "}<a class="name" data-swap href="${detail(f)}">${called(f)}</a>`)}${event.kind === "merged" ? ": " : " "}`}${named || event.kind === "merged" ? text : `${text[0].toUpperCase()}${text.slice(1)}`}</p><time datetime="${event.at}">${new Date(event.at).toISOString().slice(11, 16)}</time></li>`;
 	})}</ul></li>`)}</ol>`;
 }
 
@@ -205,11 +211,11 @@ function graph(features, { data }, self) {
 	};
 	return html`<div class="scroll" tabindex="0" role="group" aria-label="What waits for what, from left to right"><div class="graph" style="width:${plan.full.width}px;height:${plan.full.height}px">
 <svg width="${plan.full.width}" height="${plan.full.height}" aria-hidden="true">${plan.edges.map(curve)}</svg>
-${plan.nodes.map(({ x, y, issue, feature }) => html`<a class="node ${feature ? "" : "issue"} ${feature && feature.name === self ? "self" : ""}" style="left:${x}px;top:${y}px;width:${plan.width}px;height:${plan.height}px" ${feature ? html`data-swap href="${detail(feature)}"` : html`href="${web(issue.url)}"`}><b>${feature ? feature.name : issue.title}</b><span>${feature ? stageBadge(stageOf(feature)) : html`<span class="soft">Issue #${issue.number}, ${issue.done ? "done" : "open"}</span>`}</span></a>`)}
+${plan.nodes.map(({ x, y, issue, feature }) => html`<a class="node ${feature ? "" : "issue"} ${feature && feature.name === self ? "self" : ""}" style="left:${x}px;top:${y}px;width:${plan.width}px;height:${plan.height}px" ${feature ? html`data-swap href="${detail(feature)}"` : html`href="${web(issue.url)}"`}><b>${feature ? called(feature) : issue.title}</b><span>${feature ? stageBadge(stageOf(feature)) : html`<span class="soft">Issue #${issue.number}, ${issue.done ? "done" : "open"}</span>`}</span></a>`)}
 </div></div>`;
 }
 
-const mini = (feature) => html`<li><a data-swap href="${detail(feature)}">${feature.name}</a>${stageBadge(stageOf(feature))}</li>`;
+const mini = (feature) => html`<li><a data-swap href="${detail(feature)}">${called(feature)}</a>${stageBadge(stageOf(feature))}</li>`;
 
 function map(page) {
 	const { data, view, chosen } = page;
@@ -225,6 +231,30 @@ ${together.length > 0 && html`<section class="group"><header><h2>What belongs to
 
 const PR_STATE = { merged: "Merged", open: "Open", draft: "Draft", closed: "Closed" };
 
+const SIGNS = { ok: "done", broken: "bad", other: "" };
+const said = (lines, now) => html`<ul class="checks">${lines.map(({ sign, text, open, at }) => html`<li class="${SIGNS[sign]}">${icon(sign)}<p>${text}${open && html` ${open.slice(0, 5).map((a, i) => html`${i > 0 && ", "}<a href="${web(a)}">${a}</a>`)}${open.length > 5 && ` and ${open.length - 5} more`}`}${at && html` <span class="soft">${clock(at, now)}</span>`}</p></li>`)}</ul>`;
+
+/** What the site answers now. It comes after the page, in its own request. */
+export function proven(feature, answers) {
+	const why = !feature.shows ? "flags.json has no \"shows\" for it: a piece of the page that only the new version has." : "Its address is on another domain, where this page cannot turn it on.";
+	return html`<div data-part="proof">${answers ? said(agreed(feature, answers)) : said([{ sign: "other", text: `Nobody knows whether strangers see it. ${why}` }])}</div>`;
+}
+
+function hidden(feature, { data, now }) {
+	return html`<section class="card"><h2>${feature.users === 0 || feature.disabled ? "Is it really hidden?" : "Does the site show it?"}</h2>
+<div data-part="proof" data-load="${detail(feature)}/proof"><p class="soft">Asking ${data.domain}… <noscript><a href="${detail(feature)}/proof">Ask it</a></noscript></p></div>
+${said(looked(feature), now)}</section>`;
+}
+
+/** A feature that exists only on GitHub so far. */
+function plan(feature, page, issue) {
+	return html`<section class="card"><h2>What comes next</h2><ul class="checks">
+<li class="${feature.milestone ? "done" : ""}">${icon(feature.milestone ? "ok" : "wait")}<p>A milestone says which goal it belongs to</p></li>
+<li class="${feature.steps?.length > 0 ? "done" : ""}">${icon(feature.steps?.length > 0 ? "ok" : "wait")}<p>Sub-issues split it into steps of one pull request each</p></li>
+<li>${icon("wait")}<p>Its first pull request adds it to <code>flags.json</code>, with <code>"issue": ${feature.issue}</code>. After the merge it can be turned on here</p></li>
+</ul><a class="button" href="${issue}">Open the issue${icon("out")}</a></section>`;
+}
+
 export function one(feature, page) {
 	const { data, now, chosen } = page;
 	const issue = issueUrl(data.repository, feature.issue);
@@ -235,17 +265,17 @@ export function one(feature, page) {
 	const list = (title, items) => items?.length > 0 && html`<dt>${title}</dt><dd>${items}</dd>`;
 	return html`<article class="one">
 <p class="crumb"><a data-swap href="/">All features</a></p>
-<header class="head"><div><h1>${feature.name}</h1><p class="lead">${feature.what}</p></div>
-<div class="do">${no ? html`<span class="soft">${no}</span>` : html`<span class="mine">${toggle(feature, page)}<label for="on-${feature.name}">${chosen.has(feature.name) ? "On for me" : "Off for me"}</label></span>`}<a class="button strong" href="${web(feature.try)}">Open on the site${icon("out")}</a></div></header>
+<header class="head"><div><h1>${called(feature)}</h1>${feature.what && html`<p class="lead">${feature.what}</p>`}</div>
+<div class="do">${feature.planned ? html`<a class="button strong" href="${issue}">Open the issue${icon("out")}</a>` : no ? html`<span class="soft">${no}</span>` : html`<span class="mine">${toggle(feature, page)}<label for="on-${feature.name}">${chosen.has(feature.name) ? "On for me" : "Off for me"}</label></span>`}${!feature.planned && html`<a class="button strong" href="${web(feature.try)}">Open on the site${icon("out")}</a>`}</div></header>
 <section class="card"><div class="status">${stageBadge(stageOf(feature))}<span>${STAGES[stageOf(feature)].hint}</span><span class="soft">Who has it: ${audience(feature)}</span></div>
 <ol class="steps">${steps(feature).map((s) => html`<li class="${s.state}"><i></i><b>${s.name}${s.name === "Some users" && stageOf(feature) === "releasing" ? `: ${feature.users}%` : ""}</b><span class="soft">${s.at ? day(s.at, long) : s.state === "now" ? "next" : s.state === "broken" ? "broken, needs a fix" : ""}</span></li>`)}</ol></section>
 <div class="two"><div>
-<section class="card"><h2>How often it was shown</h2>${chart(feature, data)}</section>
+${!feature.planned && html`${hidden(feature, page)}<section class="card"><h2>How often it was shown</h2>${chart(feature, data)}</section>`}
 <section class="card"><h2>Relations</h2>${linked ? graph([feature], page, feature.name) : html`<p class="soft">This feature waits for nothing, and nothing waits for it.</p>`}
 ${together.map((group) => html`<div class="with"><h3>Also in ${group.why}</h3><ul class="minis">${group.features.map(mini)}</ul></div>`)}</section>
 <section class="card"><h2>What happened</h2>${past.length > 0 ? history(past, { named: false }) : html`<p class="soft">Nothing yet.</p>`}</section>
 </div><aside>
-<section class="card"><h2>What to write next</h2><p class="soft">As a comment on <a href="${issue}">issue #${feature.issue}</a>.</p><ul class="commands">${commands(feature).map((c) => html`<li><button type="button" data-copy="${c.text}" title="Copy"><code>${c.text.trim()}</code><span>Copy</span></button><p class="soft">${c.why}</p></li>`)}</ul><a class="button" href="${issue}#new_comment_field">Open the issue${icon("out")}</a></section>
+${feature.planned ? plan(feature, page, issue) : html`<section class="card"><h2>What to write next</h2><p class="soft">As a comment on <a href="${issue}">issue #${feature.issue}</a>.</p><ul class="commands">${commands(feature).map((c) => html`<li><button type="button" data-copy="${c.text}" title="Copy"><code>${c.text.trim()}</code><span>Copy</span></button><p class="soft">${c.why}</p></li>`)}</ul><a class="button" href="${issue}#new_comment_field">Open the issue${icon("out")}</a></section>`}
 <section class="card"><h2>Context</h2><dl>
 ${list("Issue", [html`<a href="${issue}">#${feature.issue} ${feature.title ?? ""}</a>${feature.closed && html` <span class="soft">closed</span>`}`])}
 ${list("Labels", feature.labels?.length > 0 && [html`<span class="context">${feature.labels.map((l) => html`<a class="chip" data-swap href="${address("/", {}, { label: l.name })}">${dot(l.color)}${l.name}</a>`)}</span>`])}
@@ -267,10 +297,19 @@ export function message(title, body, back) {
 }
 
 function mine({ data, chosen, until, here }) {
-	const names = data.features.filter((f) => !locked(f) && chosen.has(f.name));
+	const names = data.features.filter((f) => chosen.has(f.name));
 	if (names.length === 0) return html`<div class="mine-bar" data-part="mine" role="status"><p>You see <b>the public version</b> of ${data.domain}.</p></div>`;
 	return html`<div class="mine-bar changed" data-part="mine" role="status"><p><b>On in this browser only:</b> ${names.map((f, i) => html`${i > 0 && ", "}<a data-swap href="${detail(f)}">${f.name}</a>`)}. <span>Until ${day(until, long)}.</span></p><form method="post" action="/" data-swap><input type="hidden" name="back" value="${here}"><button name="public" value="yes">Show me the public version</button></form></div>`;
 }
+
+/** A time for people. The script turns it into "3 min ago", and into the clock of the person who looks. */
+const clock = (at, now) => html`<time datetime="${new Date(at).toISOString()}" data-ago>${day(at) !== day(now) && `${day(at)}, `}${new Date(at).toISOString().slice(11, 16)} UTC</time>`;
+
+const updated = ({ data, now, here }) => html`<p class="updated" data-part="updated"><span class="soft">${data.down ? "Tried" : "Updated"} ${clock(data.read, now)}</span><a id="update" class="button" data-swap data-fresh href="${here}">${icon("update")}Update</a></p>`;
+
+const runs = (data) => `https://github.com/${data.repository}/actions/workflows/cd-flags.yml`;
+
+const silent = ({ data, now }) => html`<div data-part="silent">${leaking(data.features).map((f) => html`<p class="alert" role="alert">${icon("broken")}<span><b>Everyone can see <a data-swap href="${detail(f)}">${f.name}</a></b>, though it is off for users.</span></p>`)}${late(data, now) && html`<p class="alert" role="alert">${icon("broken")}<span><b>What comes from GitHub is old</b>: plans, labels, milestones and pull requests are from ${day(data.at, long)}. <a href="${runs(data)}">The run that reads them</a> should come at least once a day. Who has a feature is still asked now.</span></p>`}${data.down && html`<p class="alert" role="alert">${icon("broken")}<span><b>Flagship did not answer</b>, so this page does not know who has which feature. It shows nothing older instead. The site keeps working: a flag that cannot be read is off. ${data.down}</span></p>`}</div>`;
 
 export const TABS = { "/": "Features", "/timeline": "Timeline", "/map": "Map" };
 
@@ -286,9 +325,9 @@ export function document(title, body, assets, page) {
 <style>${new Html(assets.style)}</style>
 ${data && html`<script src="/page.js?${assets.version}" defer></script>`}
 </head>
-<body>${data && ICONS}${data && html`<div class="top"><a class="brand" data-swap href="/">${data.domain} <span>features</span></a><nav data-part="tabs" aria-label="Views">${Object.entries(TABS).map(([path, name]) => html`<a data-swap href="${address(path, page.view, { by: "" })}" ${path === page.path ? new Html('aria-current="page"') : ""}>${name}</a>`)}</nav></div>${mine(page)}`}
+<body>${data && ICONS}${data && html`<div class="top"><a class="brand" data-swap href="/">${data.domain} <span>features</span></a><nav data-part="tabs" aria-label="Views">${Object.entries(TABS).map(([path, name]) => html`<a data-swap href="${address(path, page.view, { by: "" })}" ${path === page.path ? new Html('aria-current="page"') : ""}>${name}</a>`)}</nav>${updated(page)}</div>${mine(page)}${silent(page)}`}
 <main ${data && new Html('data-part="main"')}>${body}</main>
-${data && html`<footer><p>State of ${day(data.at, { ...long, year: "numeric" })}, ${new Date(data.at).toISOString().slice(11, 16)} UTC. It is renewed after every deploy, every /flag command and once a day. <a href="https://github.com/${data.repository}/actions/workflows/cd-flags.yml">Renew it now</a> with Run workflow. Labels, milestones and links come from the issues on GitHub.</p>
+${data && html`<footer><p>Who has a feature, its history and its numbers come from Cloudflare Flagship, each time this page is opened or updated. Issues, labels, milestones, links and pull requests come from GitHub, last read ${clock(data.at, page.now)}: after a deploy, after a comment or a change on the issue of a feature, after a change of a milestone, and once a day. To read them now, choose Run workflow <a href="${runs(data)}">on GitHub</a>.</p>
 ${data.missing.length > 0 && html`<ul>${data.missing.map((m) => html`<li><b>${m.part}</b> could not be read: ${m.why}</li>`)}</ul>`}
 <p>Public key for the application: <code>${page.publicKey}</code></p></footer>`}
 </body>

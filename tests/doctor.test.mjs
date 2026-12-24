@@ -9,7 +9,14 @@ import { fileURLToPath } from "node:url";
 import { client, examine, KIT_VARIABLES, parse, pinned, render } from "../doctor.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
-const template = (name) => readFileSync(join(root, "templates", name), "utf8");
+const kitFile = (path) => readFileSync(join(root, path), "utf8");
+const template = (name) => kitFile(`templates/${name}`);
+const FLAG_FILES = { "cd-kit/features.ts": "app/features.ts", ".agents/skills/cd-kit-flags/SKILL.md": "app/cd-kit-flags/SKILL.md" };
+/** What install.sh --flags writes. */
+const withFlags = (s) => {
+  s.files["cd-flags.yml"] = installed("cd-flags.yml");
+  for (const [path, source] of Object.entries(FLAG_FILES)) s.others[path] = kitFile(source);
+};
 const installed = (name, { ref = "v0", branch = "main" } = {}) => render(name, template(name), ref, branch, "");
 const HOUR = 3_600_000;
 
@@ -18,6 +25,8 @@ function healthy() {
   return {
     meta: { full_name: "acme/site", default_branch: "main", visibility: "private", allow_auto_merge: true, owner: { type: "Organization" } },
     files: { "cd.yml": installed("cd.yml"), "cd-kit-update.yml": installed("cd-kit-update.yml") },
+    others: {}, // files outside .github/workflows
+    kitLacks: [], // files that this version of cd-kit does not have
     pkg: { scripts: { build: "x" } },
     variables: { CD_RUNS_ON: '["self-hosted","pool"]', CD_APP_CLIENT_ID: "Iv1", CD_SMOKE_URL: "https://site.example" },
     secrets: ["CD_APP_PRIVATE_KEY"],
@@ -55,8 +64,8 @@ async function fakeGitHub(state) {
       if (refused) return answer(refused, { message: "refused" });
       const production = state.environments.production;
       const named = (names) => names.map((name) => ({ name }));
-      const kit = path.match(/^\/repos\/hashorva\/cd-kit\/contents\/templates\/(.+)$/);
-      if (kit) return answer(200, template(kit[1]));
+      const kit = path.match(/^\/repos\/hashorva\/cd-kit\/contents\/(.+)$/)?.[1];
+      if (kit) return state.kitLacks.includes(kit) ? answer(404, {}) : answer(200, kitFile(kit));
       if (req.method !== "GET") {
         writes.push(`${req.method} ${path.replace(R, "")}`);
         if (path === `${R}/rulesets`) return state.rulesets.push({ source: "Repository", rules: body.rules }), answer(201, {});
@@ -75,6 +84,8 @@ async function fakeGitHub(state) {
       const file = path.match(/\/contents\/\.github\/workflows\/(.+)$/);
       if (file) return answer(200, state.files[file[1]]);
       if (path === `${R}/contents/${state.variables.CD_WORKING_DIRECTORY ? `${state.variables.CD_WORKING_DIRECTORY}/` : ""}package.json`) return state.pkg ? answer(200, JSON.stringify(state.pkg)) : answer(404, {});
+      const other = Object.keys(FLAG_FILES).find((name) => path === `${R}/contents/${name}`);
+      if (other) return state.others[other] ? answer(200, state.others[other]) : answer(404, {});
       if (path === `${R}/actions/variables`) return page("variables", Object.entries(state.variables).map(([name, value]) => ({ name, value })));
       if (path === `${R}/actions/secrets`) return page("secrets", named(state.secrets));
       if (path === `${R}/environments`) {
@@ -117,6 +128,12 @@ test("a repository that meets the standard passes, and nothing is written", asyn
   assert.match(text, /acme\/site: meets the standard/);
   assert.doesNotMatch(text, /[✗!?] /);
   assert.deepEqual(writes, []);
+});
+
+test("a version of cd-kit without the flag code asks for none", async () => {
+  const { text } = await doctor((s) => { withFlags(s); s.others = {}; s.kitLacks = Object.values(FLAG_FILES); });
+  assert.match(text, /meets the standard/);
+  assert.doesNotMatch(text, /features\.ts|SKILL\.md/);
 });
 
 test("--fix on a repository that meets the standard changes nothing", async () => {
@@ -163,10 +180,14 @@ const PROBLEMS = [
   ["a fixer without its workflow", (s) => { s.variables.CD_FIXER = "true"; s.secrets.push("CLAUDE_CODE_OAUTH_TOKEN"); }, /✗ CD_FIXER is on but cd-fixer\.yml is not installed/],
   ["a fixer without an AI", (s) => { s.variables.CD_FIXER = "true"; s.files["cd-fixer.yml"] = installed("cd-fixer.yml"); }, /✗ CD_FIXER is on without an AI/],
   ["flags without their workflow", (s) => Object.assign(s.variables, { CD_FLAGS: "true", CD_FLAGS_APP: "a" }), /✗ CD_FLAGS is on but cd-flags\.yml is not installed/],
-  ["flags without an app", (s) => { s.variables.CD_FLAGS = "true"; s.files["cd-flags.yml"] = installed("cd-flags.yml"); }, /✗ CD_FLAGS is on without CD_FLAGS_APP/],
+  ["flags without an app", (s) => { s.variables.CD_FLAGS = "true"; withFlags(s); }, /✗ CD_FLAGS is on without CD_FLAGS_APP/],
+  ["flags without their code and guide", (s) => { withFlags(s); s.others = {}; }, /✗ cd-kit\/features\.ts and \.agents\/skills\/cd-kit-flags\/SKILL\.md differ from cd-kit v0/],
+  ["flag code that was edited", (s) => { withFlags(s); s.others["cd-kit/features.ts"] += "// mine\n"; }, /✗ cd-kit\/features\.ts differs from cd-kit v0/],
+  ["a features page without its token", (s) => { withFlags(s); Object.assign(s.variables, { CD_FLAGS: "true", CD_FLAGS_APP: "a", CD_FLAGS_PANEL: "features.example.com" }); }, /✗ CD_FLAGS_PANEL is set without CD_FLAGS_READ_TOKEN/],
+  ["the page's token outside the environment", (s) => s.secrets.push("CD_FLAGS_READ_TOKEN"), /✗ .*CD_FLAGS_READ_TOKEN/],
   ["flags that do not reach Flagship", (s) => {
     Object.assign(s.variables, { CD_FLAGS: "true", CD_FLAGS_APP: "a" });
-    s.files["cd-flags.yml"] = installed("cd-flags.yml");
+    withFlags(s);
     const run = (event, conclusion) => ({ event, status: "completed", conclusion, html_url: "https://run/3" });
     s.flagRuns = [run("pull_request", "success"), run("issue_comment", "skipped"), run("schedule", "failure"), run("schedule", "success")];
   }, /✗ the last run of cd-flags ended as failure/],
@@ -204,7 +225,8 @@ const ADVICE = [
   ["held deploys", (s) => (s.variables.CD_DEPLOY_ENABLED = "false"), /! deploys are held/],
   ["EmDash without its settings", (s) => (s.pkg.dependencies = { emdash: "1" }), /! it depends on EmDash without D1_DATABASE_ID and EMDASH_TARGET_FINGERPRINT/],
   ["a fixer that is switched off", (s) => (s.files["cd-fixer.yml"] = installed("cd-fixer.yml")), /! cd-fixer\.yml is installed but CD_FIXER is not true/],
-  ["flags that are switched off", (s) => (s.files["cd-flags.yml"] = installed("cd-flags.yml")), /! cd-flags\.yml is installed but CD_FLAGS is not true/],
+  ["flags that are switched off", withFlags, /! cd-flags\.yml is installed but CD_FLAGS is not true/],
+  ["flags whose red run nobody hears of", (s) => { withFlags(s); s.files["cd-notify.yml"] = installed("cd-notify.yml").replace(', "cd-flags"', ""); Object.assign(s.variables, { CD_FLAGS: "true", CD_FLAGS_APP: "a" }); s.flagRuns = [{ event: "schedule", status: "completed", conclusion: "success" }]; }, /! nobody is told when a run of cd-flags fails/],
   ["no run yet", (s) => (s.runs = []), /! cd has not finished a run on main yet/],
 ];
 for (const [what, change, finding] of ADVICE) {
@@ -262,8 +284,13 @@ test("pull_request_target that never uses the pull request's commit is fine", as
   assert.doesNotMatch(text, /pull_request_target/);
 });
 
+test("flags whose red run opens an issue need no advice", async () => {
+  const { text } = await doctor((s) => { withFlags(s); s.files["cd-notify.yml"] = installed("cd-notify.yml"); Object.assign(s.variables, { CD_FLAGS: "true", CD_FLAGS_APP: "a" }); });
+  assert.doesNotMatch(text, /nobody is told/);
+});
+
 test("the workflows cd-notify.yml watches are the repository's own", async () => {
-  const { passed, text } = await doctor((s) => (s.files["cd-notify.yml"] = installed("cd-notify.yml").replace('    workflows: ["cd"]', () => '    workflows:\n      - cd\n      - "nightly $& run"')));
+  const { passed, text } = await doctor((s) => (s.files["cd-notify.yml"] = installed("cd-notify.yml").replace('    workflows: ["cd", "cd-flags"]', () => '    workflows:\n      - cd\n      - "nightly $& run"')));
   assert.equal(passed, true, text);
 });
 
@@ -334,7 +361,7 @@ test("render writes what install.sh writes", () => {
   const install = (...args) => execFileSync("bash", [join(root, "install.sh"), "--target", target, "--visibility", "private", ...args], { stdio: "pipe" });
   install("--ref", "v0-next", "--branch", "release", "--notify", "--catch-up", "--keep-prs-current");
   const notify = join(target, ".github/workflows/cd-notify.yml");
-  writeFileSync(notify, readFileSync(notify, "utf8").replace('    workflows: ["cd"]', '    workflows:\n      - cd\n      - "a & b"'));
+  writeFileSync(notify, readFileSync(notify, "utf8").replace('    workflows: ["cd", "cd-flags"]', '    workflows:\n      - cd\n      - "a & b"'));
   install("--update");
   for (const name of ["cd.yml", "cd-kit-update.yml", "cd-notify.yml", "cd-catch-up.yml", "cd-keep-prs-current.yml"]) {
     const text = readFileSync(join(target, ".github/workflows", name), "utf8");

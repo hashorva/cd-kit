@@ -4,7 +4,10 @@
 // issue; a release is a change of the flag, not a deploy.
 //
 // flags.json, at the root of the repository, lists the flags that exist in the code:
-//   { "new-checkout": { "what": "The checkout in one step", "issue": 12, "try": "https://example.com/checkout" } }
+//   { "new-checkout": { "what": "The checkout in one step", "issue": 12, "try": "https://example.com/checkout",
+//                       "shows": "Pay in one step" } }
+// `shows` is a piece of the answer that only the new version has. `files` names static files of the feature that
+// only the Worker may hand out, for example ["/en/checkout-v2/"].
 //
 // On the issue, one command at the start of a comment:
 //   /flag ok              it works in production: it may be released
@@ -17,29 +20,38 @@
 //   check  on a pull request: the flags and their issues are in order, and the description names the
 //          flag. It holds no secret.
 //   run    everything else. It looks at every flag and does what is still to do: creates it, answers new
-//          commands, announces what was deployed, reminds. GitHub drops a waiting run when a newer one
+//          commands, announces what was deployed, reminds, and asks the site as a stranger whether a feature that
+//          is off for users is really hidden (leaks.mjs). GitHub drops a waiting run when a newer one
 //          arrives, so no run may count on its own event, and doing it twice changes nothing.
 //
 // Env (both): GH_TOKEN, GITHUB_REPOSITORY, BRANCH, REPO_DIR.
 //   check:  PR
-//   run:    TESTERS, ISSUE (looked at first), PANEL (address of the features page), FEATURES (where to
-//           write what the page shows), and flagship.mjs's
+//   run:    TESTERS, ISSUE (looked at first), LOOK (ask the site as a stranger, and again
+//           after this many ms where it shows a hidden feature; empty: do not ask), PANEL (address of the features page), FEATURES (where to
+//           write what the page knows from GitHub), and flagship.mjs's
 
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { github, message, retry } from "./ai-review.mjs";
+import { days, REMOVE_AFTER, settle, shown, stageOf } from "./flag-rules.mjs";
 import { flagship } from "./flagship.mjs";
+import { expected, look, stranger } from "./leaks.mjs";
 import { address } from "./panel.mjs";
 import { context } from "./panel-data.mjs";
 import { DEPLOY_STEPS, didStep } from "./trial.mjs";
 
+export { REMOVE_AFTER, settle, stageOf };
+
 export const FILE = "flags.json";
+/** The code that install.sh --flags writes. Only this file may ask Flagship. */
+const CODE = "cd-kit/features.ts";
+/** A call of the binding, or of an OpenFeature client. A stand-in in a test defines these and calls nothing. */
+const ASKS = "\\.get(Boolean|String|Number|Object)(Value|Details)[[:space:]]*[<(]";
 /** The comments that count as cd-kit's own. Anyone can write the marker; only this login posts it. */
 const SELF = "github-actions[bot]";
-/** Days at 100% before the flag should leave the code (Continuous Deployment, ch. 8, "Toggle cleanup"). */
-export const REMOVE_AFTER = 14;
 /** Days off before a reminder: code nobody uses is inventory (ch. 3, "Hiding Work in Progress"). */
 export const WAITING_AFTER = 30;
 const RECENT_DAYS = 14;
@@ -54,7 +66,6 @@ export const STAGES = {
 	remove: ["flag: to remove", "c5def5", "On for everyone for two weeks: remove it from the code"],
 };
 
-const days = (from, to) => Math.floor((Date.parse(to) - Date.parse(from)) / 86_400_000);
 
 // --- what people write ----------------------------------------------------------------
 
@@ -78,8 +89,10 @@ export function parseRegistry(text) {
 		else if (owner.has(flag.issue)) wrong.push(`it shares issue #${flag.issue} with ${owner.get(flag.issue)}; each flag needs its own, because /flag commands are written there`);
 		else owner.set(flag.issue, name);
 		if (typeof flag?.try !== "string" || !URL.canParse(flag.try) || !/^https?:/.test(flag.try)) wrong.push('"try" must be the production address where a tester sees it');
+		if (flag?.shows !== undefined && (typeof flag.shows !== "string" || flag.shows.trim().length < 4)) wrong.push('"shows" must be a piece of the page, at least 4 characters, that only the new version has');
+		if (flag?.files !== undefined && !(Array.isArray(flag.files) && flag.files.every((f) => typeof f === "string" && /^\/[^/]/.test(f)))) wrong.push('"files" must be a list of paths, for example ["/en/checkout-v2/"]');
 		if (wrong.length > 0) errors.push(...wrong.map((w) => `flag ${name}: ${w}`));
-		else flags[name] = { what: flag.what.trim(), issue: flag.issue, try: flag.try };
+		else flags[name] = { what: flag.what.trim(), issue: flag.issue, try: flag.try, ...(flag.shows && { shows: flag.shows.trim() }), ...(flag.files?.length && { files: flag.files }) };
 	}
 	return { flags, errors };
 }
@@ -112,22 +125,6 @@ export function parseCommand(body) {
 }
 
 // --- the rules ------------------------------------------------------------------------
-
-/** Who has the flag, as cd-kit remembers it, to notice a change made in the dashboard. */
-const shown = (state) => (state.disabled ? "disabled" : String(state.users));
-
-/** What to remember with a change: who has the flag now, and since when everyone does. */
-export const settle = (meta, state, today) => ({ ...meta, shown: shown(state), live_since: shown(state) === "100" ? meta.live_since || today : "" });
-
-export function stageOf(state, today) {
-	if (state.users === null) return null;
-	if (state.disabled) return "broken";
-	const { verdict, live_since: since } = state.meta;
-	if (state.users === 100) return since && days(since, today) >= REMOVE_AFTER ? "remove" : "live";
-	if (verdict === "broken") return "broken";
-	if (verdict !== "ok") return "test";
-	return state.users > 0 ? "releasing" : "ok";
-}
 
 export function whoHasIt(state) {
 	if (state.disabled) return "nobody: it is switched off in the Flagship dashboard";
@@ -226,26 +223,44 @@ export function reminder(state, { name, today }) {
 	return null;
 }
 
+/**
+ * What to say when a stranger sees a feature that is off for users, or no longer does. `last` is the key of what
+ * was said before, so the same is not said twice.
+ */
+export function openness(name, { expect, asked, open, why }, last) {
+	if (why || expect !== "hidden") return null; // nobody knows, or it is meant to be seen
+	const key = open.length > 0 ? `open-${createHash("sha256").update([...open].sort().join("\n")).digest("hex").slice(0, 12)}` : "open-none";
+	if (key === (last ?? "open-none")) return null;
+	if (open.length === 0) return { key, text: `\`${name}\` is hidden again. I asked for it signed out at ${asked} addresses, and none shows it.` };
+	const some = open.slice(0, 5).map((address) => `- <${address}>`).join("\n");
+	return {
+		key,
+		text: `**Everyone can see \`${name}\`, though it is off for users.** Signed out, I got it at:\n\n${some}${open.length > 5 ? `\n- and ${open.length - 5} more` : ""}\n\nThe flag is not asked there: a spelling of the address that the router hands on, a list of pages, or a check of the flag that is missing. Close it in a pull request with the line \`Flag: ${name}\`. I look again after each deploy, and once a day.\n\nIf users should see this text, then the old version has it too: choose another piece for \`shows\` in ${FILE}.`,
+	};
+}
+
 const mark = (what) => `<!-- cd-kit:flag ${what} -->`;
 /** What cd-kit already did on an issue: the last command it answered, and the notes it wrote. */
 export function readMarks(comments) {
 	const marks = comments.filter((c) => c.user?.login === SELF).flatMap((c) => [...String(c.body).matchAll(/<!-- cd-kit:flag (\S+) -->/g)].map((m) => m[1]));
 	const numbers = (prefix) => marks.filter((m) => m.startsWith(prefix)).flatMap((m) => m.slice(prefix.length).split(",").map(Number));
-	return { answered: Math.max(0, ...numbers("comment=")), prs: new Set(numbers("pr=")), notes: new Set(marks) };
+	return { answered: Math.max(0, ...numbers("comment=")), prs: new Set(numbers("pr=")), notes: new Set(marks), open: marks.findLast((m) => m.startsWith("open-")) };
 }
 
 // --- check ----------------------------------------------------------------------------
 
 /** Problems of a pull request. `issues` maps an issue number to its state, `used` says whether code names a flag. */
-export function problems({ pr, registry, before, issues, used }) {
+export function problems({ pr, registry, before, issues, used, direct = [] }) {
 	const { flags, errors } = registry;
 	const found = [...errors];
-	for (const [name, { issue }] of Object.entries(flags)) {
+	for (const [name, { issue, shows }] of Object.entries(flags)) {
 		const state = issues.get(issue);
+		if (!shows) found.push(`flag ${name}: ${FILE} needs "shows", a piece of the page that only the new version has. With it cd-kit asks the production site whether strangers can see the feature`);
 		if (state !== "open") found.push(`flag ${name}: its issue #${issue} ${state ? "is closed. Reopen it: it stays open until the flag is out of the code" : "does not exist"}`);
 		if (!used(name)) found.push(`flag ${name}: no code reads it. Read it where the new behaviour starts, or remove it from ${FILE}`);
 		if (closes(pr.body).includes(issue)) found.push(`merging this would close #${issue}, the issue of flag ${name}. Write "Part of #${issue}": the test and the release happen there`);
 	}
+	for (const file of direct) found.push(`${file} asks Flagship itself. Use withFeatures of ${CODE}: it keeps an answer that depends on a flag out of every cache, so that users never get a tester's page`);
 	if (pr.user?.type === "Bot") return found;
 	const { names, none, reason } = readFlagLine(pr.body);
 	if (none && !reason) found.push('say why after "Flag: none", for example "Flag: none, a fix users should get at once"');
@@ -272,12 +287,14 @@ async function runCheck(env) {
 		const found = await retry(() => gh.request("GET", `${repo}/issues/${issue}`)).catch(missing);
 		if (found && !found.pull_request) issues.set(issue, found.state);
 	}
-	const used = (name) => {
-		const { status, stderr } = spawnSync("git", ["grep", "-q", "-F", "-e", name, "--", ".", `:!${FILE}`, ":!*.md"], { cwd: env.REPO_DIR, encoding: "utf8" });
-		if (status > 1) throw new Error(`git grep: ${stderr.trim()}`);
-		return status === 0;
+	const grep = (...args) => {
+		const { status, stdout, stderr } = spawnSync("git", ["grep", ...args, "--", ".", `:!${FILE}`, ":!*.md", `:!${CODE}`], { cwd: env.REPO_DIR, encoding: "utf8" });
+		if (status !== 0 && status !== 1) throw new Error(`git grep: ${stderr?.trim()}`);
+		return stdout.split("\0").filter(Boolean);
 	};
-	const found = problems({ pr, registry, before: base ? parseRegistry(base).flags : {}, issues, used });
+	const used = (name) => grep("-l", "-z", "-F", "-e", name).length > 0;
+	const direct = grep("-l", "-z", "-E", "-e", ASKS);
+	const found = problems({ pr, registry, before: base ? parseRegistry(base).flags : {}, issues, used, direct });
 	for (const problem of found) console.log(`::error title=Feature flags::${problem}`);
 	if (found.length > 0) process.exitCode = 1;
 	else console.log("Feature flags are in order.");
@@ -399,20 +416,38 @@ async function runAll(env) {
 
 		const stage = stageOf(state, today);
 		if (stage) await setLabel(flag.issue, stage);
-		return { users: state.users, disabled: state.disabled, marked: state.marked, since: state.meta.since, stage, who: whoHasIt(state) };
+		return { stage, who: whoHasIt(state), changed: state.changed, expect: expected(state), open: done.open };
 	};
 
 	const rows = [];
 	const features = [];
+	const toLook = [];
 	const first = Number(env.ISSUE);
 	for (const [name, flag] of Object.entries(flags).sort(([, a], [, b]) => (b.issue === first) - (a.issue === first))) {
 		try {
 			const now = await one(name, flag);
 			rows.push(`| \`${name}\` | #${flag.issue} | ${now.who} | ${now.stage ? STAGES[now.stage][0].slice(6) : "changed by hand"} |`);
-			const { users, disabled, marked, since, stage } = now;
-			features.push({ name, ...flag, users, disabled, marked, since, stage });
+			features.push({ name, ...flag, changed: now.changed });
+			if (env.LOOK) toLook.push({ feature: features.at(-1), flag, ...now });
 		} catch (error) {
-			features.push({ name, ...flag, failed: true });
+			features.push({ name, ...flag });
+			failures.push(`flag ${name}: ${message(error)}`);
+		}
+	}
+
+	// Last, when every flag is as it should be: does the site agree?
+	for (const { feature, flag, expect, open } of toLook) {
+		const { name } = feature;
+		try {
+			const seen = await look(flag, { expect, visit: stranger, again: Number(env.LOOK) });
+			feature.seen = { at: Date.now(), ...seen };
+			const said = openness(name, seen, open);
+			if (said) await post(flag.issue, `${mark(said.key)}\n${said.text}`);
+			if (seen.why) console.log(`::warning title=Feature flags::flag ${name}: could not see whether strangers get it: ${seen.why}`);
+			if (seen.shown === false) console.log(`::warning title=Feature flags::flag ${name}: everyone has it, but ${flag.try} does not show "${flag.shows}"`);
+			if (seen.open.length > 0) failures.push(`flag ${name}: it is off for users, but everyone gets it at ${seen.open[0]}${seen.open.length > 1 ? ` and ${seen.open.length - 1} more` : ""}`);
+			if (seen.stored) failures.push(`flag ${name}: something changes the Cache-Control of ${flag.try} after withFeatures, so a browser may keep a page that depends on the flag`);
+		} catch (error) {
 			failures.push(`flag ${name}: ${message(error)}`);
 		}
 	}
@@ -427,7 +462,7 @@ async function runAll(env) {
 	}
 
 	if (panel && env.FEATURES) {
-		const page = await context(features.sort((a, b) => a.name.localeCompare(b.name)), { gh, engine, repository: env.GITHUB_REPOSITORY, today, flagsOf: (body) => readFlagLine(body).names });
+		const page = await context(features.sort((a, b) => a.name.localeCompare(b.name)), { gh, engine, repository: env.GITHUB_REPOSITORY, flagsOf: (body) => readFlagLine(body).names });
 		for (const { part, why } of page.missing) console.log(`::warning title=Features page::${part}: ${why}`);
 		writeFileSync(env.FEATURES, JSON.stringify(page));
 	}

@@ -212,6 +212,26 @@ check "--flags sets CD_FLAGS=true" grep -qxF '# repository variable CD_FLAGS=tru
 out=$(bash "$installer" --update --target "$flags_repo" --dry-run 2>&1)
 check "--update keeps the flags" grep -qF 'cd-flags.yml ---' <<<"$out"
 check "--update does not switch the flags on again" not grep -q 'CD_FLAGS=true' <<<"$out"
+check "with the flags comes who tells when their run fails" grep -qxF '    workflows: ["cd", "cd-flags"]' "$flags_repo/.github/workflows/cd-notify.yml"
+skill=".agents/skills/cd-kit-flags/SKILL.md"
+check "the flags bring their code, byte for byte" cmp "$root/app/features.ts" "$flags_repo/cd-kit/features.ts"
+check "and the guide for agents, byte for byte" cmp "$root/app/cd-kit-flags/SKILL.md" "$flags_repo/$skill"
+check "no Claude Code, no .claude folder" test ! -e "$flags_repo/.claude"
+expect_err "code that is there is not overwritten without --force" bash "$installer" --ref v0 --target "$flags_repo" --flags
+echo changed >"$flags_repo/cd-kit/features.ts"; rm -r "$flags_repo/.agents"; echo rules >"$flags_repo/CLAUDE.md"
+expect_ok "--update brings both back" bash "$installer" --update --target "$flags_repo"
+check "the code is current again" cmp "$root/app/features.ts" "$flags_repo/cd-kit/features.ts"
+check "Claude Code finds the guide through a link" test "$(readlink "$flags_repo/.claude/skills/cd-kit-flags")/SKILL.md" = "../../$skill" -a -f "$flags_repo/.claude/skills/cd-kit-flags/SKILL.md"
+expect_ok "and a second update leaves the link" bash "$installer" --update --target "$flags_repo"
+rm -r "$flags_repo/.claude"; mkdir "$flags_repo/.claude"; ln -s ../.agents/skills "$flags_repo/.claude/skills"
+expect_ok "a .claude/skills that is itself a link" bash "$installer" --update --target "$flags_repo"
+check "gets no link inside" test ! -L "$flags_repo/.agents/skills/cd-kit-flags/cd-kit-flags" -a ! -L "$flags_repo/.agents/skills/cd-kit-flags"
+rm "$flags_repo/.claude/skills"; mkdir "$flags_repo/own"; ln -s ../own "$flags_repo/.claude/skills"
+expect_ok "a .claude/skills that links to another folder" bash "$installer" --update --target "$flags_repo"
+check "is left alone" test -z "$(ls -A "$flags_repo/own")"
+plain="$repo-plain"; mkdir -p "$plain"; echo rules >"$plain/CLAUDE.md"
+expect_ok "an install without flags" bash "$installer" --ref v0 --target "$plain"
+check "writes only workflows" test "$(cd "$plain" && find . -type f -o -type l | grep -v '^./.github/workflows/' | sort)" = "./CLAUDE.md"
 repo=$(new_repo)
 out=$(bash "$installer" --ref v0 --target "$repo" --ai-review --dry-run 2>&1)
 check "--ai-review sets CD_REVIEW=true" grep -qxF '# repository variable CD_REVIEW=true' <<<"$out"
@@ -457,7 +477,7 @@ printf '# stale\n' >> "$repo/.github/workflows/cd.yml"
 python3 -I - "$repo/.github/workflows/cd-notify.yml" <<'PY'
 import sys
 text = open(sys.argv[1]).read()
-open(sys.argv[1], "w").write(text.replace('workflows: ["cd"]', 'workflows:\n      ["cd", "R&D nightly"]'))
+open(sys.argv[1], "w").write(text.replace('workflows: ["cd", "cd-flags"]', 'workflows:\n      ["cd", "R&D nightly"]'))
 PY
 out=$(bash "$installer" --update --target "$repo" --working-directory app 2>&1)
 check "--update keeps the pinned ref" grep -qF 'cd-kit/.github/workflows/ci.yml@v0.1.0' "$repo/.github/workflows/cd.yml"
@@ -468,6 +488,9 @@ import sys, yaml
 on = yaml.safe_load(open(sys.argv[1]))[True]["workflow_run"]
 assert on == {"workflows": ["cd", "R&D nightly"], "types": ["completed"]}, on
 PY
+sed -i '/^    workflows:/{N;s/.*/    workflows: ["cd"]/}' "$repo/.github/workflows/cd-notify.yml"
+bash "$installer" --update --target "$repo" >/dev/null 2>&1
+check "--update brings the default list of before v0.19 up to date" grep -qxF '    workflows: ["cd", "cd-flags"]' "$repo/.github/workflows/cd-notify.yml"
 check "--update overwrites changed files" not grep -qF '# stale' "$repo/.github/workflows/cd.yml"
 check "--update adds files that are new in cd-kit" test -f "$repo/.github/workflows/cd-kit-update.yml"
 check "--update sets no variables" not grep -q 'repository variable' <<<"$out"

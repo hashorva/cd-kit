@@ -21,16 +21,31 @@ function put(text, filtering) {
 	return true;
 }
 
-async function go(url, { body, keep, filtering } = {}) {
+/** The part of a page that comes later: what the site itself answers. Without it, the page is still whole. */
+async function load() {
+	const node = document.querySelector("[data-load]");
+	if (!node) return;
+	const answer = await fetch(node.dataset.load).then((response) => response.text()).catch(() => "");
+	const fresh = parts(new DOMParser().parseFromString(answer, "text/html")).get("proof");
+	if (fresh) node.replaceWith(document.adoptNode(fresh));
+	else node.textContent = "The site could not be asked. Update asks again.";
+}
+load();
+
+async function go(url, { body, keep, filtering, fresh, quiet } = {}) {
 	const turn = ++latest;
 	try {
-		const response = await fetch(url, body ? { method: "POST", body } : {});
+		// "no-store" also tells the page to ask Flagship again, and not to reuse the answer of a moment ago.
+		const response = await fetch(url, { ...(body && { method: "POST", body }), ...(fresh && { cache: "no-store" }) });
 		const text = await response.text();
 		if (turn !== latest) return;
 		if (!put(text, filtering)) throw new Error("not this page");
+		tellTime();
+		if (!filtering) load();
 		if (!body) history[keep ? "replaceState" : "pushState"](null, "", url);
 		if (!body && !keep) scrollTo(0, 0);
 	} catch {
+		if (quiet) return; // the time on the page says how old it is
 		if (body) location.reload();
 		else location.assign(url);
 	}
@@ -69,7 +84,37 @@ document.addEventListener("click", (event) => {
 	const link = event.target.closest("a[data-swap]");
 	if (!link || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
 	event.preventDefault();
-	go(link.getAttribute("href"));
+	if ("fresh" in link.dataset) update(link);
+	else go(link.getAttribute("href"));
+});
+
+// --- how old it is ----------------------------------------------------------------------------
+
+/** "3 min ago", and the full time by the person's own clock. */
+function tellTime() {
+	for (const node of document.querySelectorAll("time[data-ago]")) {
+		const at = new Date(node.dateTime);
+		const minutes = Math.floor((Date.now() - at) / 60_000);
+		const clock = at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+		node.title = at.toLocaleString();
+		node.textContent = minutes < 1 ? "just now" : minutes < 60 ? `${minutes} min ago` : minutes < 1440 ? `${Math.floor(minutes / 60)} h ago, at ${clock}` : at.toLocaleDateString([], { day: "numeric", month: "short" });
+	}
+}
+tellTime();
+setInterval(tellTime, 20_000);
+
+function update(button, quiet) {
+	button?.setAttribute("aria-busy", "true");
+	return go(location.pathname + location.search, { keep: true, fresh: true, quiet });
+}
+
+// Somebody comes back to this tab, for example from a comment on the issue: the page is current again by itself.
+const OLD = 30_000;
+document.addEventListener("visibilitychange", () => {
+	const read = document.querySelector(".updated time");
+	if (document.hidden || !read || Date.now() - new Date(read.dateTime) < OLD) return;
+	if (document.activeElement?.matches("input, select")) return; // they are choosing something
+	update(null, true);
 });
 
 addEventListener("popstate", () => go(location.pathname + location.search, { keep: true }));

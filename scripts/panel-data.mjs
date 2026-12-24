@@ -1,12 +1,15 @@
-// What the features page knows about each feature besides its flag: its issue on GitHub (labels, milestone,
-// epic, what it waits for, the pull requests that mention it), its history and its use. All of it is there to
-// be read, so nothing here stops a run: what could not be read is named on the page.
+// What the features page knows about each feature besides the state of its flag: its issue on GitHub (labels,
+// milestone, epic, what it waits for, the pull requests that mention it) and what happened to the flag. All of
+// it is there to be read, so nothing here stops a run: what could not be read is named on the page.
+//
+// The page itself uses `events` and `shares` for a flag that changed since the run, so this file uses nothing
+// of Node.
 
-import { message, retry } from "./ai-review.mjs";
+import { message, retry } from "./retry.mjs";
 
-/** Cloudflare keeps 32 days. */
-const USAGE_DAYS = 30;
 const AT_ONCE = 5;
+/** Features without a flag that are read. Each costs two or three questions, and a run may ask 1,000 an hour. */
+const PLANNED = 60;
 
 const asIssue = (issue) => ({ number: issue.number, title: issue.title, done: issue.state === "closed", url: issue.html_url });
 
@@ -59,7 +62,7 @@ export function mentions(timeline, { repository, name, flagsOf }) {
 	return { prs: all.filter((i) => i.pr).map(({ pr, done, ...rest }) => rest), issues: all.filter((i) => !i.pr) };
 }
 
-export async function context(features, { gh, engine, repository, today, flagsOf }) {
+export async function context(features, { gh, engine, repository, flagsOf }) {
 	const missing = [];
 	/** One reason for each part is enough. */
 	const attempt = async (part, read, otherwise) => {
@@ -83,9 +86,9 @@ export async function context(features, { gh, engine, repository, today, flagsOf
 		return epics.get(path);
 	};
 
-	const fromGitHub = async ({ name, issue: number }) => {
+	const fromGitHub = async ({ name, issue: number }, given) => {
 		const path = `/repos/${repository}/issues/${number}`;
-		const issue = await get(path);
+		const issue = given ?? await get(path);
 		const waits = issue.issue_dependencies_summary ?? {};
 		const [epic, steps, blockedBy, blocks, timeline] = await Promise.all([
 			epicOf(issue.parent_issue_url),
@@ -112,8 +115,21 @@ export async function context(features, { gh, engine, repository, today, flagsOf
 		};
 	};
 
-	const from = new Date(Date.parse(today) - (USAGE_DAYS - 1) * 86_400_000).toISOString().slice(0, 10);
-	const usage = await attempt("How often each version was shown", () => engine.usage(from), null);
+	// What is planned: the open issues of GitHub's own type "Feature" that have no flag yet.
+	const typed = await attempt("Planned features", () => list(`/repos/${repository}/issues?state=open&type=Feature`).catch((error) => {
+		if (error.status === 422) return []; // only organizations have types
+		throw error;
+	}), []);
+	const planned = typed.filter((issue) => !issue.pull_request && !features.some((f) => f.issue === issue.number));
+	if (planned.length > PLANNED) missing.push({ part: `${planned.length - PLANNED} of ${planned.length} planned features`, why: `it reads the newest ${PLANNED}` });
+	const plans = [];
+	for (let i = 0; i < Math.min(PLANNED, planned.length); i += AT_ONCE) {
+		plans.push(...await Promise.all(planned.slice(i, Math.min(PLANNED, i + AT_ONCE)).map(async (issue) => {
+			const plan = { name: `#${issue.number}`, planned: true, what: "", issue: issue.number, title: issue.title };
+			return { ...plan, ...await attempt("Issues and pull requests", () => fromGitHub(plan, issue), {}) };
+		})));
+	}
+
 	const full = [];
 	for (let i = 0; i < features.length; i += AT_ONCE) {
 		full.push(...await Promise.all(features.slice(i, i + AT_ONCE).map(async (feature) => {
@@ -121,8 +137,8 @@ export async function context(features, { gh, engine, repository, today, flagsOf
 				attempt("Issues and pull requests", () => fromGitHub(feature), {}),
 				attempt("History of the flags", () => engine.history(feature.name), { states: [] }),
 			]);
-			return { ...feature, ...github, events: events(history), shares: shares(history), ...(usage && { usage: usage[feature.name] ?? [] }) };
+			return { ...feature, ...github, events: events(history), shares: shares(history) };
 		})));
 	}
-	return { repository, today, at: Date.now(), from, features: full, missing };
+	return { repository, at: Date.now(), features: [...full, ...plans], missing };
 }

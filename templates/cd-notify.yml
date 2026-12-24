@@ -2,12 +2,12 @@
 # Opt-in failure notifier: when a listed workflow completes on __BRANCH__,
 # open or update one `ci-red` issue (see notify-failure.yml); green on the same
 # branch closes it. Edit the `workflows` list below to match your workflow
-# names. Uses GITHUB_TOKEN only.
+# names; one that the repository does not have is no problem. Uses GITHUB_TOKEN only.
 name: cd-notify
 
 on:
   workflow_run:
-    workflows: ["cd"]
+    workflows: ["cd", "cd-flags"]
     types: [completed]
 
 permissions: {}

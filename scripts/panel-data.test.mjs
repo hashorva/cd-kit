@@ -45,21 +45,36 @@ test("an issue is asked only for what it has, and an epic once", async () => {
 		"/issues/12": issue(12, { title: "Checkout", labels: [{ name: "shop", color: "fff000" }, { name: "flag: to test", color: "000" }], assignees: [{ login: "zam" }], parent_issue_url: "https://api.github.com/repos/o/r/issues/50", sub_issues_summary: { total: 2 }, issue_dependencies_summary: { total_blocked_by: 1, total_blocking: 1 },
 			milestone: { title: "Wave 1", html_url: "https://github.com/o/r/milestone/1", due_on: "2027-01-31T08:00:00Z", closed_issues: 3, open_issues: 1 } }),
 		"/issues/13": issue(13, { state: "closed", parent_issue_url: "https://ghe.example/api/v3/repos/o/r/issues/50", sub_issues_summary: { total: 0 }, issue_dependencies_summary: { total_blocked_by: 0, total_blocking: 0 } }),
+		"/issues?state=open&type=Feature": [issue(12), issue(31, { title: "Gift cards", labels: [], assignees: [], milestone: null, body: "Flag: a", sub_issues_summary: { total: 1 } }), issue(32, { pull_request: {} })],
+		"/issues/31/sub_issues": [issue(33)], "/issues/31/timeline": [],
 		"/issues/50": issue(50, { title: "The epic", sub_issues_summary: { total: 8, completed: 2 } }),
 		"/issues/12/sub_issues": [issue(21, { state: "closed" })], "/issues/12/dependencies/blocked_by": [issue(13)], "/issues/12/dependencies/blocking": [issue(14)], "/issues/12/timeline": [], "/issues/13/timeline": [],
 	};
 	const read = async (path) => (calls.push(path.replace("/repos/o/r", "")), answers[path.replace("/repos/o/r", "")] ?? assert.fail(path));
 	const gh = { request: (method, path) => (assert.equal(method, "GET"), read(path)), list: read };
-	const engine = { history: async () => ({ states: [], whole: true }), usage: async (from) => (calls.push(from), {}) };
-	const page = await context([{ name: "a", issue: 12 }, { name: "b", issue: 13 }], { gh, engine, repository: REPO, today: "2026-12-24", flagsOf: () => [] });
+	const engine = { history: async () => ({ states: [], whole: true }) };
+	const page = await context([{ name: "a", issue: 12 }, { name: "b", issue: 13 }], { gh, engine, repository: REPO, flagsOf: () => [] });
 	assert.deepEqual(page.missing, []);
-	const [a, b] = page.features;
+	const [a, b, ...planned] = page.features;
+	assert.deepEqual(planned.map((p) => [p.name, p.title, p.planned, p.issue, p.steps.length, p.closed]), [["#31", "Gift cards", true, 31, 1, false]], "not what has a flag, and no pull request");
+	assert.ok(!calls.includes("/issues/31"), "what the list said is not asked again");
 	assert.deepEqual([a.title, a.labels.map((l) => l.name), a.people, a.closed], ["Checkout", ["shop"], ["zam"], false]);
 	assert.deepEqual(a.milestone, { title: "Wave 1", url: "https://github.com/o/r/milestone/1", due: "2027-01-31", closed: 3, all: 4 });
 	assert.deepEqual([a.epic.title, a.epic.closed, a.epic.all, b.epic.number, b.closed], ["The epic", 2, 8, 50, true]);
 	assert.deepEqual([a.steps[0].done, a.blockedBy[0].number, a.blocks[0].number, b.steps, b.blockedBy, b.milestone], [true, 13, 14, [], [], null]);
 	assert.equal(calls.filter((c) => c === "/issues/50").length, 1);
 	assert.equal(calls.filter((c) => c.startsWith("/issues/13/")).length, 1, "only its timeline");
-	assert.ok(calls.includes("2026-11-25"), "30 days, today included");
-	assert.deepEqual([a.usage, page.from], [[], "2026-11-25"], "asked, and never shown");
+});
+
+test("planned features: none where GitHub has no types, a reason where they cannot be read, and never too many", async () => {
+	const planned = async (answer) => {
+		const list = async (path) => (path.includes("type=Feature") ? answer() : []);
+		const { features, missing } = await context([], { gh: { list, request: () => assert.fail("nothing to ask") }, engine: {}, repository: REPO, flagsOf: () => [] });
+		return { count: features.length, missing: missing.map((m) => `${m.part}: ${m.why}`) };
+	};
+	const refuse = (status) => () => { throw Object.assign(new Error(`HTTP ${status}`), { status }); };
+	assert.deepEqual(await planned(refuse(422)), { count: 0, missing: [] });
+	assert.deepEqual(await planned(refuse(403)), { count: 0, missing: ["Planned features: HTTP 403"] });
+	const many = Array.from({ length: 70 }, (_, i) => issue(100 + i, { labels: [], assignees: [], milestone: null }));
+	assert.deepEqual(await planned(() => many), { count: 60, missing: ["10 of 70 planned features: it reads the newest 60"] });
 });

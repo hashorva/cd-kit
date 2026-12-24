@@ -2,18 +2,19 @@
 // Flagship that evaluates the rules it is given. What a story asks is who sees the feature.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { readFlag, rulesFor } from "./flagship.mjs";
+import { live } from "../panel/live.mjs";
+import { flagship, readFlag, rulesFor } from "./flagship.mjs";
 import { announce, answer, closes, follow, parseCommand, parseRegistry, problems, readFlagLine, readMarks, reminder, settle, stageOf, STAGES } from "./flags.mjs";
 
 const SCRIPT = fileURLToPath(new URL("./flags.mjs", import.meta.url));
 const TODAY = "2026-03-20";
-const FLAG = { what: "The checkout in one step", issue: 12, try: "https://shop.example/checkout" };
+const FLAG = { what: "The checkout in one step", issue: 12, try: "https://shop.example/checkout", shows: "Pay in one step" };
 const REGISTRY = JSON.stringify({ checkout: FLAG });
 
 // --- what people write ----------------------------------------------------------------
@@ -28,6 +29,11 @@ test("flags.json: a good one, and every mistake by name", () => {
 	assert.match(wrong({ ...FLAG, issue: "12" }), /"issue"/);
 	assert.match(wrong({ ...FLAG, try: "/checkout" }), /"try"/);
 	assert.match(wrong({ ...FLAG, try: "javascript:alert(1)" }), /"try"/);
+	for (const shows of ["abc", "  a  ", 7, ["Pay"]]) assert.match(wrong({ ...FLAG, shows }), /"shows"/);
+	for (const files of ["/a/", ["a/"], ["//evil.example/"], [7]]) assert.match(wrong({ ...FLAG, files }), /"files"/);
+	const { flags } = parseRegistry(JSON.stringify({ a: { ...FLAG, shows: " Pay in one step ", files: ["/en/v2/"], more: 1 } }));
+	assert.deepEqual(flags.a, { ...FLAG, files: ["/en/v2/"] });
+	assert.deepEqual(parseRegistry(JSON.stringify({ a: { ...FLAG, shows: undefined } })).errors, [], "a flag from before is still read");
 	assert.match(wrong(null), /"what"[\s\S]*"issue"[\s\S]*"try"/);
 	assert.match(parseRegistry(JSON.stringify({ a: FLAG, b: FLAG })).errors[0], /flag b: it shares issue #12 with a/);
 });
@@ -208,8 +214,8 @@ test("a flag's rules read back as they were written, and foreign ones as unknown
 });
 
 test("the check of a pull request", () => {
-	const found = (body, { flags = { checkout: FLAG }, before = {}, issue = "open", used = true, type = "User" } = {}) =>
-		problems({ pr: { body, user: { type } }, registry: { flags, errors: [] }, before, issues: new Map(issue ? [[12, issue]] : []), used: () => used }).join("\n");
+	const found = (body, { flags = { checkout: FLAG }, before = {}, issue = "open", used = true, direct, type = "User" } = {}) =>
+		problems({ pr: { body, user: { type } }, registry: { flags, errors: [] }, before, issues: new Map(issue ? [[12, issue]] : []), used: () => used, direct }).join("\n");
 	assert.equal(found("Part of #12\nFlag: checkout"), "");
 	assert.equal(found("Flag: none, a fix for a crash"), "");
 	assert.match(found("no line"), /needs a line "Flag: <name>"/);
@@ -219,7 +225,10 @@ test("the check of a pull request", () => {
 	assert.match(found("Flag: checkout", { issue: "closed" }), /#12 is closed/);
 	assert.match(found("Flag: checkout", { issue: null }), /#12 does not exist/);
 	assert.match(found("Flag: checkout", { used: false }), /no code reads it/);
+	assert.match(found("Flag: checkout", { flags: { checkout: { ...FLAG, shows: undefined } } }), /flag checkout: flags\.json needs "shows"/);
 	assert.equal(found("Closes #12\nFlag: checkout", { flags: {}, before: { checkout: FLAG } }), "", "the pull request that removes the flag");
+	assert.match(found("Flag: checkout", { direct: ["src/index.ts"] }), /^src\/index\.ts asks Flagship itself\. Use withFeatures of cd-kit\/features\.ts/);
+	assert.match(found("Bump x", { type: "Bot", direct: ["a.ts"] }), /asks Flagship itself/, "a bot changes code too");
 	assert.equal(found("Bump x from 1 to 2", { type: "Bot" }), "", "bots write no Flag line");
 	assert.match(found("Bump x", { type: "Bot", issue: "closed" }), /is closed/);
 });
@@ -250,19 +259,25 @@ function evaluate(flag, context) {
 
 /** A repository with one flag, its issue, a deployed main and a Flagship app. */
 async function world({ registry = REGISTRY, testers = "" } = {}) {
-	const w = { flags: {}, comments: [], labels: ["feature"], repoLabels: new Set(), prs: [], onMain: new Set(), calls: [], broken: null, today: TODAY, deploySteps: ["Dark deploy"], nextId: 100, testers, changes: [], issue: {}, timeline: [], usage: null };
-	const keep = (event, flag) => (w.changes.unshift({ flag_key: flag.key, event, after: { ...structuredClone(flag), updated_at: `${w.today}T09:00:00Z` } }), { result: flag });
+	const w = { flags: {}, comments: [], labels: ["feature"], repoLabels: new Set(), prs: [], onMain: new Set(), calls: [], broken: null, today: TODAY, deploySteps: ["Dark deploy"], nextId: 100, testers, changes: [], issue: {}, timeline: [], usage: null, planned: [] };
+	const keep = (event, flag) => {
+		const kept = { ...flag, updated_at: `${w.today}T09:00:${String(w.changes.length).padStart(2, "0")}Z` };
+		w.flags[flag.key] = kept;
+		w.changes.unshift({ flag_key: flag.key, event, after: structuredClone(kept) });
+		return { result: kept };
+	};
 	const dir = mkdtempSync(join(tmpdir(), "flags-"));
 	w.registry = (text) => writeFileSync(join(dir, "flags.json"), text);
 	w.registry(registry);
 	const routes = [
 		["GET", /^\/cf\/flags\/([^/]+)$/, ([key]) => (w.flags[key] ? { result: w.flags[key] } : 404)],
 		["GET", /^\/cf\/flags$/, () => ({ result: Object.values(w.flags), result_info: { count: 1, cursor: null } })],
-		["POST", /^\/cf\/flags$/, (_, body) => ((w.flags[body.key] = body), keep("create", body))],
-		["PUT", /^\/cf\/flags\/([^/]+)$/, ([key], body) => ((w.flags[key] = body), keep("update", body))],
-		["PATCH", /^\/cf\/flags\/([^/]+)$/, ([key], { metadata }) => ((w.flags[key] = { ...w.flags[key], metadata }), keep("update", w.flags[key]))],
+		["POST", /^\/cf\/flags$/, (_, body) => keep("create", body)],
+		["PUT", /^\/cf\/flags\/([^/]+)$/, (_, body) => keep("update", body)],
+		["PATCH", /^\/cf\/flags\/([^/]+)$/, ([key], { metadata }) => keep("update", { ...w.flags[key], metadata })],
 		["GET", /^\/cf\/flags\/([^/]+)\/changelog$/, ([key]) => ({ result: w.changes.filter((c) => c.flag_key === key) })],
 		["POST", /^\/cf\/graphql$/, (_, { variables }) => ((w.asked = variables), w.usage ? { data: { viewer: { accounts: [{ flagshipFlagEvaluationsAdaptiveGroups: w.usage }] } }, errors: null } : { data: null, errors: [{ message: "not authorized for that account" }] })],
+		["GET", /^\/repos\/o\/r\/issues$/, () => w.planned],
 		["GET", /^\/repos\/o\/r\/issues\/(\d+)$/, ([issue]) => ({ number: Number(issue), title: "The checkout", state: "open", html_url: `https://github.com/o/r/issues/${issue}`, labels: w.labels.map((name) => ({ name, color: "aabbcc" })), assignees: [], milestone: null, ...w.issue })],
 		["GET", /^\/repos\/o\/r\/issues\/\d+\/timeline$/, () => w.timeline],
 		["GET", /^\/repos\/o\/r\/issues\/(\d+)\/comments$/, ([issue]) => w.comments.filter((c) => c.issue === Number(issue))],
@@ -306,6 +321,13 @@ async function world({ registry = REGISTRY, testers = "" } = {}) {
 		child.stderr.on("data", (d) => (out += d));
 		child.on("close", (code) => resolve({ code, out }));
 	});
+	w.engine = () => flagship({ CLOUDFLARE_API_URL: `${url}/cf`, CLOUDFLARE_ACCOUNT_ID: "acc", FLAGS_APP: "app", FLAGS_TOKEN: "read" }, { attempts: 2, delayMs: 1, timeoutMs: 2000 });
+	/** Somebody moves the percentage in the dashboard. */
+	w.dashboard = (key, percentage) => {
+		const flag = structuredClone(w.flags[key]);
+		flag.rules.at(-1).rollout.percentage = percentage;
+		keep("update", flag);
+	};
 	/** Runs until the end and fails the test if the run did. */
 	w.turn = async () => {
 		const { code, out } = await w.run();
@@ -456,11 +478,11 @@ test("a deploy never changes who has a flag", async () => {
 	w.write("zam", "/flag ok");
 	w.write("zam", "/flag release 10");
 	await w.turn();
-	const { metadata, ...before } = structuredClone(w.flags.checkout);
+	const { metadata, updated_at: _, ...before } = structuredClone(w.flags.checkout);
 	const from = w.calls.length;
 	w.merge(7);
 	await w.turn();
-	const { metadata: after, ...now } = w.flags.checkout;
+	const { metadata: after, updated_at: __, ...now } = w.flags.checkout;
 	assert.deepEqual(now, before);
 	assert.equal(metadata.verdict, "ok");
 	assert.equal(after.verdict, "test");
@@ -534,12 +556,28 @@ test("a flag changed in the dashboard is left alone, and can still be switched o
 	assert.equal(w.flags.checkout.enabled, false, "its switch stays as it was put");
 });
 
-test("the features page gets every flag with its context, and the issue points at it", async () => {
+test("the run saves what GitHub knows of each feature, and the page asks Flagship for the rest", async () => {
 	const w = await world({ registry: JSON.stringify({ ...JSON.parse(REGISTRY), broken: { what: "Another feature", issue: 13, try: "https://example.com/b" } }) });
 	const file = join(mkdtempSync(join(tmpdir(), "features-")), "features.json");
-	const page = async () => ({ ...(await w.run("run", { PANEL: "https://features.example.com/", FEATURES: file })), ...JSON.parse(readFileSync(file, "utf8")) });
+	const run = async () => ({ ...(await w.run("run", { PANEL: "https://features.example.com/", FEATURES: file })), ...JSON.parse(readFileSync(file, "utf8")) });
 	w.merge(7);
 	w.timeline = [{ event: "cross-referenced", source: { issue: { number: 7, title: "One step", state: "closed", html_url: "https://github.com/o/r/pull/7", body: "Flag: checkout", pull_request: { merged_at: `${TODAY}T08:00:00Z` } } } }];
+	w.broken = (method, path) => path.endsWith("/flags/broken");
+	const first = await run();
+	assert.equal(first.code, 1, "the flag that failed is an error");
+	assert.match(first.out, /flag broken: /);
+	assert.deepEqual([first.repository, first.missing], ["o/r", []]);
+	const { what, issue, try: at, shows } = JSON.parse(REGISTRY).checkout;
+	const [other, checkout] = first.features;
+	assert.deepEqual([other.name, other.title, other.changed], ["broken", "The checkout", undefined], "its context is there although its state is not");
+	const { labels, prs, events, shares, ...rest } = checkout;
+	assert.deepEqual({ ...rest, people: 0, steps: 0, blockedBy: 0, blocks: 0, mentions: 0 }, { name: "checkout", what, issue, try: at, shows, changed: w.flags.checkout.updated_at, title: "The checkout", closed: false, milestone: null, epic: null, people: 0, steps: 0, blockedBy: 0, blocks: 0, mentions: 0 }, "and nothing about who has it");
+	assert.deepEqual(labels, [{ name: "feature", color: "aabbcc" }], "the stage is not shown twice");
+	assert.deepEqual(prs, [{ number: 7, title: "One step", url: "https://github.com/o/r/pull/7", state: "merged", at: `${TODAY}T08:00:00Z`, flagged: true }]);
+	assert.deepEqual([events.map((e) => e.kind), shares], [["created"], [{ at: `${TODAY}T09:00:00Z`, users: 0, broken: false }]]);
+	assert.match(w.said()[0], new RegExp(`1\\. Turn it on for yourself on \\[its features page\\]\\(https://features\\.example\\.com/f/checkout\\), then open ${at.replaceAll(".", "\\.")}`));
+	assert.equal(w.calls.filter((c) => c.endsWith("/graphql")).length, 0, "the numbers are the page's to ask");
+
 	w.usage = [
 		{ count: 4, dimensions: { date: TODAY, flagKey: "checkout", variant: "on" } },
 		{ count: 90, dimensions: { date: "2026-03-19", flagKey: "checkout", variant: "off" } },
@@ -547,31 +585,33 @@ test("the features page gets every flag with its context, and the issue points a
 		{ count: 1, dimensions: { date: TODAY, flagKey: "checkout", variant: "" } },
 		{ count: 5, dimensions: { date: TODAY, flagKey: "gone", variant: "off" } },
 	];
-	w.broken = (method, path) => path.endsWith("/flags/broken");
-	const first = await page();
-	assert.equal(first.code, 1, "the flag that failed is an error");
-	assert.match(first.out, /flag broken: /);
-	const { what, issue, try: at } = JSON.parse(REGISTRY).checkout;
-	assert.deepEqual([first.repository, first.today, first.from, first.missing], ["o/r", TODAY, "2026-02-19", []]);
+	const open = async (saved) => {
+		w.calls = [];
+		return live(saved, w.engine(), {}, { now: Date.parse(`${TODAY}T12:00:00Z`) });
+	};
+	const page = await open(first);
+	assert.deepEqual([page.today, page.from, page.missing, page.down], [TODAY, "2026-02-19", [], ""]);
 	assert.deepEqual([w.asked.account, w.asked.app, w.asked.from], ["acc", "app", "2026-02-19T00:00:00Z"]);
-	const [other, checkout] = first.features;
-	assert.deepEqual([other.name, other.failed, other.title], ["broken", true, "The checkout"], "its context is there although its state is not");
-	const { labels, prs, events, shares, usage, ...rest } = checkout;
-	assert.deepEqual({ ...rest, people: 0, steps: 0, blockedBy: 0, blocks: 0, mentions: 0 }, { name: "checkout", what, issue, try: at, users: 0, disabled: false, marked: true, since: TODAY, stage: "test", title: "The checkout", closed: false, milestone: null, epic: null, people: 0, steps: 0, blockedBy: 0, blocks: 0, mentions: 0 });
-	assert.deepEqual(labels, [{ name: "feature", color: "aabbcc" }], "the stage is not shown twice");
-	assert.deepEqual(prs, [{ number: 7, title: "One step", url: "https://github.com/o/r/pull/7", state: "merged", at: `${TODAY}T08:00:00Z`, flagged: true }]);
-	assert.deepEqual([events.map((e) => e.kind), shares], [["created"], [{ at: `${TODAY}T09:00:00Z`, users: 0, broken: false }]]);
-	assert.deepEqual(usage, [{ date: "2026-03-19", on: 0, off: 90, failed: 0 }, { date: TODAY, on: 4, off: 96, failed: 1 }]);
-	assert.match(w.said()[0], new RegExp(`1\\. Turn it on for yourself on \\[its features page\\]\\(https://features\\.example\\.com/f/checkout\\), then open ${at.replaceAll(".", "\\.")}`));
+	assert.deepEqual(page.features[1].usage, [{ date: "2026-03-19", on: 0, off: 90, failed: 0 }, { date: TODAY, on: 4, off: 96, failed: 1 }]);
+	assert.match(page.features[0].failed, /no flag of this name yet/);
+	const { users, disabled, marked, since, stage } = page.features[1];
+	assert.deepEqual({ users, disabled, marked, since, stage }, { users: 0, disabled: false, marked: true, since: TODAY, stage: "test" });
+	assert.deepEqual(w.calls.sort(), ["GET /cf/accounts/acc/flagship/apps/app/flags", "POST /cf/graphql"], "no history is read again that the run has");
 
+	// The dashboard is changed, and no run happens.
 	w.write("zam", "/flag ok");
-	w.write("zam", "/flag release 10");
-	await page();
+	const second = await run();
+	w.dashboard("checkout", 25);
+	const changed = (await open(second)).features[1];
+	assert.deepEqual([changed.users, changed.stage], [25, "releasing"]);
+	assert.deepEqual(changed.events.map((e) => [e.kind, e.users]), [["created", undefined], ["ok", undefined], ["release", 25]]);
+	assert.deepEqual(changed.shares.map((s) => s.users), [0, 25]);
+
 	w.write("zam", "/flag broken it crashes");
-	const last = (await page()).features[1];
+	const last = (await open(await run())).features[1];
 	assert.equal(last.stage, "broken");
-	assert.deepEqual(last.events.map((e) => [e.kind, e.users, e.taken]), [["created", undefined, undefined], ["ok", undefined, undefined], ["release", 10, undefined], ["broken", undefined, true]]);
-	assert.deepEqual(last.shares.map((s) => [s.users, s.broken]), [[0, false], [10, false], [0, true]]);
+	assert.deepEqual(last.events.map((e) => [e.kind, e.users, e.taken]), [["created", undefined, undefined], ["ok", undefined, undefined], ["release", 25, undefined], ["broken", undefined, true]]);
+	assert.deepEqual(last.shares.map((s) => [s.users, s.broken]), [[0, false], [25, false], [0, true]]);
 });
 
 test("context that cannot be read is named on the page, and stops no run", async () => {
@@ -580,11 +620,13 @@ test("context that cannot be read is named on the page, and stops no run", async
 	w.broken = (method, path) => /timeline|changelog/.test(path);
 	const { code, out } = await w.run("run", { PANEL: "features.example.com", FEATURES: file });
 	assert.equal(code, 0, out);
-	const { missing, features: [checkout] } = JSON.parse(readFileSync(file, "utf8"));
-	assert.deepEqual(missing.map((m) => m.part).sort(), ["History of the flags", "How often each version was shown", "Issues and pull requests"]);
-	assert.match(missing.find((m) => m.part.startsWith("How often")).why, /not authorized.*needs Account Analytics Read/);
+	const saved = JSON.parse(readFileSync(file, "utf8"));
+	assert.deepEqual(saved.missing.map((m) => m.part).sort(), ["History of the flags", "Issues and pull requests"]);
 	assert.match(out, /::warning title=Features page::History of the flags: /);
-	assert.deepEqual([checkout.stage, checkout.events, checkout.usage, checkout.prs], ["test", [], undefined, undefined]);
+	assert.deepEqual([saved.features[0].events, saved.features[0].prs], [[], undefined]);
+	const { missing, features: [checkout] } = await live(saved, w.engine(), {}, { now: Date.parse(`${TODAY}T12:00:00Z`) });
+	assert.match(missing.find((m) => m.part.startsWith("How often")).why, /not authorized.*needs Account Analytics Read/);
+	assert.deepEqual([checkout.stage, checkout.usage], ["test", undefined]);
 	assert.equal(w.calls.filter((c) => c.endsWith("/graphql")).length, 1, "a refusal is not asked again");
 });
 
@@ -592,6 +634,71 @@ test("without a features page, none of its context is read", async () => {
 	const w = await world();
 	await w.turn();
 	assert.deepEqual(w.calls.filter((c) => /timeline|changelog|graphql/.test(c)), []);
+});
+
+test("a hidden feature that strangers get: red, said once on its issue, and said again when it is closed", async () => {
+	let hole = "";
+	const shop = createServer((req, res) => res.writeHead(200).end(req.url === hole ? "<h1>Pay in one step</h1>" : "<h1>Checkout</h1>")).listen(0, "127.0.0.1");
+	servers.push(shop);
+	await new Promise((resolve) => shop.once("listening", resolve));
+	const base = `http://127.0.0.1:${shop.address().port}`;
+	const w = await world({ registry: JSON.stringify({ checkout: { ...FLAG, try: `${base}/en/checkout/` } }) });
+	const file = join(mkdtempSync(join(tmpdir(), "features-")), "features.json");
+	const run = async () => ({ ...(await w.run("run", { LOOK: "1", PANEL: "features.example.com", FEATURES: file })), seen: JSON.parse(readFileSync(file, "utf8")).features[0].seen });
+
+	const first = await run();
+	assert.deepEqual([first.code, first.seen.open, first.seen.expect, w.said()], [0, [], "hidden", []], first.out);
+	hole = "/en//checkout/";
+	const leak = await run();
+	assert.equal(leak.code, 1);
+	assert.match(leak.out, /::error title=Feature flags::flag checkout: it is off for users, but everyone gets it at http:\/\/127\.0\.0\.1:\d+\/en\/\/checkout\//);
+	assert.deepEqual(leak.seen.open, [`${base}/en//checkout/`], "the page shows it too");
+	assert.match(w.said().at(-1), /\*\*Everyone can see `checkout`, though it is off for users\.\*\*[\s\S]*en\/\/checkout/);
+	assert.equal((await run()).code, 1, "it stays red");
+	assert.equal(w.said().length, 1, "and is said once");
+
+	w.write("zam", "/flag ok");
+	w.write("zam", "/flag release all");
+	const released = await run();
+	assert.deepEqual([released.code, released.seen.expect, released.seen.shown], [0, "shown", false]);
+	assert.match(released.out, /::warning title=Feature flags::flag checkout: everyone has it, but \S+ does not show "Pay in one step"/);
+	w.write("zam", "/flag off");
+	hole = "";
+	await run();
+	assert.match(w.said().at(-1), /`checkout` is hidden again\. I asked for it signed out at \d+ addresses/);
+	const { length } = w.said();
+	await run();
+	assert.equal(w.said().length, length);
+});
+
+test("while a site cannot be looked at, a leak stays said", async () => {
+	let now = "<h1>Pay in one step</h1>";
+	const shop = createServer((_, res) => (now ? res.writeHead(200).end(now) : res.writeHead(503).end())).listen(0, "127.0.0.1");
+	servers.push(shop);
+	await new Promise((resolve) => shop.once("listening", resolve));
+	const w = await world({ registry: JSON.stringify({ checkout: { ...FLAG, try: `http://127.0.0.1:${shop.address().port}/checkout` } }) });
+	assert.equal((await w.run("run", { LOOK: "1" })).code, 1);
+	now = "";
+	assert.equal((await w.run("run", { LOOK: "1" })).code, 0);
+	assert.equal(w.said().length, 1, "it does not say that the feature is hidden again");
+});
+
+test("a page that something behind withFeatures lets a browser keep makes the run red", async () => {
+	const shop = createServer((_, res) => res.writeHead(200, { "cdn-cache-control": "no-store", "cache-control": "public, max-age=14400" }).end("<h1>Checkout</h1>")).listen(0, "127.0.0.1");
+	servers.push(shop);
+	await new Promise((resolve) => shop.once("listening", resolve));
+	const w = await world({ registry: JSON.stringify({ checkout: { ...FLAG, try: `http://127.0.0.1:${shop.address().port}/checkout` } }) });
+	const { code, out } = await w.run("run", { LOOK: "1" });
+	assert.equal(code, 1);
+	assert.match(out, /something changes the Cache-Control of http:\/\/127\.0\.0\.1:\d+\/checkout after withFeatures/);
+});
+
+test("a site that does not answer is a warning, and nothing is said to be hidden", async () => {
+	const w = await world({ registry: JSON.stringify({ checkout: { ...FLAG, try: "http://127.0.0.1:1/checkout" } }) });
+	const { code, out } = await w.run("run", { LOOK: "1" });
+	assert.equal(code, 0);
+	assert.match(out, /::warning title=Feature flags::flag checkout: could not see whether strangers get it: /);
+	assert.deepEqual(w.said(), []);
 });
 
 test("a wrong address of the features page stops no command", async () => {
@@ -674,9 +781,21 @@ test("the check, on a real checkout", async () => {
 		child.on("close", (code) => resolve({ code, out }));
 	});
 	assert.match((await run()).out, /no code reads it/, "the README and flags.json are not code");
-	writeFileSync(join(repo, "app.ts"), 'if (await env.FLAGS.getBooleanValue("checkout", false, who)) {}');
+	const inOrder = { code: 0, out: "Feature flags are in order.\n" };
+	mkdirSync(join(repo, "cd-kit"));
+	writeFileSync(join(repo, "cd-kit/features.ts"), "return await flags.getBooleanValue(name, false, {});");
+	writeFileSync(join(repo, "app.ts"), 'if (await isOn("checkout", visitor)) {}');
+	writeFileSync(join(repo, "app.test.ts"), "const flags = { getBooleanValue: mock.fn(async () => true) }; flags.getBooleanValue.mock.callCount();");
 	git("add", ".");
-	assert.deepEqual(await run(), { code: 0, out: "Feature flags are in order.\n" });
+	assert.deepEqual(await run(), inOrder, "the installed code asks Flagship, and a test may stand in for it");
+	for (const call of ['env.FLAGS.getBooleanValue("checkout", false, who)', "client.getObjectDetails<Checkout>(name, {})", "env.FLAGS\n\t.getStringValue ('checkout', '')"]) {
+		writeFileSync(join(repo, "app.ts"), `/* checkout */ await ${call};`);
+		const { code, out } = await run();
+		assert.equal(code, 1, call);
+		assert.match(out, /::error title=Feature flags::app\.ts asks Flagship itself/);
+	}
+	writeFileSync(join(repo, "app.ts"), 'if (await isOn("checkout", visitor)) {}');
+	assert.deepEqual(await run(), inOrder);
 	issue = { state: "open", pull_request: {} };
 	assert.match((await run()).out, /#12 does not exist/, "a pull request is not an issue");
 	issue = { state: "open" };

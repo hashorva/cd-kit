@@ -1,24 +1,35 @@
-// What the features page works out from its data, without any markup. A feature is what scripts/flags.mjs and
-// scripts/panel-data.mjs wrote.
+// What the features page works out from its data, without any markup. A feature is what scripts/panel-data.mjs
+// saved about it, with the state that live.mjs read. `failed` says why there is none.
+
+import { expected } from "../scripts/leaks.mjs";
 
 const DAY = 86_400_000;
 
-/** In the order a feature goes through them. */
+/** First what waits for a person, then what is on its way, then what is done. */
 export const STAGES = {
 	test: { name: "To test", hint: "Live, but hidden. Try it on the real site." },
 	broken: { name: "Broken", hint: "Hidden from users until a fix is live and tested." },
 	ok: { name: "Ready to release", hint: "It works in production. Users don't have it yet." },
 	releasing: { name: "Releasing", hint: "Some users have it." },
+	building: { name: "Being built", hint: "It has pull requests, and no flag yet." },
+	planned: { name: "Planned", hint: "An open issue of type Feature. Nobody has started it." },
 	live: { name: "Live", hint: "Everyone has it." },
 	remove: { name: "To clean up", hint: "Everyone has had it for two weeks. The flag can leave the code." },
 	other: { name: "Needs a look", hint: "Its state could not be read, or was changed by hand." },
 };
 
-export const stageOf = (feature) => (!feature.failed && Object.hasOwn(STAGES, feature.stage) ? feature.stage : "other");
+export function stageOf(feature) {
+	if (feature.planned) return feature.prs?.some((p) => p.state !== "closed") || feature.steps?.some((s) => s.done) ? "building" : "planned";
+	return !feature.failed && Object.hasOwn(STAGES, feature.stage) ? feature.stage : "other";
+}
+
+/** What people call it: a feature without a flag has only the title of its issue. */
+export const called = (feature) => (feature.planned ? feature.title : feature.name);
 
 /** Why a feature cannot be turned on for one browser, or "". */
 export function locked(feature) {
-	if (feature.failed) return "Its state could not be read from Flagship.";
+	if (feature.planned) return "It has no flag yet, so there is nothing to turn on.";
+	if (feature.failed) return feature.failed;
 	if (feature.away) return "Its address is on another domain, where this page cannot turn it on.";
 	if (feature.disabled) return "It is switched off for everybody in the Flagship dashboard.";
 	if (feature.users === 100) return "Everyone has it.";
@@ -27,12 +38,48 @@ export function locked(feature) {
 }
 
 /** Who has it without doing anything. */
-export function audience({ users, disabled }) {
+export function audience({ users, disabled, planned }) {
+	if (planned) return "not in production";
 	if (disabled) return "nobody";
 	if (typeof users !== "number") return "unknown";
 	if (users === 100) return "everyone";
 	return users > 0 ? `${users}% of users` : "no users yet";
 }
+
+// --- does the site agree? ---------------------------------------------------------------
+
+/** What the last run found when it asked the site as a stranger, as lines with a sign. `at` is when. */
+export function looked(feature) {
+	const { seen } = feature;
+	const expect = expected(feature);
+	if (!expect) return [];
+	if (!seen || seen.expect !== expect) return [{ sign: "other", text: "The next run asks the site at many spellings of its address" }];
+	if (seen.why) return [{ sign: "other", text: `The last run could not see whether strangers get it: ${seen.why}`, at: seen.at }];
+	if (expect === "shown") return []; // the page asks that itself
+	if (seen.open.length > 0) return [{ sign: "broken", text: "Everyone gets it, signed out, at", open: seen.open, at: seen.at }];
+	return [{ sign: "ok", text: `Signed out, none of ${seen.asked} addresses shows it: its own in other spellings, the sitemap and other lists`, at: seen.at }];
+}
+
+/** What the site answers now, to a stranger and with the feature on, next to what it should. */
+export function agreed(feature, { stranger, tester }) {
+	const expect = expected(feature);
+	const line = (who, { shown, why }, wanted, wrong) => {
+		if (why) return { sign: "other", text: `${who}: could not be seen, because ${why}` };
+		const what = shown ? "the site shows it" : "the site does not show it";
+		return wanted === undefined || shown === wanted ? { sign: "ok", text: `${who}, ${what}` } : { sign: "broken", text: `${who}, ${what}. ${wrong}` };
+	};
+	return [
+		line("Signed out", stranger, { hidden: false, shown: true }[expect], expect === "hidden" ? "It is off for users, so its flag is not asked there." : "Everyone should have it."),
+		...(feature.disabled ? [] : [line("Turned on", tester, true, `Either the feature does not work, or "shows" in flags.json is wrong, or a script draws it in the browser, where this page cannot look. Until then, nothing here proves that it is hidden.`)]),
+	];
+}
+
+/** The features that a stranger got though they are off. */
+export const leaking = (features) => features.filter((f) => looked(f).some((line) => line.sign === "broken"));
+
+/** A run comes at least once a day. After this, something stopped them. */
+const LATE = 36 * 3_600_000;
+export const late = (data, now) => now - data.at > LATE;
 
 // --- filters ----------------------------------------------------------------------------
 
@@ -191,6 +238,7 @@ export function scale(max) {
 // --- what to do next ----------------------------------------------------------------------
 
 export function commands(feature) {
+	if (feature.planned) return [];
 	const known = {
 		ok: ["/flag ok", "It works on the real site"],
 		broken: ["/flag broken ", "Something is wrong: add what. Users lose it, you keep it"],

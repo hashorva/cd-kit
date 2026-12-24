@@ -109,10 +109,13 @@ Options:
   --flags                  Experimental. Also write cd-flags.yml and set the repository
                            variable CD_FLAGS=true: users don't see new code, a person tries
                            it in production, and a comment on the flag's issue releases
-                           it, without a deploy.
+                           it, without a deploy. Also writes the code that reads a flag
+                           (cd-kit/features.ts) and a guide for AI agents
+                           (.agents/skills/cd-kit-flags), and cd-notify.yml, which
+                           opens an issue when strangers can see a hidden feature.
                            Needs a Cloudflare Flagship app (CD_FLAGS_APP) and a token
                            that may write it (README, flags.yml). Off by default.
-  --force                  Overwrite existing workflow files
+  --force                  Overwrite existing cd-kit files
   --update                 Re-render the installed cd-kit files from this release:
                            reads the pinned ref, the production branch and the
                            optional files from them, implies --force, and sets no
@@ -145,7 +148,7 @@ while [ $# -gt 0 ]; do
     --keep-prs-current) keep_prs=1; shift ;;
     --ai-review) ai_review=1; shift ;;
     --fixer) fixer=1; shift ;;
-    --flags) flags=1; shift ;;
+    --flags) flags=1; notify=1; shift ;; # somebody must hear of a feature that got out
     --force) force=1; shift ;;
     --dry-run) dry_run=1; shift ;;
     --update) update=1; shift ;;
@@ -172,6 +175,8 @@ if [ "$update" -eq 1 ]; then
     notify=1
     # The one part of the file a repository edits: which workflows it watches.
     notify_list=$(sed -n '/^    workflows:/,/^    types:/{/^    types:/!p;}' "$target/.github/workflows/cd-notify.yml")
+    # The default until v0.18, which nobody edited.
+    [ "$notify_list" != '    workflows: ["cd"]' ] || notify_list=""
   fi
   [ ! -f "$target/.github/workflows/cd-keep-prs-current.yml" ] || keep_prs=1
   [ ! -f "$target/.github/workflows/cd-fixer.yml" ] || fixer=1
@@ -352,13 +357,13 @@ if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
   script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 fi
 
-load_template() {
-  if [ -n "$script_dir" ] && [ -f "$script_dir/templates/$1" ]; then
-    cat "$script_dir/templates/$1"
+load() { # a file of cd-kit
+  if [ -n "$script_dir" ] && [ -f "$script_dir/$1" ]; then
+    cat "$script_dir/$1"
   else
     command -v curl >/dev/null 2>&1 || die "curl is required to fetch templates"
-    curl -fsSL "https://raw.githubusercontent.com/$CD_KIT_REPO/$ref/templates/$1" \
-      || die "could not fetch templates/$1 at $ref (does the tag exist?)"
+    curl -fsSL "https://raw.githubusercontent.com/$CD_KIT_REPO/$ref/$1" \
+      || die "could not fetch $1 at $ref (does the tag exist?)"
   fi
 }
 
@@ -367,11 +372,11 @@ shopt -u patsub_replacement 2>/dev/null || true
 
 render() {
   local out
-  out=$(load_template "$1")
+  out=$(load "$1")
   out=${out//__CD_KIT_REF__/$ref}
   out=${out//__BRANCH__/$branch}
-  if [ "$1" = cd-notify.yml ] && [ -n "${notify_list:-}" ]; then
-    out=${out/'    workflows: ["cd"]'/$notify_list}
+  if [ "$1" = templates/cd-notify.yml ] && [ -n "${notify_list:-}" ]; then
+    out=${out/'    workflows: ["cd", "cd-flags"]'/$notify_list}
   fi
   printf '%s\n' "$out"
 }
@@ -383,10 +388,17 @@ templates="$TEMPLATES"
 [ "$fixer" -eq 1 ] && templates="$templates cd-fixer.yml"
 [ "$flags" -eq 1 ] && templates="$templates cd-flags.yml"
 
-dest_dir="$target/.github/workflows"
-for name in $templates; do
-  dest="$dest_dir/$name"
-  content=$(render "$name")
+# <file of cd-kit>=<where it goes>. A new place outside .github/workflows also goes into
+# "Commit the change" in update.yml.
+files=""
+for name in $templates; do files="$files templates/$name=.github/workflows/$name"; done
+if [ "$flags" -eq 1 ]; then
+  files="$files app/cd-kit-flags/SKILL.md=.agents/skills/cd-kit-flags/SKILL.md app/features.ts=cd-kit/features.ts"
+fi
+
+for file in $files; do
+  dest="$target/${file#*=}"
+  content=$(render "${file%%=*}")
   if [ "$dry_run" -eq 1 ]; then
     printf '# --- %s ---\n%s\n' "$dest" "$content"
     continue
@@ -394,10 +406,23 @@ for name in $templates; do
   if [ -e "$dest" ] && [ "$force" -ne 1 ]; then
     die "$dest exists; re-run with --force to overwrite"
   fi
-  mkdir -p "$dest_dir"
+  mkdir -p "$(dirname "$dest")"
   printf '%s\n' "$content" > "$dest"
   info "wrote $dest (cd-kit@$ref)"
 done
+
+# Most coding agents read skills from .agents/skills, Claude Code from .claude/skills: a link, so that
+# there is one copy. Nothing to do where .claude/skills is itself a link to the first.
+link_skill() {
+  local link="$target/.claude/skills/cd-kit-flags"
+  [ -e "$target/.claude" ] || [ -e "$target/CLAUDE.md" ] || return 0
+  if [ -e "$link" ] || [ -L "$link" ] || [ -L "$target/.claude/skills" ]; then return 0; fi
+  if [ "$dry_run" -eq 1 ]; then printf '# --- %s, a link to .agents/skills/cd-kit-flags ---\n' "$link"; return 0; fi
+  mkdir -p "$target/.claude/skills"
+  ln -s ../../.agents/skills/cd-kit-flags "$link"
+  info "linked $link"
+}
+[ "$flags" -eq 0 ] || link_skill
 
 # --- repository variables --------------------------------------------------
 # The caller files are identical in every repository; what differs lives in
@@ -501,7 +526,7 @@ cd-kit: next steps
      secrets on that environment only.
   2. In the branch ruleset, require the status check "gate", and do not set
      "Require deployments to succeed".
-  3. Commit .github/workflows/ and open a pull request.
+  3. Commit the files written above and open a pull request.
   After the merge, check all of it, and more, in one go. With --fix it also does
   1 (without the secrets) and 2 for you:
     curl -fsSL https://raw.githubusercontent.com/$CD_KIT_REPO/$ref/doctor.mjs | $runtime - <owner>/<repo>
@@ -540,15 +565,18 @@ EOF
   if [ "$flags" -eq 1 ]; then
     cat >&2 <<EOF
   Feature flags (experimental): they start once cd-flags.yml is on $branch. Before that:
-     1. In the Cloudflare dashboard, create a Flagship app, and a token for that app only
-        with Flagship App Read and Flagship App Write. Account Analytics Read is optional,
-        for the numbers on the features page.
+     1. In the Cloudflare dashboard, create a Flagship app, and two tokens for that app only:
+        one with Flagship App Read and Flagship App Write, which cd-kit uses, and one with
+        Flagship App Read alone, for the features page. Account Analytics Read on the second
+        is optional: the numbers of the page need it.
      2. gh variable set CD_FLAGS_APP --body <app id>
      3. gh secret set CD_FLAGS_TOKEN --env production
+        gh secret set CD_FLAGS_READ_TOKEN --env production
      4. gh variable set CD_FLAGS_PANEL --body features.<your domain>
         The first run puts the features page there. It stays closed until you choose who may
         open it: Workers & Pages, the Worker <repository>-features, Access.
-     Then flags go in flags.json, and every Worker reads them (README, flags.yml).
+     Then flags go in flags.json, and every Worker reads them with cd-kit/features.ts. The
+     guide in .agents/skills/cd-kit-flags tells an AI agent how (README, flags.yml).
 EOF
   fi
 fi
