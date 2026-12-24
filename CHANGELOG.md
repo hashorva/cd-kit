@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.20.0 (2026-12-24)
+
 - Changed (experimental): the features page now has the buttons. A person turns a feature on for their own browser, says "It works" or "It is broken", releases it to 5, 10, 25 or 50% of users or to everyone, and turns it off again, all in one place. Each button is one change of the flag through Cloudflare's API, and the page says when it has reached every visitor. A release waits for "It works" on the version that is live, asks once more, and keeps who decided.
 - Changed (experimental): the `/flag` comments, the `flag:` labels and the reminders on issues are gone, and no workflow changes a flag any more. `cd-flags.yml` asks for read permissions only and no longer starts on a comment.
 - Changed (experimental): one token instead of two. The features page works with `CD_FLAGS_TOKEN`, which needs Flagship App Read and Edit for the one app, and Account Analytics Read for its numbers. The secret `CD_FLAGS_READ_TOKEN` and the input `testers` are accepted and no longer used.
