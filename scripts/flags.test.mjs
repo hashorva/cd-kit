@@ -250,16 +250,21 @@ function evaluate(flag, context) {
 
 /** A repository with one flag, its issue, a deployed main and a Flagship app. */
 async function world({ registry = REGISTRY, testers = "" } = {}) {
-	const w = { flags: {}, comments: [], labels: ["feature"], repoLabels: new Set(), prs: [], onMain: new Set(), calls: [], broken: null, today: TODAY, deploySteps: ["Dark deploy"], nextId: 100, testers };
+	const w = { flags: {}, comments: [], labels: ["feature"], repoLabels: new Set(), prs: [], onMain: new Set(), calls: [], broken: null, today: TODAY, deploySteps: ["Dark deploy"], nextId: 100, testers, changes: [], issue: {}, timeline: [], usage: null };
+	const keep = (event, flag) => (w.changes.unshift({ flag_key: flag.key, event, after: { ...structuredClone(flag), updated_at: `${w.today}T09:00:00Z` } }), { result: flag });
 	const dir = mkdtempSync(join(tmpdir(), "flags-"));
 	w.registry = (text) => writeFileSync(join(dir, "flags.json"), text);
 	w.registry(registry);
 	const routes = [
 		["GET", /^\/cf\/flags\/([^/]+)$/, ([key]) => (w.flags[key] ? { result: w.flags[key] } : 404)],
 		["GET", /^\/cf\/flags$/, () => ({ result: Object.values(w.flags), result_info: { count: 1, cursor: null } })],
-		["POST", /^\/cf\/flags$/, (_, body) => ((w.flags[body.key] = body), { result: body })],
-		["PUT", /^\/cf\/flags\/([^/]+)$/, ([key], body) => ((w.flags[key] = body), { result: body })],
-		["PATCH", /^\/cf\/flags\/([^/]+)$/, ([key], { metadata }) => ((w.flags[key] = { ...w.flags[key], metadata }), { result: w.flags[key] })],
+		["POST", /^\/cf\/flags$/, (_, body) => ((w.flags[body.key] = body), keep("create", body))],
+		["PUT", /^\/cf\/flags\/([^/]+)$/, ([key], body) => ((w.flags[key] = body), keep("update", body))],
+		["PATCH", /^\/cf\/flags\/([^/]+)$/, ([key], { metadata }) => ((w.flags[key] = { ...w.flags[key], metadata }), keep("update", w.flags[key]))],
+		["GET", /^\/cf\/flags\/([^/]+)\/changelog$/, ([key]) => ({ result: w.changes.filter((c) => c.flag_key === key) })],
+		["POST", /^\/cf\/graphql$/, (_, { variables }) => ((w.asked = variables), w.usage ? { data: { viewer: { accounts: [{ flagshipFlagEvaluationsAdaptiveGroups: w.usage }] } }, errors: null } : { data: null, errors: [{ message: "not authorized for that account" }] })],
+		["GET", /^\/repos\/o\/r\/issues\/(\d+)$/, ([issue]) => ({ number: Number(issue), title: "The checkout", state: "open", html_url: `https://github.com/o/r/issues/${issue}`, labels: w.labels.map((name) => ({ name, color: "aabbcc" })), assignees: [], milestone: null, ...w.issue })],
+		["GET", /^\/repos\/o\/r\/issues\/\d+\/timeline$/, () => w.timeline],
 		["GET", /^\/repos\/o\/r\/issues\/(\d+)\/comments$/, ([issue]) => w.comments.filter((c) => c.issue === Number(issue))],
 		["POST", /^\/repos\/o\/r\/issues\/(\d+)\/comments$/, ([issue], { body }) => (w.comments.push({ id: w.nextId++, issue: Number(issue), user: { login: "github-actions[bot]", type: "Bot" }, body }), {})],
 		["GET", /^\/repos\/o\/r\/collaborators\/([^/]+)\/permission$/, ([login]) => ({ permission: login === "zam" ? "admin" : "read" })],
@@ -529,20 +534,64 @@ test("a flag changed in the dashboard is left alone, and can still be switched o
 	assert.equal(w.flags.checkout.enabled, false, "its switch stays as it was put");
 });
 
-test("the features page gets every flag, and the issue points at it", async () => {
+test("the features page gets every flag with its context, and the issue points at it", async () => {
 	const w = await world({ registry: JSON.stringify({ ...JSON.parse(REGISTRY), broken: { what: "Another feature", issue: 13, try: "https://example.com/b" } }) });
 	const file = join(mkdtempSync(join(tmpdir(), "features-")), "features.json");
+	const page = async () => ({ ...(await w.run("run", { PANEL: "https://features.example.com/", FEATURES: file })), ...JSON.parse(readFileSync(file, "utf8")) });
 	w.merge(7);
+	w.timeline = [{ event: "cross-referenced", source: { issue: { number: 7, title: "One step", state: "closed", html_url: "https://github.com/o/r/pull/7", body: "Flag: checkout", pull_request: { merged_at: `${TODAY}T08:00:00Z` } } } }];
+	w.usage = [
+		{ count: 4, dimensions: { date: TODAY, flagKey: "checkout", variant: "on" } },
+		{ count: 90, dimensions: { date: "2026-03-19", flagKey: "checkout", variant: "off" } },
+		{ count: 96, dimensions: { date: TODAY, flagKey: "checkout", variant: "off" } },
+		{ count: 1, dimensions: { date: TODAY, flagKey: "checkout", variant: "" } },
+		{ count: 5, dimensions: { date: TODAY, flagKey: "gone", variant: "off" } },
+	];
 	w.broken = (method, path) => path.endsWith("/flags/broken");
-	const { code, out } = await w.run("run", { PANEL: "https://features.example.com/", FEATURES: file });
-	assert.equal(code, 1, "the flag that failed is an error");
-	assert.match(out, /flag broken: /);
+	const first = await page();
+	assert.equal(first.code, 1, "the flag that failed is an error");
+	assert.match(first.out, /flag broken: /);
 	const { what, issue, try: at } = JSON.parse(REGISTRY).checkout;
-	assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), [
-		{ name: "broken", what: "Another feature", issue: 13, try: "https://example.com/b", failed: true },
-		{ name: "checkout", what, issue, try: at, users: 0, disabled: false, marked: true, stage: "to test" },
-	]);
-	assert.match(w.said()[0], new RegExp(`1\\. Turn it on for yourself on \\[the features page\\]\\(https://features\\.example\\.com\\), then open ${at.replaceAll(".", "\\.")}`));
+	assert.deepEqual([first.repository, first.today, first.from, first.missing], ["o/r", TODAY, "2026-02-19", []]);
+	assert.deepEqual([w.asked.account, w.asked.app, w.asked.from], ["acc", "app", "2026-02-19T00:00:00Z"]);
+	const [other, checkout] = first.features;
+	assert.deepEqual([other.name, other.failed, other.title], ["broken", true, "The checkout"], "its context is there although its state is not");
+	const { labels, prs, events, shares, usage, ...rest } = checkout;
+	assert.deepEqual({ ...rest, people: 0, steps: 0, blockedBy: 0, blocks: 0, mentions: 0 }, { name: "checkout", what, issue, try: at, users: 0, disabled: false, marked: true, since: TODAY, stage: "test", title: "The checkout", closed: false, milestone: null, epic: null, people: 0, steps: 0, blockedBy: 0, blocks: 0, mentions: 0 });
+	assert.deepEqual(labels, [{ name: "feature", color: "aabbcc" }], "the stage is not shown twice");
+	assert.deepEqual(prs, [{ number: 7, title: "One step", url: "https://github.com/o/r/pull/7", state: "merged", at: `${TODAY}T08:00:00Z`, flagged: true }]);
+	assert.deepEqual([events.map((e) => e.kind), shares], [["created"], [{ at: `${TODAY}T09:00:00Z`, users: 0, broken: false }]]);
+	assert.deepEqual(usage, [{ date: "2026-03-19", on: 0, off: 90, failed: 0 }, { date: TODAY, on: 4, off: 96, failed: 1 }]);
+	assert.match(w.said()[0], new RegExp(`1\\. Turn it on for yourself on \\[its features page\\]\\(https://features\\.example\\.com/f/checkout\\), then open ${at.replaceAll(".", "\\.")}`));
+
+	w.write("zam", "/flag ok");
+	w.write("zam", "/flag release 10");
+	await page();
+	w.write("zam", "/flag broken it crashes");
+	const last = (await page()).features[1];
+	assert.equal(last.stage, "broken");
+	assert.deepEqual(last.events.map((e) => [e.kind, e.users, e.taken]), [["created", undefined, undefined], ["ok", undefined, undefined], ["release", 10, undefined], ["broken", undefined, true]]);
+	assert.deepEqual(last.shares.map((s) => [s.users, s.broken]), [[0, false], [10, false], [0, true]]);
+});
+
+test("context that cannot be read is named on the page, and stops no run", async () => {
+	const w = await world();
+	const file = join(mkdtempSync(join(tmpdir(), "features-")), "features.json");
+	w.broken = (method, path) => /timeline|changelog/.test(path);
+	const { code, out } = await w.run("run", { PANEL: "features.example.com", FEATURES: file });
+	assert.equal(code, 0, out);
+	const { missing, features: [checkout] } = JSON.parse(readFileSync(file, "utf8"));
+	assert.deepEqual(missing.map((m) => m.part).sort(), ["History of the flags", "How often each version was shown", "Issues and pull requests"]);
+	assert.match(missing.find((m) => m.part.startsWith("How often")).why, /not authorized.*needs Account Analytics Read/);
+	assert.match(out, /::warning title=Features page::History of the flags: /);
+	assert.deepEqual([checkout.stage, checkout.events, checkout.usage, checkout.prs], ["test", [], undefined, undefined]);
+	assert.equal(w.calls.filter((c) => c.endsWith("/graphql")).length, 1, "a refusal is not asked again");
+});
+
+test("without a features page, none of its context is read", async () => {
+	const w = await world();
+	await w.turn();
+	assert.deepEqual(w.calls.filter((c) => /timeline|changelog|graphql/.test(c)), []);
 });
 
 test("a wrong address of the features page stops no command", async () => {

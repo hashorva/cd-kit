@@ -163,18 +163,18 @@ The book's point that only a person can judge requirement fit stays true, which 
 - Smoke tests check production after each deploy and often run on a schedule as synthetic monitoring (case studies: OTTO, AutoScout24, TravelPerk).
 - Alerts are a must-have, and should be few and meaningful (ch. 4, "Observability and Monitoring").
 
-**cd-kit today:** smoke paths during the dark deploy (`CD_SMOKE_PATHS`), and a 5xx-rate watch after promotion. Experimental: `flags.yml` deploys a new feature hidden and asks on its issue for a test after each deploy. A person turns it on for their own browser on the features page, behind Cloudflare Access, tries it on the production site, and answers on the issue (`/flag ok`, `/flag broken`), without a terminal or an account.
+**cd-kit today:** smoke paths during the dark deploy (`CD_SMOKE_PATHS`), and a 5xx-rate watch after promotion. Experimental: `flags.yml` deploys a new feature hidden and asks on its issue for a test after each deploy. The features page, behind Cloudflare Access, shows each feature with its pull requests, milestone, timeline and what it waits for. A person turns it on there for their own browser, tries it on the production site, and answers on the issue (`/flag ok`, `/flag broken`), without a terminal or an account.
 
 **Gaps**
 - The smoke tests only reach code with flags off.
 - Nothing checks production between deploys.
 - The watch sees only the share of 5xx responses.
 - Nothing keeps the data of a test out of reports.
-- The features page shows no history and no order: what was released when, and which feature waits for which.
+- The features page forgets a feature once its flag is removed, so nothing shows how releases went over a year.
 
 **Next pieces (experimental)**
 - A smoke test with a feature turned on. It reports and does not block, because an unfinished feature may fail.
-- On the features page: a timeline, then a graph from the issues' own "blocked by" and sub-issue links.
+- Keep the history of removed flags, for the weekly numbers of stage 10.
 - A scheduled smoke workflow.
 
 ## 8. Release 🟡

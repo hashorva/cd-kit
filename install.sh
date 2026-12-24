@@ -541,7 +541,8 @@ EOF
     cat >&2 <<EOF
   Feature flags (experimental): they start once cd-flags.yml is on $branch. Before that:
      1. In the Cloudflare dashboard, create a Flagship app, and a token for that app only
-        with Flagship App Read and Flagship App Write.
+        with Flagship App Read and Flagship App Write. Account Analytics Read is optional,
+        for the numbers on the features page.
      2. gh variable set CD_FLAGS_APP --body <app id>
      3. gh secret set CD_FLAGS_TOKEN --env production
      4. gh variable set CD_FLAGS_PANEL --body features.<your domain>

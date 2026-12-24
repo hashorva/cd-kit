@@ -32,6 +32,7 @@ import { fileURLToPath } from "node:url";
 import { github, message, retry } from "./ai-review.mjs";
 import { flagship } from "./flagship.mjs";
 import { address } from "./panel.mjs";
+import { context } from "./panel-data.mjs";
 import { DEPLOY_STEPS, didStep } from "./trial.mjs";
 
 export const FILE = "flags.json";
@@ -183,7 +184,7 @@ export function answer(command, state, { name, today, agent = false }) {
 export function announce(prs, state, { name, flag, today, panel }) {
 	const links = prs.map((n) => `#${n}`).join(", ");
 	const are = `${links} ${prs.length > 1 ? "are" : "is"} live`;
-	const turnOn = panel ? `Turn it on for yourself on [the features page](https://${panel}), then open ${flag.try}` : `As a tester, open ${flag.try}`;
+	const turnOn = panel ? `Turn it on for yourself on [its features page](https://${panel}/f/${encodeURIComponent(name)}), then open ${flag.try}` : `As a tester, open ${flag.try}`;
 	const ask = "2. It works: comment `/flag ok`. It doesn't: `/flag broken` and what is wrong.";
 	const again = { users: state.users, meta: { ...state.meta, verdict: "test", since: today } };
 	if (state.disabled) {
@@ -398,7 +399,7 @@ async function runAll(env) {
 
 		const stage = stageOf(state, today);
 		if (stage) await setLabel(flag.issue, stage);
-		return { users: state.users, disabled: state.disabled, marked: state.marked, who: whoHasIt(state), stage: stage ? STAGES[stage][0].slice(6) : "changed by hand" };
+		return { users: state.users, disabled: state.disabled, marked: state.marked, since: state.meta.since, stage, who: whoHasIt(state) };
 	};
 
 	const rows = [];
@@ -407,9 +408,9 @@ async function runAll(env) {
 	for (const [name, flag] of Object.entries(flags).sort(([, a], [, b]) => (b.issue === first) - (a.issue === first))) {
 		try {
 			const now = await one(name, flag);
-			rows.push(`| \`${name}\` | #${flag.issue} | ${now.who} | ${now.stage} |`);
-			const { users, disabled, marked, stage } = now;
-			features.push({ name, ...flag, users, disabled, marked, stage });
+			rows.push(`| \`${name}\` | #${flag.issue} | ${now.who} | ${now.stage ? STAGES[now.stage][0].slice(6) : "changed by hand"} |`);
+			const { users, disabled, marked, since, stage } = now;
+			features.push({ name, ...flag, users, disabled, marked, since, stage });
 		} catch (error) {
 			features.push({ name, ...flag, failed: true });
 			failures.push(`flag ${name}: ${message(error)}`);
@@ -425,7 +426,11 @@ async function runAll(env) {
 		}
 	}
 
-	if (env.FEATURES) writeFileSync(env.FEATURES, JSON.stringify(features.sort((a, b) => a.name.localeCompare(b.name))));
+	if (panel && env.FEATURES) {
+		const page = await context(features.sort((a, b) => a.name.localeCompare(b.name)), { gh, engine, repository: env.GITHUB_REPOSITORY, today, flagsOf: (body) => readFlagLine(body).names });
+		for (const { part, why } of page.missing) console.log(`::warning title=Features page::${part}: ${why}`);
+		writeFileSync(env.FEATURES, JSON.stringify(page));
+	}
 	if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `### Feature flags\n\n${rows.length > 0 ? `| Flag | Issue | Who has it | Stage |\n| --- | --- | --- | --- |\n${rows.join("\n")}\n` : `${FILE} lists none.\n`}`);
 	for (const failure of failures) console.log(`::error title=Feature flags::${failure}`);
 	if (failures.length > 0) process.exitCode = 1;

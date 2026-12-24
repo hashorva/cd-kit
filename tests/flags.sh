@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests for the feature flags: scripts/flags.mjs and flagship.mjs (the rules, and whole stories against
-# a fake GitHub and a fake Flagship), the features page (panel.mjs, panel-worker.mjs, app/features.ts), and
-# the shape of flags.yml and templates/cd-flags.yml: what starts them, what they may write, and that a pull
+# a fake GitHub and a fake Flagship), the features page (panel-data.mjs, panel.mjs, panel/, app/features.ts),
+# and the shape of flags.yml and templates/cd-flags.yml: what starts them, what they may write, and that a pull
 # request never comes near the token.
 set -euo pipefail
 
@@ -15,7 +15,7 @@ check() { local n=$1; shift; if "$@"; then pass "$n"; else fail "$n"; fi; }
 
 node --test scripts/flags.test.mjs >"$work/unit.log" 2>&1 &
 unit=$!
-node --test scripts/panel.test.mjs >"$work/panel.log" 2>&1 &
+node --test scripts/panel.test.mjs scripts/panel-data.test.mjs panel/page.test.mjs >"$work/panel.log" 2>&1 &
 panel=$!
 
 python3 -I - .github/workflows/flags.yml templates/cd-flags.yml "$work/settings.sh" scripts/flags.mjs scripts/flagship.mjs scripts/panel.mjs "$work/page.sh" <<'PY' || fails=$((fails + 1))
@@ -67,6 +67,7 @@ check("one run at a time, never cut off", run["concurrency"] == {"group": "cd-fl
 steps = [s for j in jobs.values() for s in j["steps"]]
 kits = [s for s in steps if s.get("with", {}).get("path") == ".cd-kit"]
 check("cd-kit's scripts are the ones of this version", len(kits) == 2 and all(s["with"]["ref"] == "${{ job.workflow_sha }}" for s in kits))
+check("they are all there: every folder that a script reads from", all(set(s["with"]["sparse-checkout"].split()) == {"scripts", "panel", "app"} for s in kits))
 check("no checkout keeps its token", all(s["with"]["persist-credentials"] is False for s in steps if "checkout@" in s.get("uses", "")))
 branch = [s for s in run["steps"] if s.get("with", {}).get("path") == "repo"][0]["with"]
 check("flags.json comes from the production branch, and nothing else does", branch["ref"] == "${{ inputs.production-branch }}" and branch["sparse-checkout"] == "/flags.json")

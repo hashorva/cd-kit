@@ -1,5 +1,5 @@
 // Cloudflare Flagship, the flag service behind flags.mjs. This file is the only one that knows it: another
-// service needs another file with the same `read`, `list`, `write` and `remember`.
+// service needs another file with the same `read`, `list`, `write`, `remember`, `history` and `usage`.
 // API: https://developers.cloudflare.com/api/resources/flagship
 //
 // A flag cd-kit writes has these rules, in this order, and is off for whoever matches none:
@@ -50,7 +50,8 @@ export function readFlag(flag) {
 }
 
 export function flagship(env) {
-	const base = `${env.CLOUDFLARE_API_URL || "https://api.cloudflare.com/client/v4"}/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/flagship/apps/${env.FLAGS_APP}/flags`;
+	const api = env.CLOUDFLARE_API_URL || "https://api.cloudflare.com/client/v4";
+	const base = `${api}/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/flagship/apps/${env.FLAGS_APP}/flags`;
 	const request = (method, path, body) => retry(async () => {
 		const response = await fetch(`${base}${path}`, {
 			method,
@@ -110,5 +111,35 @@ export function flagship(env) {
 			if (Object.entries(meta).some(([name, value]) => now?.meta[name] !== value)) throw new Error(`Flagship did not keep the change to ${key}`);
 			return now;
 		},
+		/** Its state after each change, oldest first. Flagship keeps the last 200. */
+		history: async (key) => {
+			const { result } = await request("GET", `/${key}/changelog?limit=200`);
+			const states = result.filter((entry) => entry.event !== "delete").map(({ after }) => ({ at: after.updated_at, ...readFlag(after) }));
+			return { states: states.reverse(), whole: result.length < 200 };
+		},
+		/**
+		 * How often each flag was asked for on each day since `from`, by the version it gave: { key: [{ date, on, off,
+		 * failed }] }, by day. Questions, not people. Needs Account Analytics Read, and Cloudflare keeps 32 days.
+		 */
+		usage: (from) => retry(async () => {
+			const query = `query ($account: String!, $app: String!, $from: Time, $to: Time) { viewer { accounts(filter: { accountTag: $account }) {
+				flagshipFlagEvaluationsAdaptiveGroups(limit: 10000, filter: { appId: $app, datetime_geq: $from, datetime_leq: $to }) { count dimensions { date flagKey variant } } } } }`;
+			const response = await fetch(`${api}/graphql`, {
+				method: "POST",
+				headers: { authorization: `Bearer ${env.FLAGS_TOKEN}`, "content-type": "application/json" },
+				body: JSON.stringify({ query, variables: { account: env.CLOUDFLARE_ACCOUNT_ID, app: env.FLAGS_APP, from: `${from}T00:00:00Z`, to: new Date().toISOString() } }),
+			});
+			const { data, errors } = await response.json().catch(() => ({}));
+			if (!data?.viewer?.accounts?.[0] || errors?.length) {
+				// The status is kept so that a refusal is not asked again.
+				throw Object.assign(new Error(`${errors?.[0]?.message ?? `HTTP ${response.status}`}. The token of the flags needs Account Analytics Read for it`), { status: response.ok ? 403 : response.status });
+			}
+			const flags = {};
+			for (const { count, dimensions: { date, flagKey, variant } } of data.viewer.accounts[0].flagshipFlagEvaluationsAdaptiveGroups) {
+				const day = ((flags[flagKey] ??= {})[date] ??= { date, on: 0, off: 0, failed: 0 });
+				day[variant === "on" ? "on" : variant === "off" ? "off" : "failed"] += count;
+			}
+			return Object.fromEntries(Object.entries(flags).map(([key, days]) => [key, Object.values(days).sort((a, b) => a.date.localeCompare(b.date))]));
+		}),
 	};
 }

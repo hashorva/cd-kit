@@ -16,7 +16,7 @@
 #
 # With `panel` set, `run` also deploys the features page to that address: a small
 # Worker behind Cloudflare Access, where a person turns a feature on for their own
-# browser and then tries it on the real site (scripts/panel-worker.mjs, read by
+# browser and then tries it on the real site (panel/, read by
 # app/features.ts in the application). It has no token and releases nothing.
 #
 # The token comes from the GitHub environment, like the deploy's: FLAGS_TOKEN, or
@@ -88,6 +88,7 @@ jobs:
           path: .cd-kit
           sparse-checkout: |
             scripts
+            panel
             app
           persist-credentials: false
 

@@ -1,5 +1,5 @@
-// The features page: what it shows, who may use it, the cookie it makes and app/features.ts reads, and what
-// panel.mjs prepares for the deploy. Run: node --test scripts/panel.test.mjs
+// The features page: who may use it, the cookie it makes and app/features.ts reads, and what panel.mjs
+// prepares for the deploy. What it shows is in panel/page.test.mjs. Run: node --test scripts/panel.test.mjs
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -10,14 +10,16 @@ import { join } from "node:path";
 import { mock, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { chosenFeatures, COOKIE, isOn, keepPrivate } from "../app/features.ts";
+import { audience, locked } from "../panel/model.mjs";
+import { backTo, handle, sign } from "../panel/worker.mjs";
 import { address, build, content, workerName } from "./panel.mjs";
-import { audience, handle, locked, sign } from "./panel-worker.mjs";
 
 const NOW = Date.parse("2026-12-24T10:00:00Z");
 const newKey = async () => crypto.subtle.exportKey("jwk", (await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"])).privateKey);
 const KEY = await newKey();
-const feature = (name, change) => ({ name, what: `What ${name} does`, issue: 12, try: `https://example.com/${name}`, users: 0, disabled: false, marked: true, stage: "to test", ...change });
-const data = (features = [feature("checkout"), feature("hero")]) => content(address("features.example.com"), { repository: "o/r", features, at: NOW });
+const feature = (name, change) => ({ name, what: `What ${name} does`, issue: 12, try: `https://example.com/${name}`, users: 0, disabled: false, marked: true, stage: "test", ...change });
+const data = (features = [feature("checkout"), feature("hero")]) => content(address("features.example.com"), { repository: "o/r", today: "2026-12-24", from: "2026-11-25", at: NOW, missing: [], features });
+const ASSETS = { style: "body{}", script: "// the script", version: "v1" };
 const ask = (cookie) => new Request("https://example.com/", { headers: cookie ? { cookie } : {} });
 const chosen = async (cookie, key = KEY.x, now = NOW) => [...(await chosenFeatures(ask(cookie), key, now))];
 
@@ -68,7 +70,7 @@ const visit = async ({ form, cookie, origin = "https://features.example.com", ac
 		method: method ?? (form ? "POST" : "GET"),
 		headers: { ...(cookie && { cookie }), ...(form && origin && { origin }) },
 		body: form && new URLSearchParams(form),
-	}), { SIGNING_KEY: JSON.stringify(KEY) }, { access }, data(features), NOW);
+	}), { SIGNING_KEY: JSON.stringify(KEY) }, { access }, data(features), ASSETS, NOW);
 	const set = response.headers.get("set-cookie");
 	return { response, set, cookie: set?.split(";")[0], text: await response.text() };
 };
@@ -85,7 +87,8 @@ test("without Cloudflare Access it shows nothing and does nothing", async () => 
 });
 
 test("a feature is turned on for one browser, beside another, and off again", async () => {
-	assert.match((await visit()).text, /You see what the public sees on example\.com/);
+	assert.equal((await visit()).text.match(/role="switch" aria-checked="false"/g).length, 2);
+	assert.match((await visit()).text, /You see <b>the public version<\/b> of example\.com/);
 	const first = await visit({ form: on("checkout") });
 	assert.equal(first.response.status, 303);
 	assert.match(first.set, /; Domain=example\.com; Path=\/; Max-Age=604800; Secure; HttpOnly; SameSite=Lax$/);
@@ -93,13 +96,22 @@ test("a feature is turned on for one browser, beside another, and off again", as
 	const second = await visit({ form: on("hero"), cookie: first.cookie });
 	assert.deepEqual(await chosen(second.cookie), ["checkout", "hero"]);
 	const { text } = await visit({ cookie: second.cookie });
-	assert.match(text, /On in this browser only: <strong>checkout<\/strong>, <strong>hero<\/strong>/);
+	assert.match(text, /On in this browser only:<\/b> <a [^>]*>checkout<\/a>, <a [^>]*>hero<\/a>/);
 	assert.match(text, /Until 31 December/);
-	assert.equal(text.match(/<button aria-pressed="true"/g).length, 2);
+	assert.equal(text.match(/role="switch" aria-checked="true"/g).length, 2);
 	const third = await visit({ form: { feature: "checkout", on: "" }, cookie: second.cookie });
 	assert.deepEqual(await chosen(third.cookie), ["hero"]);
 	const last = await visit({ form: { feature: "hero", on: "" }, cookie: third.cookie });
 	assert.match(last.set, new RegExp(`^${COOKIE}=; .*Max-Age=0`));
+});
+
+test("a switch leads back to the same view, and never to another site", async () => {
+	const { response } = await visit({ form: { ...on("checkout"), back: "/?stage=test&q=a%20b" } });
+	assert.equal(response.headers.get("location"), "/?stage=test&q=a%20b");
+	for (const back of ["https://evil.example/", "//evil.example/x", "/\\evil.example", "javascript:alert(1)", "http://features.example.com/", "http://[", null]) {
+		assert.equal(backTo(back, "https://features.example.com"), "/", String(back));
+	}
+	assert.equal((await visit({ form: on("checkout") })).response.headers.get("location"), "/");
 });
 
 test("one button brings the public version back", async () => {
@@ -119,9 +131,9 @@ test("only a feature that can be on for one browser is offered, and only that is
 	];
 	assert.deepEqual(data(features).features.map((f) => locked(f) === ""), [false, false, false, false, false, true]);
 	const { text } = await visit({ features });
-	assert.deepEqual(data(features).features.map(audience), ["everyone", "nobody", "unknown", "unknown", "nobody yet", "10% of users"]);
-	assert.equal(text.match(/Turn on for me/g).length, 1);
-	assert.equal(text.match(/class="open"/g).length, features.length);
+	assert.deepEqual(data(features).features.map(audience), ["everyone", "nobody", "unknown", "unknown", "no users yet", "10% of users"]);
+	assert.equal(text.match(/role="switch"/g).length, 1);
+	assert.equal(text.match(/ on the site">Open/g).length, features.length);
 	for (const { name } of features.slice(0, 5)) assert.match((await visit({ features, form: on(name) })).set, /=; /, name);
 	assert.match((await visit({ features, form: on("invented") })).set, /=; /);
 });
@@ -132,13 +144,21 @@ test("another site cannot send the form, and nothing a person writes becomes mar
 		assert.deepEqual([response.status, set], [403, null], origin);
 	}
 	const { text, response } = await visit({ features: [feature("x", { what: `<script>alert(1)</script>"'&`, try: 'https://example.com/"><b>' })] });
-	assert.doesNotMatch(text, /<script|"><b>/);
-	assert.match(response.headers.get("content-security-policy"), /default-src 'none'.*form-action 'self'; frame-ancestors 'none'/);
+	assert.doesNotMatch(text, /<script>|"><b>/);
+	assert.match(text, /&#60;script&#62;alert\(1\)/);
+	assert.match(response.headers.get("content-security-policy"), /^default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'/);
 	assert.equal(response.headers.get("cache-control"), "private, no-store");
 });
 
 test("other addresses and methods, and a cookie that would not fit", async () => {
-	assert.equal((await visit({ path: "/x" })).response.status, 404);
+	for (const path of ["/x", "/f/", "/f/gone", "/f/checkout/x", "/toString"]) {
+		const { response, text } = await visit({ path });
+		assert.equal(response.status, 404, path);
+		assert.match(text, /<a href="\/">All features<\/a>/);
+	}
+	const script = await visit({ path: "/page.js?v1" });
+	assert.deepEqual([script.text, script.response.headers.get("content-type")], [ASSETS.script, "text/javascript; charset=utf-8"]);
+	assert.equal((await visit({ path: "/page.js", access: null })).response.status, 403);
 	assert.equal((await visit({ method: "DELETE" })).response.status, 405);
 	const many = Array.from({ length: 70 }, (_, i) => feature(`${"n".repeat(60)}${i}`));
 	const cookie = `${COOKIE}=${await sign(many.slice(1).map((f) => f.name), KEY, NOW)}`;
@@ -174,7 +194,7 @@ async function prepare({ worker, domains = [], status = 200, find = NOWHERE } = 
 		response.writeHead(result ? status : 404, { "content-type": "application/json" }).end(JSON.stringify({ result: result ?? null }));
 	});
 	await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-	writeFileSync(join(dir, "features.json"), JSON.stringify([feature("checkout"), feature("far", { try: "https://example.org/" })]));
+	writeFileSync(join(dir, "features.json"), JSON.stringify({ repository: "o/shop", missing: [], features: [feature("checkout"), feature("far", { try: "https://example.org/" })] }));
 	const lines = [];
 	const log = mock.method(console, "log", (line) => lines.push(line));
 	let error = "";
@@ -199,7 +219,12 @@ test("the first deploy makes the key, and shows only its public half", async () 
 	const config = read("wrangler.json");
 	assert.deepEqual([config.name, config.workers_dev, config.preview_urls, config.routes], ["shop-features", false, false, [{ pattern: "features.example.com", custom_domain: true }]]);
 	assert.deepEqual(await chosen(`${COOKIE}=${await sign(["checkout"], key, NOW)}`, key.x), ["checkout"]);
-	assert.ok(readFileSync(join(dir, "out", "index.mjs"), "utf8").includes(fileURLToPath(new URL("./panel-worker.mjs", import.meta.url))));
+	assert.ok(readFileSync(join(dir, "out", "index.mjs"), "utf8").includes(fileURLToPath(new URL("../panel/worker.mjs", import.meta.url))));
+	assert.deepEqual([read("data.json").repository, read("data.json").domain, read("data.json").features.map((f) => f.away)], ["o/shop", "example.com", [false, true]]);
+	const assets = read("assets.json");
+	assert.equal(assets.script, readFileSync(new URL("../panel/page.js", import.meta.url), "utf8"));
+	assert.match(assets.style, /\.row/);
+	assert.match(assets.version, /^[0-9a-f]{12}$/);
 });
 
 const OURS = { hostname: "features.example.com", service: "shop-features" };

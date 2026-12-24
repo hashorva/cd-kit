@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Prepares the features page (panel-worker.mjs) for wrangler, in flags.yml (experimental). The page has the
+// Prepares the features page (panel/worker.mjs) for wrangler, in flags.yml (experimental). The page has the
 // state of the flags inside it, as flags.mjs just read it, so it needs no token of its own.
 //
 // Its private key is made here once, when the Worker has none, and goes to Cloudflare as a secret with the
@@ -8,13 +8,14 @@
 // Env: PANEL (its address), FEATURES (the file flags.mjs wrote), OUT (a directory), GITHUB_REPOSITORY,
 //      CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN, CLOUDFLARE_API_URL (tests).
 
+import { createHash } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { message, retry } from "./ai-review.mjs";
 
-const HERE = dirname(fileURLToPath(import.meta.url));
+const PAGE = join(dirname(fileURLToPath(import.meta.url)), "..", "panel");
 
 /** `features.example.com`, however it was written, and the domain whose browsers it can tell something. */
 export function address(panel) {
@@ -28,12 +29,12 @@ export function address(panel) {
 export const workerName = (repository) => `${repository.split("/")[1].toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 50)}-features`;
 
 /** What the page shows. A browser only takes its cookie to addresses of the domain. */
-export function content({ host, domain }, { repository, features, at }) {
+export function content({ host, domain }, data) {
 	const away = (address) => {
 		const { hostname } = new URL(address);
 		return hostname !== domain && !hostname.endsWith(`.${domain}`);
 	};
-	return { host, domain, repository, at, features: features.map((f) => ({ ...f, away: away(f.try) })) };
+	return { ...data, host, domain, features: data.features.map((f) => ({ ...f, away: away(f.try) })) };
 }
 
 /** What Cloudflare has at this path of the account's Workers, or null. */
@@ -66,7 +67,7 @@ export async function claim({ host, domain }, name, { attached, find = lookup })
 export async function build(env, { find } = {}) {
 	const place = address(env.PANEL);
 	const name = workerName(env.GITHUB_REPOSITORY);
-	const data = content(place, { repository: env.GITHUB_REPOSITORY, features: JSON.parse(readFileSync(env.FEATURES, "utf8")), at: Date.now() });
+	const data = content(place, JSON.parse(readFileSync(env.FEATURES, "utf8")));
 	for (const feature of data.features.filter((f) => f.away)) console.log(`::warning title=Features page::${feature.name}: ${feature.try} is not on ${place.domain}, so nobody can turn it on there`);
 
 	const kept = await cloudflare(env, `/scripts/${name}/secrets`);
@@ -77,9 +78,12 @@ export async function build(env, { find } = {}) {
 	mkdirSync(env.OUT, { recursive: true });
 	const write = (file, text, options) => writeFileSync(join(env.OUT, file), text, options);
 	write("data.json", JSON.stringify(data));
-	write("index.mjs", `import { handle } from ${JSON.stringify(join(HERE, "panel-worker.mjs"))};
+	const [style, script] = ["style.css", "page.js"].map((file) => readFileSync(join(PAGE, file), "utf8"));
+	write("assets.json", JSON.stringify({ style, script, version: createHash("sha256").update(script).digest("hex").slice(0, 12) }));
+	write("index.mjs", `import { handle } from ${JSON.stringify(join(PAGE, "worker.mjs"))};
+import assets from "./assets.json";
 import data from "./data.json";
-export default { fetch: (request, env, ctx) => handle(request, env, ctx, data) };
+export default { fetch: (request, env, ctx) => handle(request, env, ctx, data, assets) };
 `);
 	write("wrangler.json", JSON.stringify({
 		name,

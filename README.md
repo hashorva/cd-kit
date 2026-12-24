@@ -1005,7 +1005,7 @@ flowchart TD
   check -- no --> first
   check -- "yes, then CI and review" --> deploy("merge and deploy to the real site:<br/>the flag is created if it is new,<br/>off for users")
   deploy --> ask("cd-kit comments on the issue:<br/>ready to test in production, at this address")
-  ask --> own("features page, behind Cloudflare Access:<br/>“Turn on for me”, for this browser only")
+  ask --> own("features page, behind Cloudflare Access:<br/>its pull requests, its milestone, what it waits for,<br/>and a switch: on for me, in this browser only")
   own --> try{"a person tries it<br/>on the production site"}
   try -- "/flag broken" --> broken("off for users;<br/>a person can still turn it on for themselves")
   broken --> fix("another pull request<br/>with the same Flag line")
@@ -1068,10 +1068,23 @@ return keepPrivate(response, chosen); // no cache may give a tester's page to us
 
 **3. Test in production.** After the deploy, cd-kit comments on the issue and labels it `flag: to test`. Then:
 
-1. Open the **features page**, for example `features.example.com`, and sign in with your email. It lists every feature behind a flag, who has it, and its issue. No terminal and no account of the site are needed.
-2. **Turn on for me** switches one feature on, in this browser only.
+1. Open the **features page**, for example `features.example.com`, and sign in with your email. The comment links to the feature's own page there. No terminal and no account of the site are needed.
+2. The switch **on for me** turns one feature on, in this browser only.
 3. **Open** goes to the real site, with the real content and data. Use it as usual; the feature is there, on every page and in every Worker.
 4. **Show me the public version** takes it away again. A private window always shows what users see.
+
+The page shows what each feature belongs to. All of it comes from GitHub and Flagship, so there is no second list to keep:
+
+| On the page | Where it comes from | How to change it |
+|---|---|---|
+| Stage, who has it | the flag | `/flag` on the issue, or the Cloudflare dashboard |
+| Labels, milestone, epic and its progress, steps, people | the issue: its labels and milestone, its parent issue, its sub-issues, its assignees | on the issue |
+| Pull requests, issues beside it | whatever mentions the issue (`Part of #12`) | in their descriptions |
+| **Timeline**: merged, tested, released, taken back; since when users have it | the flag's changelog in Flagship, and the merges | |
+| **Map**: what waits for what, what belongs together | "blocked by" and "blocking" of the issue | on the issue, under Relationships |
+| How often the new and the old version were shown, for each of 30 days | Flagship's analytics | the token needs Account Analytics Read |
+
+Filter by words, stage, label, milestone and epic, group by stage, epic or milestone. The filters are in the address, so a view can be sent to a colleague. Four numbers stand at the top: what waits for a test and since when, what is in production without users (inventory, ch. 2, "Lean and Software Development"), the days from merge to everyone, and how often new versions were shown.
 
 The features page is a small Worker that cd-kit deploys. It keeps your choice for seven days in a cookie of the whole domain and signs it, so nobody can make one for themselves. It cannot release anything, and [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/) decides who gets in. The book describes the cookie, and asks that a product owner can do this without a terminal (ch. 11, "Feature Toggle Activation Strategies").
 
@@ -1095,7 +1108,7 @@ What keeps it honest:
 To turn it on:
 
 1. In the Cloudflare dashboard, under Compute, Flagship, create one app for the repository. Bind it in every Worker of the repository (`"flagship": [{ "binding": "FLAGS", "app_id": "<app id>" }]` in `wrangler.jsonc`).
-2. [Create a token](https://developers.cloudflare.com/flagship/api-tokens/) for that app only, with Flagship App Read and Flagship App Write, and save it: `gh secret set CD_FLAGS_TOKEN --env production`. Without it cd-kit uses `CLOUDFLARE_API_TOKEN`, which then needs the two permissions.
+2. [Create a token](https://developers.cloudflare.com/flagship/api-tokens/) for that app only, with Flagship App Read and Flagship App Write. For the numbers of the features page, add a second policy to the same token: the entire account, Account Analytics Read. Save it: `gh secret set CD_FLAGS_TOKEN --env production`. Without it cd-kit uses `CLOUDFLARE_API_TOKEN`, which then needs the permissions.
 3. Run `install.sh --flags`. It writes `cd-flags.yml` and sets `CD_FLAGS=true`.
 4. `gh variable set CD_FLAGS_APP --body <app id>`.
 5. `gh variable set CD_FLAGS_PANEL --body features.example.com`, an address under the site's domain that nothing uses yet. cd-kit refuses one that is in use.
@@ -1123,7 +1136,8 @@ What it does not do yet:
 
 - **Flagship is a public beta, and Cloudflare has not announced its price** (December 2026). Only `scripts/flagship.mjs` knows Flagship here, and one small function in `app/features.ts`. Flagship also supports [OpenFeature](https://openfeature.dev/), the open standard for asking a flag service.
 - **The features page needs a domain of the site's own.** Browsers share no cookie between two `workers.dev` addresses.
-- The features page shows the flags as they were on the last run: after a deploy, a comment, or once a day. A change in the Cloudflare dashboard can take a day to show there. What visitors get changes at once.
+- The features page shows the flags as they were on the last run: after a deploy, a comment, or once a day. A change in the Cloudflare dashboard, a label or a milestone can take a day to show there; `gh workflow run cd-flags.yml` renews it now. What visitors get changes at once.
+- A feature leaves the page, with its history, when its flag leaves `flags.json`. Its issue keeps the comments. Numbers count how often a flag was asked for, not people, and Cloudflare estimates them from a sample when there are many.
 - A choice is about one browser, and it does not reach a Worker that is called without the cookie, such as a queue or a scheduled job.
 - CI does not run the tests with a flag on and off, and the smoke test does not turn features on.
 - The steps of a release are a person's comments. Nothing widens it by the clock, and nothing stops it by itself when errors rise.
