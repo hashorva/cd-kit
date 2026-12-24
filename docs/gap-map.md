@@ -163,16 +163,18 @@ The book's point that only a person can judge requirement fit stays true, which 
 - Smoke tests check production after each deploy and often run on a schedule as synthetic monitoring (case studies: OTTO, AutoScout24, TravelPerk).
 - Alerts are a must-have, and should be few and meaningful (ch. 4, "Observability and Monitoring").
 
-**cd-kit today:** smoke paths during the dark deploy (`CD_SMOKE_PATHS`), and a 5xx-rate watch after promotion. Experimental: `flags.yml` keeps a new feature on for testers and off for users, asks on the feature's issue for a test after each deploy, and takes the answer there (`/flag ok`, `/flag broken`), without a terminal.
+**cd-kit today:** smoke paths during the dark deploy (`CD_SMOKE_PATHS`), and a 5xx-rate watch after promotion. Experimental: `flags.yml` deploys a new feature hidden and asks on its issue for a test after each deploy. A person turns it on for their own browser on the features page, behind Cloudflare Access, tries it on the production site, and answers on the issue (`/flag ok`, `/flag broken`), without a terminal or an account.
 
 **Gaps**
 - The smoke tests only reach code with flags off.
 - Nothing checks production between deploys.
 - The watch sees only the share of 5xx responses.
-- Testers are signed in, so a site without accounts has none. Nothing keeps their test data out of reports.
+- Nothing keeps the data of a test out of reports.
+- The features page shows no history and no order: what was released when, and which feature waits for which.
 
 **Next pieces (experimental)**
-- A smoke test signed in as a tester. It reports and does not block, because an unfinished feature may fail.
+- A smoke test with a feature turned on. It reports and does not block, because an unfinished feature may fail.
+- On the features page: a timeline, then a graph from the issues' own "blocked by" and sub-issue links.
 - A scheduled smoke workflow.
 
 ## 8. Release 🟡
@@ -235,6 +237,6 @@ The book's point that only a person can judge requirement fit stays true, which 
 2. **Migration alone, which brings the schema compatibility check with it (built, experimental).** This resolves v0.9.0's conflict with chapter 10. Each repository then makes its database test exercise the application's database paths.
 3. **Scorecard.** Every later step then shows up as a number that moves.
 4. **Feature flags (built, experimental): test in production, release by a comment, reminder to remove.** Built ahead of the scorecard: without it, deployed features do not reach users.
-5. **Tests with a flag on and off, smoke as a tester, scheduled smoke.**
+5. **Tests with a flag on and off, smoke with a flag on, scheduled smoke.**
 6. **Story template and deployment plan.**
 7. **Release steps by the clock, with a stop on errors.** Only where there are enough visitors to judge a step.

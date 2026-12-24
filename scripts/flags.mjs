@@ -22,14 +22,16 @@
 //
 // Env (both): GH_TOKEN, GITHUB_REPOSITORY, BRANCH, REPO_DIR.
 //   check:  PR
-//   run:    TESTERS, ISSUE (looked at first), and flagship.mjs's
+//   run:    TESTERS, ISSUE (looked at first), PANEL (address of the features page), FEATURES (where to
+//           write what the page shows), and flagship.mjs's
 
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { github, message, retry } from "./ai-review.mjs";
 import { flagship } from "./flagship.mjs";
+import { address } from "./panel.mjs";
 import { DEPLOY_STEPS, didStep } from "./trial.mjs";
 
 export const FILE = "flags.json";
@@ -178,20 +180,21 @@ export function answer(command, state, { name, today, agent = false }) {
 }
 
 /** What to say when pull requests of a flag are deployed, and what changes: each needs a test. */
-export function announce(prs, state, { name, flag, today }) {
+export function announce(prs, state, { name, flag, today, panel }) {
 	const links = prs.map((n) => `#${n}`).join(", ");
 	const are = `${links} ${prs.length > 1 ? "are" : "is"} live`;
+	const turnOn = panel ? `Turn it on for yourself on [the features page](https://${panel}), then open ${flag.try}` : `As a tester, open ${flag.try}`;
 	const ask = "2. It works: comment `/flag ok`. It doesn't: `/flag broken` and what is wrong.";
 	const again = { users: state.users, meta: { ...state.meta, verdict: "test", since: today } };
 	if (state.disabled) {
-		return { write: again, text: `${are}, but \`${name}\` is switched off in the [Flagship dashboard](${DASHBOARD}), for testers too. To test it:\n\n1. Set its percentage there to 0, switch it on, and open ${flag.try} as a tester\n${ask}` };
+		return { write: again, text: `${are}, but \`${name}\` is switched off in the [Flagship dashboard](${DASHBOARD}), for testers too. To test it:\n\n1. Set its percentage there to 0 and switch it on. ${turnOn}\n${ask}` };
 	}
 	if (state.users === 100) return { text: `${are}. \`${name}\` is on for everyone, so users have it already.` };
 	if (state.users === null) return { text: `${are}. ${answer({ verb: "ok" }, state, { name, today }).text}` };
 	const seen = state.users > 0 ? `The ${state.users}% of users who have the flag see it too` : "Users don't see it";
 	return {
 		write: again,
-		text: `**Ready to test in production: \`${name}\`** (${flag.what})\n\n${are}. ${seen}. [The flag in Cloudflare](${DASHBOARD})\n\n1. Sign in with an account that has the tester mark, and open ${flag.try}\n${ask}`,
+		text: `**Ready to test in production: \`${name}\`** (${flag.what})\n\n${are}. ${seen}. [The flag in Cloudflare](${DASHBOARD})\n\n1. ${turnOn}\n${ask}`,
 	};
 }
 
@@ -299,6 +302,12 @@ async function runAll(env) {
 	const testers = [...new Set((env.TESTERS ?? "").split(/[\s,]+/).filter(Boolean))];
 	const { flags, errors } = readRegistry(env.REPO_DIR);
 	const failures = [...errors];
+	let panel = "";
+	try {
+		if (env.PANEL) panel = address(env.PANEL).host;
+	} catch (error) {
+		failures.push(error.message); // the flags come first: /flag off must work without the page
+	}
 	const post = (issue, body) => retry(() => gh.request("POST", `${repo}/issues/${issue}/comments`, { body: { body } }));
 
 	const people = new Map();
@@ -379,7 +388,7 @@ async function runAll(env) {
 
 		const prs = (await deployed(name)).filter((n) => !done.prs.has(n));
 		if (prs.length > 0) {
-			const { write: change, text } = announce(prs, state, { name, flag, today });
+			const { write: change, text } = announce(prs, state, { name, flag, today, panel });
 			if (change) state = await write(change);
 			await post(flag.issue, `${mark(`pr=${prs.join(",")}`)}\n${text}`);
 		}
@@ -389,15 +398,20 @@ async function runAll(env) {
 
 		const stage = stageOf(state, today);
 		if (stage) await setLabel(flag.issue, stage);
-		return `| \`${name}\` | #${flag.issue} | ${whoHasIt(state)} | ${stage ? STAGES[stage][0].slice(6) : "changed by hand"} |`;
+		return { users: state.users, disabled: state.disabled, marked: state.marked, who: whoHasIt(state), stage: stage ? STAGES[stage][0].slice(6) : "changed by hand" };
 	};
 
 	const rows = [];
+	const features = [];
 	const first = Number(env.ISSUE);
 	for (const [name, flag] of Object.entries(flags).sort(([, a], [, b]) => (b.issue === first) - (a.issue === first))) {
 		try {
-			rows.push(await one(name, flag));
+			const now = await one(name, flag);
+			rows.push(`| \`${name}\` | #${flag.issue} | ${now.who} | ${now.stage} |`);
+			const { users, disabled, marked, stage } = now;
+			features.push({ name, ...flag, users, disabled, marked, stage });
 		} catch (error) {
+			features.push({ name, ...flag, failed: true });
 			failures.push(`flag ${name}: ${message(error)}`);
 		}
 	}
@@ -411,6 +425,7 @@ async function runAll(env) {
 		}
 	}
 
+	if (env.FEATURES) writeFileSync(env.FEATURES, JSON.stringify(features.sort((a, b) => a.name.localeCompare(b.name))));
 	if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `### Feature flags\n\n${rows.length > 0 ? `| Flag | Issue | Who has it | Stage |\n| --- | --- | --- | --- |\n${rows.join("\n")}\n` : `${FILE} lists none.\n`}`);
 	for (const failure of failures) console.log(`::error title=Feature flags::${failure}`);
 	if (failures.length > 0) process.exitCode = 1;

@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- Changed (experimental): a tester is an account with a mark, which the application sends to Flagship as `tester: true`. The list in `CD_FLAGS_TESTERS` still works and is optional.
+- Added (experimental): the features page (`CD_FLAGS_PANEL`, input `panel`). A small Worker behind Cloudflare Access lists the features behind a flag, and a person turns one on for their own browser and tries it on the production site. `app/features.ts` reads that choice in the application.
+- Changed (experimental): the application tells Flagship who is testing with `tester: true`, from the features page or from a mark on the account. The list in `CD_FLAGS_TESTERS` still works and is optional.
 - Added (experimental): the feature flags follow the Flagship dashboard. A percentage changed there is noted on the issue and counts for the reminder to remove the flag. Every flag has its percentage from the start, at 0, so that a person can move it.
 - Changed (experimental): a deploy never rewrites the rules of a flag that exists.
 - Fixed (experimental): a flag that was switched off in the dashboard was reported as live.

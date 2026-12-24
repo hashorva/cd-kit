@@ -2,7 +2,7 @@
 // Flagship that evaluates the rules it is given. What a story asks is who sees the feature.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -160,7 +160,7 @@ test("a new pull request asks for a new test, unless everyone has the feature al
 	assert.match(part.text, /The 10% of users who have the flag see it too/);
 	assert.equal(told(state({ users: 100, meta: ok })).write, undefined);
 	const dark = told(state({ users: 100, disabled: true, meta: ok }));
-	assert.match(dark.text, /switched off in the \[Flagship dashboard\][\s\S]*Set its percentage there to 0, switch it on/);
+	assert.match(dark.text, /switched off in the \[Flagship dashboard\][\s\S]*Set its percentage there to 0 and switch it on\. As a tester, open/);
 	assert.equal(dark.write.meta.verdict, "test");
 	assert.equal(told(state({ users: null })).write, undefined);
 });
@@ -527,6 +527,32 @@ test("a flag changed in the dashboard is left alone, and can still be switched o
 	w.write("zam", "/flag off");
 	await w.turn();
 	assert.equal(w.flags.checkout.enabled, false, "its switch stays as it was put");
+});
+
+test("the features page gets every flag, and the issue points at it", async () => {
+	const w = await world({ registry: JSON.stringify({ ...JSON.parse(REGISTRY), broken: { what: "Another feature", issue: 13, try: "https://example.com/b" } }) });
+	const file = join(mkdtempSync(join(tmpdir(), "features-")), "features.json");
+	w.merge(7);
+	w.broken = (method, path) => path.endsWith("/flags/broken");
+	const { code, out } = await w.run("run", { PANEL: "https://features.example.com/", FEATURES: file });
+	assert.equal(code, 1, "the flag that failed is an error");
+	assert.match(out, /flag broken: /);
+	const { what, issue, try: at } = JSON.parse(REGISTRY).checkout;
+	assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), [
+		{ name: "broken", what: "Another feature", issue: 13, try: "https://example.com/b", failed: true },
+		{ name: "checkout", what, issue, try: at, users: 0, disabled: false, marked: true, stage: "to test" },
+	]);
+	assert.match(w.said()[0], new RegExp(`1\\. Turn it on for yourself on \\[the features page\\]\\(https://features\\.example\\.com\\), then open ${at.replaceAll(".", "\\.")}`));
+});
+
+test("a wrong address of the features page stops no command", async () => {
+	const w = await world();
+	await w.turn();
+	w.write("zam", "/flag off");
+	const { code, out } = await w.run("run", { PANEL: "shop.workers.dev" });
+	assert.equal(code, 1);
+	assert.match(out, /CD_FLAGS_PANEL is "shop\.workers\.dev"/);
+	assert.equal(w.said().length, 1, "the command is answered");
 });
 
 test("a change that failed is said on the issue, the run is red, and the other flags are looked at", async () => {

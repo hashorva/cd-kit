@@ -107,8 +107,9 @@ Options:
                            CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY, for any other
                            CD_FIXER_COMMAND (README, Another AI). Off by default.
   --flags                  Experimental. Also write cd-flags.yml and set the repository
-                           variable CD_FLAGS=true: new code is on for testers only, and
-                           a comment on the flag's issue releases it, without a deploy.
+                           variable CD_FLAGS=true: users don't see new code, a person tries
+                           it in production, and a comment on the flag's issue releases
+                           it, without a deploy.
                            Needs a Cloudflare Flagship app (CD_FLAGS_APP) and a token
                            that may write it (README, flags.yml). Off by default.
   --force                  Overwrite existing workflow files
@@ -543,6 +544,9 @@ EOF
         with Flagship App Read and Flagship App Write.
      2. gh variable set CD_FLAGS_APP --body <app id>
      3. gh secret set CD_FLAGS_TOKEN --env production
+     4. gh variable set CD_FLAGS_PANEL --body features.<your domain>
+        The first run puts the features page there. It stays closed until you choose who may
+        open it: Workers & Pages, the Worker <repository>-features, Access.
      Then flags go in flags.json, and every Worker reads them (README, flags.yml).
 EOF
   fi

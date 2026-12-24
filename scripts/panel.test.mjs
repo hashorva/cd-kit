@@ -1,0 +1,231 @@
+// The features page: what it shows, who may use it, the cookie it makes and app/features.ts reads, and what
+// panel.mjs prepares for the deploy. Run: node --test scripts/panel.test.mjs
+
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { mock, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { chosenFeatures, COOKIE, isOn, keepPrivate } from "../app/features.ts";
+import { address, build, content, workerName } from "./panel.mjs";
+import { audience, handle, locked, sign } from "./panel-worker.mjs";
+
+const NOW = Date.parse("2026-12-24T10:00:00Z");
+const newKey = async () => crypto.subtle.exportKey("jwk", (await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"])).privateKey);
+const KEY = await newKey();
+const feature = (name, change) => ({ name, what: `What ${name} does`, issue: 12, try: `https://example.com/${name}`, users: 0, disabled: false, marked: true, stage: "to test", ...change });
+const data = (features = [feature("checkout"), feature("hero")]) => content(address("features.example.com"), { repository: "o/r", features, at: NOW });
+const ask = (cookie) => new Request("https://example.com/", { headers: cookie ? { cookie } : {} });
+const chosen = async (cookie, key = KEY.x, now = NOW) => [...(await chosenFeatures(ask(cookie), key, now))];
+
+// --- the cookie -------------------------------------------------------------------------
+
+test("what the page signs, the application reads", async () => {
+	const value = await sign(["checkout", "new_hero-2"], KEY, NOW);
+	assert.match(value, /^[A-Za-z0-9._-]+$/, "nothing a cookie cannot hold");
+	assert.deepEqual(await chosen(`a=b; ${COOKIE}=${value}; c=d`), ["checkout", "new_hero-2"]);
+	assert.deepEqual(await chosen(`${COOKIE}=broken; ${COOKIE}=${value}`), ["checkout", "new_hero-2"], "a second cookie of that name does not hide it");
+});
+
+test("nobody else can make one, and it ends", async () => {
+	const value = await sign(["checkout"], KEY, NOW);
+	const other = await sign(["checkout"], await newKey(), NOW);
+	const signature = value.split(".").at(-1);
+	for (const wrong of ["", "x", "..", value.replace("checkout", "credits"), value.replace(/^\d+/, "99999999999"), value.replace(".checkout", ".checkout.credits"), `${value.slice(0, -4)}AAAA`, `99999999999.checkout.${signature}`, "99999999999.checkout.", other]) {
+		assert.deepEqual(await chosen(`${COOKIE}=${wrong}`), [], wrong);
+	}
+	assert.deepEqual(await chosen(`${COOKIE}=${value}`, "not a key"), []);
+	assert.deepEqual(await chosen(`${COOKIE}=${value}`, KEY.x, NOW + 6.9 * 86_400_000), ["checkout"]);
+	assert.deepEqual(await chosen(`${COOKIE}=${value}`, KEY.x, NOW + 7 * 86_400_000), []);
+	assert.deepEqual(await chosen(""), []);
+});
+
+test("the application asks Flagship as a tester only for what was chosen, and no answer means off", async () => {
+	const asked = [];
+	const flags = { getBooleanValue: async (name, fallback, context) => (asked.push([name, fallback, context]), context.tester) };
+	const who = { chosen: new Set(["checkout"]), visitorId: "v1" };
+	assert.equal(await isOn(flags, "checkout", who), true);
+	assert.equal(await isOn(flags, "hero", who), false);
+	assert.deepEqual(asked, [["checkout", false, { tester: true, targetingKey: "v1" }], ["hero", false, { tester: false, targetingKey: "v1" }]]);
+	assert.equal(await isOn({ getBooleanValue: async () => { throw new Error("down"); } }, "checkout", who), false);
+	assert.equal(await isOn(undefined, "checkout", who), false, "a Worker without the binding");
+});
+
+test("a page made for one browser stays out of every cache", async () => {
+	const response = () => new Response("page", { status: 201, headers: { "cache-control": "public, max-age=60", etag: "x" } });
+	const mine = keepPrivate(response(), new Set(["checkout"]));
+	assert.deepEqual([mine.status, mine.headers.get("cache-control"), mine.headers.get("etag"), await mine.text()], [201, "private, no-store", "x", "page"]);
+	assert.equal(keepPrivate(response(), new Set()).headers.get("cache-control"), "public, max-age=60");
+});
+
+// --- the page ---------------------------------------------------------------------------
+
+const visit = async ({ form, cookie, origin = "https://features.example.com", access = {}, path = "/", method, features } = {}) => {
+	const response = await handle(new Request(`https://features.example.com${path}`, {
+		method: method ?? (form ? "POST" : "GET"),
+		headers: { ...(cookie && { cookie }), ...(form && origin && { origin }) },
+		body: form && new URLSearchParams(form),
+	}), { SIGNING_KEY: JSON.stringify(KEY) }, { access }, data(features), NOW);
+	const set = response.headers.get("set-cookie");
+	return { response, set, cookie: set?.split(";")[0], text: await response.text() };
+};
+const on = (name) => ({ feature: name, on: "yes" });
+
+test("without Cloudflare Access it shows nothing and does nothing", async () => {
+	for (const form of [undefined, on("checkout")]) {
+		const { response, set, text } = await visit({ access: null, form });
+		assert.equal(response.status, 403);
+		assert.equal(set, null);
+		assert.doesNotMatch(text, /checkout|example\.com/);
+		assert.match(text, /only behind Cloudflare Access/);
+	}
+});
+
+test("a feature is turned on for one browser, beside another, and off again", async () => {
+	assert.match((await visit()).text, /You see what the public sees on example\.com/);
+	const first = await visit({ form: on("checkout") });
+	assert.equal(first.response.status, 303);
+	assert.match(first.set, /; Domain=example\.com; Path=\/; Max-Age=604800; Secure; HttpOnly; SameSite=Lax$/);
+	assert.deepEqual(await chosen(first.cookie), ["checkout"]);
+	const second = await visit({ form: on("hero"), cookie: first.cookie });
+	assert.deepEqual(await chosen(second.cookie), ["checkout", "hero"]);
+	const { text } = await visit({ cookie: second.cookie });
+	assert.match(text, /On in this browser only: <strong>checkout<\/strong>, <strong>hero<\/strong>/);
+	assert.match(text, /Until 31 December/);
+	assert.equal(text.match(/<button aria-pressed="true"/g).length, 2);
+	const third = await visit({ form: { feature: "checkout", on: "" }, cookie: second.cookie });
+	assert.deepEqual(await chosen(third.cookie), ["hero"]);
+	const last = await visit({ form: { feature: "hero", on: "" }, cookie: third.cookie });
+	assert.match(last.set, new RegExp(`^${COOKIE}=; .*Max-Age=0`));
+});
+
+test("one button brings the public version back", async () => {
+	const { cookie } = await visit({ form: on("checkout") });
+	const { set } = await visit({ form: { public: "yes" }, cookie });
+	assert.match(set, new RegExp(`^${COOKIE}=; .*Max-Age=0`));
+});
+
+test("only a feature that can be on for one browser is offered, and only that is accepted", async () => {
+	const features = [
+		feature("everyone", { users: 100, stage: "live" }),
+		feature("disabled", { disabled: true }),
+		feature("byhand", { users: null, marked: false }),
+		feature("unread", { failed: true, users: undefined, stage: undefined }),
+		feature("elsewhere", { try: "https://example.org/x" }),
+		feature("part", { users: 10 }),
+	];
+	assert.deepEqual(data(features).features.map((f) => locked(f) === ""), [false, false, false, false, false, true]);
+	const { text } = await visit({ features });
+	assert.deepEqual(data(features).features.map(audience), ["everyone", "nobody", "unknown", "unknown", "nobody yet", "10% of users"]);
+	assert.equal(text.match(/Turn on for me/g).length, 1);
+	assert.equal(text.match(/class="open"/g).length, features.length);
+	for (const { name } of features.slice(0, 5)) assert.match((await visit({ features, form: on(name) })).set, /=; /, name);
+	assert.match((await visit({ features, form: on("invented") })).set, /=; /);
+});
+
+test("another site cannot send the form, and nothing a person writes becomes markup", async () => {
+	for (const origin of ["https://evil.example", "https://example.com", "null", ""]) {
+		const { response, set } = await visit({ form: on("checkout"), origin });
+		assert.deepEqual([response.status, set], [403, null], origin);
+	}
+	const { text, response } = await visit({ features: [feature("x", { what: `<script>alert(1)</script>"'&`, try: 'https://example.com/"><b>' })] });
+	assert.doesNotMatch(text, /<script|"><b>/);
+	assert.match(response.headers.get("content-security-policy"), /default-src 'none'.*form-action 'self'; frame-ancestors 'none'/);
+	assert.equal(response.headers.get("cache-control"), "private, no-store");
+});
+
+test("other addresses and methods, and a cookie that would not fit", async () => {
+	assert.equal((await visit({ path: "/x" })).response.status, 404);
+	assert.equal((await visit({ method: "DELETE" })).response.status, 405);
+	const many = Array.from({ length: 70 }, (_, i) => feature(`${"n".repeat(60)}${i}`));
+	const cookie = `${COOKIE}=${await sign(many.slice(1).map((f) => f.name), KEY, NOW)}`;
+	const { response, set } = await visit({ features: many, form: on(many[0].name), cookie });
+	assert.deepEqual([response.status, set], [400, null]);
+});
+
+test("the private key never reaches the page", async () => {
+	const { text } = await visit();
+	assert.ok(text.includes(KEY.x));
+	assert.ok(!text.includes(KEY.d));
+});
+
+// --- the deploy -------------------------------------------------------------------------
+
+test("its address decides which browsers it can tell something", () => {
+	for (const written of ["features.example.com", " https://Features.example.com/ "]) assert.deepEqual(address(written), { host: "features.example.com", domain: "example.com" });
+	assert.equal(address("f.shop.example.co.uk").domain, "shop.example.co.uk");
+	for (const wrong of ["example.com", "features", "features example.com", "a.b.workers.dev", "x.pages.dev", "features.example.com:80"]) assert.throws(() => address(wrong), /CD_FLAGS_PANEL/, wrong);
+	const [a, b, c] = content(address("features.example.com"), { features: [feature("a", { try: "https://www.example.com/" }), feature("b", { try: "https://notexample.com/" }), feature("c")] }).features;
+	assert.deepEqual([a.away, b.away, c.away], [false, true, false]);
+	assert.equal(workerName("Org/My.Site"), "my-site-features");
+});
+
+const NOWHERE = async () => { throw Object.assign(new Error("no such address"), { code: "ENOTFOUND" }); };
+
+async function prepare({ worker, domains = [], status = 200, find = NOWHERE } = {}) {
+	const dir = mkdtempSync(join(tmpdir(), "panel-"));
+	const asked = [];
+	const server = createServer((request, response) => {
+		asked.push(`${request.method} ${request.url} ${request.headers.authorization}`);
+		const result = request.url.includes("/domains") ? domains : worker?.map((name) => ({ name, type: "secret_text" }));
+		response.writeHead(result ? status : 404, { "content-type": "application/json" }).end(JSON.stringify({ result: result ?? null }));
+	});
+	await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+	writeFileSync(join(dir, "features.json"), JSON.stringify([feature("checkout"), feature("far", { try: "https://example.org/" })]));
+	const lines = [];
+	const log = mock.method(console, "log", (line) => lines.push(line));
+	let error = "";
+	try {
+		await build({ PANEL: "features.example.com", FEATURES: join(dir, "features.json"), OUT: join(dir, "out"), GITHUB_REPOSITORY: "o/shop", CLOUDFLARE_ACCOUNT_ID: "acc", CLOUDFLARE_API_TOKEN: "tok", CLOUDFLARE_API_URL: `http://127.0.0.1:${server.address().port}` }, { find });
+	} catch (thrown) {
+		error = thrown.message;
+	}
+	log.mock.restore();
+	server.close();
+	return { error, log: lines.join("\n"), asked, dir, read: (file) => JSON.parse(readFileSync(join(dir, "out", file), "utf8")) };
+}
+
+test("the first deploy makes the key, and shows only its public half", async () => {
+	const { error, log, asked, read, dir } = await prepare();
+	assert.equal(error, "");
+	assert.deepEqual(asked, ["GET /accounts/acc/workers/scripts/shop-features/secrets Bearer tok", "GET /accounts/acc/workers/domains?hostname=features.example.com Bearer tok"]);
+	const key = JSON.parse(read("secrets.json").SIGNING_KEY);
+	assert.ok(log.includes(key.x) && !log.includes(key.d));
+	assert.equal(statSync(join(dir, "out", "secrets.json")).mode & 0o077, 0);
+	assert.match(log, /::warning title=Features page::far: https:\/\/example\.org\/ is not on example\.com/);
+	const config = read("wrangler.json");
+	assert.deepEqual([config.name, config.workers_dev, config.preview_urls, config.routes], ["shop-features", false, false, [{ pattern: "features.example.com", custom_domain: true }]]);
+	assert.deepEqual(await chosen(`${COOKIE}=${await sign(["checkout"], key, NOW)}`, key.x), ["checkout"]);
+	assert.ok(readFileSync(join(dir, "out", "index.mjs"), "utf8").includes(fileURLToPath(new URL("./panel-worker.mjs", import.meta.url))));
+});
+
+const OURS = { hostname: "features.example.com", service: "shop-features" };
+
+test("a later deploy keeps the key and the address", async () => {
+	const { error, read, log } = await prepare({ worker: ["SIGNING_KEY"], domains: [OURS], find: async () => assert.fail("nothing to look up") });
+	assert.equal(error, "");
+	assert.deepEqual(read("secrets.json"), {});
+	assert.doesNotMatch(log, /New key/);
+});
+
+test("an address or a Worker that is something else is never taken over", async () => {
+	assert.match((await prepare({ domains: [{ ...OURS, service: "shop" }] })).error, /is the address of the Worker shop\. Choose another/);
+	const record = async (host) => (host === OURS.hostname ? { address: "192.0.2.1" } : NOWHERE());
+	assert.match((await prepare({ find: record })).error, /features\.example\.com is in use: it has a DNS record/);
+	assert.equal((await prepare({ find: async () => ({ address: "192.0.2.1" }) })).error, "", "a wildcard record says nothing about this address");
+	assert.match((await prepare({ find: async () => { throw Object.assign(new Error("timeout"), { code: "EAI_AGAIN" }); } })).error, /Could not check whether/);
+	const other = await prepare({ worker: ["DATABASE_URL"] });
+	assert.match(other.error, /has a Worker named shop-features that is not this page/);
+	assert.throws(() => other.read("wrangler.json"), "nothing is prepared");
+});
+
+test("without an answer from Cloudflare nothing is prepared, and the run fails", async () => {
+	const refused = await prepare({ worker: [], status: 403 });
+	assert.match(refused.error, /^Cloudflare: HTTP 403 .*must be able to deploy Workers/);
+	const run = spawnSync(process.execPath, [fileURLToPath(new URL("./panel.mjs", import.meta.url))], { env: { PANEL: "shop.workers.dev" }, encoding: "utf8" });
+	assert.equal(run.status, 1);
+	assert.match(run.stdout, /::error title=Features page::CD_FLAGS_PANEL is "shop\.workers\.dev"/);
+});

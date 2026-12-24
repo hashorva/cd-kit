@@ -14,6 +14,11 @@
 #          should be released or removed. It takes flags.json from the production
 #          branch and runs none of the repository's code.
 #
+# With `panel` set, `run` also deploys the features page to that address: a small
+# Worker behind Cloudflare Access, where a person turns a feature on for their own
+# browser and then tries it on the real site (scripts/panel-worker.mjs, read by
+# app/features.ts in the application). It has no token and releases nothing.
+#
 # The token comes from the GitHub environment, like the deploy's: FLAGS_TOKEN, or
 # else CLOUDFLARE_API_TOKEN. It needs Flagship App Read and Flagship App Write for
 # this one app.
@@ -36,6 +41,10 @@ on:
         description: Optional, for an application whose accounts have no tester mark. User IDs that get every flag before users do, separated by commas.
         type: string
         default: ""
+      panel:
+        description: Address of the features page, under the site's domain, e.g. features.example.com. Empty means no page.
+        type: string
+        default: ""
       production-branch:
         description: The branch that deploys.
         type: string
@@ -49,7 +58,7 @@ on:
         description: Cloudflare API token with Flagship App Read and Write. Empty means CLOUDFLARE_API_TOKEN.
         required: false
       CLOUDFLARE_API_TOKEN:
-        description: The deploy's token, used when CD_FLAGS_TOKEN is empty.
+        description: The deploy's token. It deploys the features page, and changes the flags when CD_FLAGS_TOKEN is empty.
         required: false
       CLOUDFLARE_ACCOUNT_ID:
         description: Cloudflare account ID. Empty means the repository variable of that name.
@@ -77,7 +86,9 @@ jobs:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           path: .cd-kit
-          sparse-checkout: scripts
+          sparse-checkout: |
+            scripts
+            app
           persist-credentials: false
 
       - name: The pull request, to read
@@ -136,6 +147,8 @@ jobs:
           REPO_DIR: repo
           ISSUE: ${{ github.event.issue.number }}
           TESTERS: ${{ inputs.testers }}
+          PANEL: ${{ inputs.panel }}
+          FEATURES: ${{ runner.temp }}/features.json
           FLAGS_APP: ${{ inputs.app }}
           FLAGS_TOKEN: ${{ secrets.CD_FLAGS_TOKEN || secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
@@ -153,3 +166,34 @@ jobs:
             exit 1
           fi
           node .cd-kit/scripts/flags.mjs run
+
+      # An exact version, at least 7 days old. No install script runs, and no secret is here.
+      - name: wrangler, for the features page
+        if: ${{ !cancelled() && inputs.panel != '' }}
+        env:
+          TOOLS: ${{ runner.temp }}/cd-kit-wrangler
+        run: npm install --prefix "$TOOLS" --ignore-scripts --no-audit --no-fund wrangler@4.173.1
+
+      # Also when a flag failed: the page then says which one could not be read.
+      - name: Deploy the features page
+        if: ${{ !cancelled() && inputs.panel != '' }}
+        env:
+          PANEL: ${{ inputs.panel }}
+          FEATURES: ${{ runner.temp }}/features.json
+          OUT: ${{ runner.temp }}/cd-kit-panel
+          TOOLS: ${{ runner.temp }}/cd-kit-wrangler
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          if [ ! -e "$FEATURES" ]; then
+            echo "The flags were not read: the features page stays as it is."
+            exit 0
+          fi
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "::error title=Features page::Not set: the secret CLOUDFLARE_API_TOKEN, which deploys it (README, flags.yml)"
+            exit 1
+          fi
+          trap 'rm -rf "$OUT"' EXIT # it may hold the new key
+          node .cd-kit/scripts/panel.mjs
+          "$TOOLS/node_modules/.bin/wrangler" deploy --config "$OUT/wrangler.json" --secrets-file "$OUT/secrets.json"

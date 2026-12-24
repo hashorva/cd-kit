@@ -1,0 +1,110 @@
+#!/usr/bin/env node
+// Prepares the features page (panel-worker.mjs) for wrangler, in flags.yml (experimental). The page has the
+// state of the flags inside it, as flags.mjs just read it, so it needs no token of its own.
+//
+// Its private key is made here once, when the Worker has none, and goes to Cloudflare as a secret with the
+// deploy. It is kept nowhere else: delete the Worker, and the next run makes a new one.
+//
+// Env: PANEL (its address), FEATURES (the file flags.mjs wrote), OUT (a directory), GITHUB_REPOSITORY,
+//      CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN, CLOUDFLARE_API_URL (tests).
+
+import { lookup } from "node:dns/promises";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { message, retry } from "./ai-review.mjs";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+
+/** `features.example.com`, however it was written, and the domain whose browsers it can tell something. */
+export function address(panel) {
+	const host = String(panel).trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+	const domain = host.split(".").slice(1).join(".");
+	if (!/^[a-z0-9-]+(\.[a-z0-9-]+){2,}$/.test(host)) throw new Error(`CD_FLAGS_PANEL is "${panel}". It must be an address under the site's domain, for example features.example.com`);
+	if (/(^|\.)(workers|pages)\.dev$/.test(domain)) throw new Error(`CD_FLAGS_PANEL is "${panel}". A browser shares nothing between two ${domain} addresses, so the site needs a domain of its own`);
+	return { host, domain };
+}
+
+export const workerName = (repository) => `${repository.split("/")[1].toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 50)}-features`;
+
+/** What the page shows. A browser only takes its cookie to addresses of the domain. */
+export function content({ host, domain }, { repository, features, at }) {
+	const away = (address) => {
+		const { hostname } = new URL(address);
+		return hostname !== domain && !hostname.endsWith(`.${domain}`);
+	};
+	return { host, domain, repository, at, features: features.map((f) => ({ ...f, away: away(f.try) })) };
+}
+
+/** What Cloudflare has at this path of the account's Workers, or null. */
+const cloudflare = (env, path) => retry(async () => {
+	const url = `${env.CLOUDFLARE_API_URL || "https://api.cloudflare.com/client/v4"}/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/workers${path}`;
+	const response = await fetch(url, { headers: { authorization: `Bearer ${env.CLOUDFLARE_API_TOKEN}` } });
+	if (response.status === 404) return null;
+	if (!response.ok) throw Object.assign(new Error(`Cloudflare: HTTP ${response.status} for ${path.split("?")[0]}${[401, 403].includes(response.status) ? " (CLOUDFLARE_API_TOKEN must be able to deploy Workers)" : ""}`), { status: response.status });
+	return (await response.json()).result;
+});
+
+/**
+ * In CI, wrangler takes an address over from whatever has it, without a question. One wrong word in
+ * CD_FLAGS_PANEL would take the site down, so an address that is in use is refused here.
+ */
+export async function claim({ host, domain }, name, { attached, find = lookup }) {
+	const owner = attached.find((d) => d.hostname === host)?.service;
+	if (owner === name) return;
+	if (owner) throw new Error(`${host} is the address of the Worker ${owner}. Choose another for CD_FLAGS_PANEL`);
+	const answers = (address) => find(address).then(() => true, (error) => {
+		if (["ENOTFOUND", "ENODATA"].includes(error.code)) return false;
+		throw new Error(`Could not check whether ${host} is free: ${error.message}`);
+	});
+	// Where every address answers, because of a wildcard record, an answer says nothing.
+	if ((await answers(host)) && !(await answers(`cd-kit-${crypto.randomUUID().slice(0, 8)}.${domain}`))) {
+		throw new Error(`${host} is in use: it has a DNS record. Choose another for CD_FLAGS_PANEL, or delete the record if nothing needs it`);
+	}
+}
+
+export async function build(env, { find } = {}) {
+	const place = address(env.PANEL);
+	const name = workerName(env.GITHUB_REPOSITORY);
+	const data = content(place, { repository: env.GITHUB_REPOSITORY, features: JSON.parse(readFileSync(env.FEATURES, "utf8")), at: Date.now() });
+	for (const feature of data.features.filter((f) => f.away)) console.log(`::warning title=Features page::${feature.name}: ${feature.try} is not on ${place.domain}, so nobody can turn it on there`);
+
+	const kept = await cloudflare(env, `/scripts/${name}/secrets`);
+	// The page is never deployed without its key.
+	if (kept && !kept.some((secret) => secret.name === "SIGNING_KEY")) throw new Error(`The account has a Worker named ${name} that is not this page. Rename or delete it`);
+	await claim(place, name, { attached: (await cloudflare(env, `/domains?hostname=${place.host}`)) ?? [], find });
+
+	mkdirSync(env.OUT, { recursive: true });
+	const write = (file, text, options) => writeFileSync(join(env.OUT, file), text, options);
+	write("data.json", JSON.stringify(data));
+	write("index.mjs", `import { handle } from ${JSON.stringify(join(HERE, "panel-worker.mjs"))};
+import data from "./data.json";
+export default { fetch: (request, env, ctx) => handle(request, env, ctx, data) };
+`);
+	write("wrangler.json", JSON.stringify({
+		name,
+		main: "index.mjs",
+		compatibility_date: "2026-12-01",
+		// Its own address is the only way in, so nothing goes around Cloudflare Access.
+		workers_dev: false,
+		preview_urls: false,
+		routes: [{ pattern: place.host, custom_domain: true }],
+	}, null, 2));
+
+	const secrets = {};
+	if (!kept) {
+		const { privateKey } = await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"]);
+		const { kty, crv, x, d } = await crypto.subtle.exportKey("jwk", privateKey);
+		secrets.SIGNING_KEY = JSON.stringify({ kty, crv, x, d });
+		console.log(`::notice title=Features page::New key. The public key for the application is ${x}`);
+	}
+	write("secrets.json", JSON.stringify(secrets), { mode: 0o600 });
+	console.log(`${name}: ${data.features.length} feature(s), at https://${place.host}`);
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+	build(process.env).catch((error) => {
+		console.log(`::error title=Features page::${message(error)}`);
+		process.exitCode = 1;
+	});
+}
