@@ -1,12 +1,8 @@
 # Installed by cd-kit (https://github.com/hashorva/cd-kit) at __CD_KIT_REF__.
-# Feature flags: a merge deploys code that users don't see, a person turns it on
-# for their own browser and tries it in production, and a comment on the flag's
-# issue gives it to users, without a deploy:
-#
-#   /flag ok             it works in production
-#   /flag broken <what>  off for users; the fix is another pull request
-#   /flag release 10     on for 10% of users, or `all`
-#   /flag off            off for users
+# Feature flags: a merge deploys code that users don't see. On the features page a
+# person turns it on for their own browser, tries it in production, and gives it
+# to users, without a deploy. This workflow checks that hidden features are hidden,
+# and keeps that page up to date with GitHub. It changes no flag.
 #
 # It does nothing until the repository variable CD_FLAGS is `true`:
 # https://github.com/hashorva/cd-kit#flagsyml-experimental
@@ -21,8 +17,6 @@ on:
     workflows: ["cd"]
     types: [completed]
     branches: [__BRANCH__]
-  issue_comment:
-    types: [created]
   # What the features page shows of an issue: its type, labels, milestone, people and state.
   issues:
     types:
@@ -51,10 +45,8 @@ permissions:
 
 jobs:
   flags:
-    # Comments start a run only when they are a command, on an issue, from someone
-    # of the repository; the script then checks that they may write to it. A change
-    # of an issue starts one only when it is a feature: it has a flag, which its
-    # label says, or GitHub's type Feature, also when it has just lost that type.
+    # A change of an issue starts a run only when it is a feature: it has GitHub's
+    # type Feature, or has just lost it.
     if: >-
       vars.CD_FLAGS == 'true' &&
       (github.event_name != 'workflow_run' ||
@@ -62,22 +54,15 @@ jobs:
         github.event.workflow_run.event == 'push')) &&
       (github.event_name != 'issues' ||
        github.event.issue.type.name == 'Feature' ||
-       github.event.type.name == 'Feature' ||
-       contains(join(github.event.issue.labels.*.name, '|'), 'flag: ')) &&
-      (github.event_name != 'issue_comment' ||
-       (!github.event.issue.pull_request &&
-        startsWith(github.event.comment.body, '/flag') &&
-        contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)))
+       github.event.type.name == 'Feature')
     permissions:
-      actions: read
       contents: read
-      issues: write
+      issues: read
       pull-requests: read
     uses: hashorva/cd-kit/.github/workflows/flags.yml@__CD_KIT_REF__
     with:
       runs-on: ${{ github.event.repository.visibility != 'public' && vars.CD_RUNS_ON || '"ubuntu-latest"' }}
       app: ${{ vars.CD_FLAGS_APP }}
-      testers: ${{ vars.CD_FLAGS_TESTERS }}
       panel: ${{ vars.CD_FLAGS_PANEL }}
       production-branch: __BRANCH__
       environment: production
@@ -85,6 +70,5 @@ jobs:
     # reusable workflow.
     secrets:
       CD_FLAGS_TOKEN: ${{ secrets.CD_FLAGS_TOKEN }}
-      CD_FLAGS_READ_TOKEN: ${{ secrets.CD_FLAGS_READ_TOKEN }}
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

@@ -18,13 +18,15 @@ export function events({ states, whole }) {
 	const list = [];
 	let before = null;
 	for (const now of states) {
-		const add = (kind, more) => list.push({ at: now.at, kind, ...more });
+		// A change in the Cloudflare dashboard leaves the name of whoever last used the page on the flag.
+		const by = now.meta.by !== undefined && JSON.stringify(now.meta) !== JSON.stringify(before?.meta) ? now.meta.by : "";
+		const add = (kind, more) => list.push({ at: now.at, kind, ...(by && { by }), ...more });
 		if (!before && whole) add("created");
 		if (before && now.disabled !== before.disabled) add(now.disabled ? "disabled" : "enabled");
 		const had = before ? before.users : whole ? 0 : now.users;
 		const { verdict } = now.meta;
-		const said = before && verdict !== before.meta.verdict && ["ok", "broken"].includes(verdict);
-		if (said) add(verdict, verdict === "broken" && had > 0 && now.users === 0 && { taken: true });
+		const said = ["ok", "broken"].includes(verdict) && (before ? now.meta.verdict_at !== before.meta.verdict_at : whole);
+		if (said) add(verdict, verdict === "broken" && { ...(had > 0 && now.users === 0 && { taken: true }), ...(now.meta.note && { note: now.meta.note }) });
 		if (said && verdict === "broken") {
 			before = now; // that says that users lost it
 			continue;
@@ -102,8 +104,7 @@ export async function context(features, { gh, engine, repository, flagsOf }) {
 		return {
 			title: issue.title,
 			closed: issue.state === "closed",
-			// The stage is on the page already.
-			labels: issue.labels.filter((l) => !l.name.startsWith("flag: ")).map((l) => ({ name: l.name, color: l.color })),
+			labels: issue.labels.map((l) => ({ name: l.name, color: l.color })),
 			people: issue.assignees.map((person) => person.login),
 			milestone: milestone && { title: milestone.title, url: milestone.html_url, due: milestone.due_on?.slice(0, 10), closed: milestone.closed_issues, all: milestone.open_issues + milestone.closed_issues },
 			epic,

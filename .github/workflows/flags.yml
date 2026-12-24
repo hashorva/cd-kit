@@ -1,34 +1,30 @@
 # Reusable feature flag workflow (experimental). A deployment is not a release: a
-# pull request ships code that is off for users and on for testers, a person tries
-# it in production, and a flag gives it to users without a deploy. The flags live
-# in Cloudflare Flagship; each has an issue, where people decide with a comment.
+# pull request ships code that is off for users, a person turns it on for their own
+# browser, tries it in production, and gives it to users without a deploy. The flags
+# live in Cloudflare Flagship, the plan on GitHub, and one page shows both.
 # The logic is in scripts/flags.mjs, tested by tests/flags.sh.
 #
 #   check  On a pull request: flags.json is in order, each flag has an open issue
 #          and is read by the code, and the description names the flag it works
 #          on. It reads the pull request's files, runs none of them, and holds no
 #          secret.
-#   run    After a deploy, on a comment, when the issue of a feature or a milestone
-#          changes and once a day: creates new flags, answers
-#          `/flag ok`, `/flag broken`, `/flag release` and `/flag off`, says on
-#          the issue when there is something to test, and reminds when a flag
-#          should be released or removed. Then it asks the production site as a
-#          stranger, under many spellings of each address: a feature that is off
-#          for users and still shows fails the run and is said on its issue. It
-#          takes flags.json from the production branch and runs none of the
-#          repository's code.
+#   run    After a deploy, when the issue of a feature or a milestone changes and
+#          once a day. It asks the production site as a stranger, under many
+#          spellings of each address: a feature that is off for users and still
+#          shows fails the run. It takes flags.json from the production branch,
+#          runs none of the repository's code, and changes no flag.
 #
 # With `panel` set, `run` also deploys the features page to that address: a small
-# Worker behind Cloudflare Access, where a person turns a feature on for their own
-# browser and then tries it on the real site (panel/, read by
-# app/features.ts in the application). It asks Flagship who has a feature each time
-# it is opened, with CD_FLAGS_READ_TOKEN, which can only read, and releases nothing.
-# It also shows what is planned: the open issues of type Feature. Each run ends with a
-# visit to it, signed out: it must be up, and it must not let a stranger in.
+# Worker behind Cloudflare Access (panel/). It shows every feature with its context
+# from GitHub, planned ones too, and who has it, asked in Flagship each time it is
+# opened. Its buttons change the flag there: on for the person's own browser, on
+# for a share of users, off again. Whoever Access lets in can release. Each run
+# ends with a visit to it, signed out: it must be up, and it must not let a
+# stranger in.
 #
-# The token comes from the GitHub environment, like the deploy's: FLAGS_TOKEN, or
-# else CLOUDFLARE_API_TOKEN. It needs Flagship App Read and Flagship App Write for
-# this one app.
+# The token comes from the GitHub environment, like the deploy's: CD_FLAGS_TOKEN,
+# with Flagship App Read and Write for this one app, and Account Analytics Read for
+# the numbers on the page.
 #
 #   uses: hashorva/cd-kit/.github/workflows/flags.yml@v0
 name: flags
@@ -45,7 +41,7 @@ on:
         type: string
         default: ""
       testers:
-        description: Optional, for an application whose accounts have no tester mark. User IDs that get every flag before users do, separated by commas.
+        description: No longer used. A person turns a feature on for their own browser on the features page.
         type: string
         default: ""
       panel:
@@ -62,13 +58,13 @@ on:
         default: production
     secrets:
       CD_FLAGS_TOKEN:
-        description: Cloudflare API token with Flagship App Read and Write. Empty means CLOUDFLARE_API_TOKEN.
+        description: Cloudflare API token with Flagship App Read and Write for this app, and Account Analytics Read. The features page works with it, so `panel` needs it. Without a page, CLOUDFLARE_API_TOKEN can take its place.
         required: false
       CD_FLAGS_READ_TOKEN:
-        description: The features page's own token, with Flagship App Read only, and Account Analytics Read for its numbers. Needed with `panel`.
+        description: No longer used. The features page changes flags, with CD_FLAGS_TOKEN.
         required: false
       CLOUDFLARE_API_TOKEN:
-        description: The deploy's token. It deploys the features page, and changes the flags when CD_FLAGS_TOKEN is empty.
+        description: The deploy's token. It deploys the features page.
         required: false
       CLOUDFLARE_ACCOUNT_ID:
         description: Cloudflare account ID. Empty means the repository variable of that name.
@@ -123,19 +119,18 @@ jobs:
   run:
     if: github.event_name != 'pull_request'
     runs-on: ${{ fromJSON(inputs.runs-on) }}
-    timeout-minutes: 10
+    timeout-minutes: 20
     environment:
       name: ${{ inputs.environment }}
       deployment: false
-    # One at a time, so that no command crosses another. GitHub keeps only the newest
-    # waiting run; that is enough, because every run does all that is still to do.
+    # GitHub keeps only the newest waiting run; that is enough, because every run reads
+    # everything again.
     concurrency:
       group: cd-flags-${{ github.repository }}
       cancel-in-progress: false
     permissions:
-      actions: read
       contents: read
-      issues: write
+      issues: read
       pull-requests: read
     steps:
       - *kit
@@ -151,16 +146,14 @@ jobs:
 
       - *node
 
-      - name: Do what the flags need
+      - name: Are hidden features hidden, and what does the page show?
         env:
           GH_TOKEN: ${{ github.token }}
           BRANCH: ${{ inputs.production-branch }}
           REPO_DIR: repo
-          ISSUE: ${{ github.event.issue.number }}
-          LOOK: "20000"
-          TESTERS: ${{ inputs.testers }}
-          PANEL: ${{ inputs.panel }}
-          FEATURES: ${{ runner.temp }}/features.json
+          # Longer than Flagship needs to tell every server that a flag is off.
+          LOOK: "60000"
+          FEATURES: ${{ inputs.panel != '' && format('{0}/features.json', runner.temp) || '' }}
           FLAGS_APP: ${{ inputs.app }}
           FLAGS_TOKEN: ${{ secrets.CD_FLAGS_TOKEN || secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
@@ -186,7 +179,7 @@ jobs:
           TOOLS: ${{ runner.temp }}/cd-kit-wrangler
         run: npm install --prefix "$TOOLS" --ignore-scripts --no-audit --no-fund wrangler@4.173.1
 
-      # Also when a flag failed: the page asks Flagship itself.
+      # Also when a feature is not hidden: the page asks Flagship itself.
       - name: Deploy the features page
         if: ${{ !cancelled() && inputs.panel != '' }}
         env:
@@ -195,7 +188,7 @@ jobs:
           OUT: ${{ runner.temp }}/cd-kit-panel
           TOOLS: ${{ runner.temp }}/cd-kit-wrangler
           FLAGS_APP: ${{ inputs.app }}
-          FLAGS_READ_TOKEN: ${{ secrets.CD_FLAGS_READ_TOKEN }}
+          FLAGS_TOKEN: ${{ secrets.CD_FLAGS_TOKEN }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
           WRANGLER_SEND_METRICS: "false"
@@ -206,12 +199,12 @@ jobs:
           fi
           missing=""
           [ -n "$CLOUDFLARE_API_TOKEN" ] || missing="the secret CLOUDFLARE_API_TOKEN, which deploys it"
-          [ -n "$FLAGS_READ_TOKEN" ] || missing="${missing:+$missing, and }the secret CD_FLAGS_READ_TOKEN, with which it reads the flags and can change none"
+          [ -n "$FLAGS_TOKEN" ] || missing="${missing:+$missing, and }the secret CD_FLAGS_TOKEN, with which it reads and changes the flags"
           if [ -n "$missing" ]; then
             echo "::error title=Features page::Not set: $missing (README, flags.yml)"
             exit 1
           fi
-          trap 'rm -rf "$OUT"' EXIT # it holds secrets
+          trap 'rm -rf "$OUT"' EXIT # it holds the token
           node .cd-kit/scripts/panel.mjs build
           "$TOOLS/node_modules/.bin/wrangler" deploy --config "$OUT/wrangler.json" --secrets-file "$OUT/secrets.json"
 

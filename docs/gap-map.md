@@ -163,7 +163,7 @@ The book's point that only a person can judge requirement fit stays true, which 
 - Smoke tests check production after each deploy and often run on a schedule as synthetic monitoring (case studies: OTTO, AutoScout24, TravelPerk).
 - Alerts are a must-have, and should be few and meaningful (ch. 4, "Observability and Monitoring").
 
-**cd-kit today:** smoke paths during the dark deploy (`CD_SMOKE_PATHS`), and a 5xx-rate watch after promotion. Experimental: `flags.yml` deploys a new feature hidden and asks on its issue for a test after each deploy. After each deploy and once a day it asks the site as a stranger, under many spellings of the address, whether a hidden feature shows; if it does, the run fails and issues open. The features page, behind Cloudflare Access, shows who has each feature, asked from Flagship at that moment, with its pull requests, milestone, timeline and what it waits for. A person turns it on there for their own browser, tries it on the production site, and answers on the issue (`/flag ok`, `/flag broken`), without a terminal or an account.
+**cd-kit today:** smoke paths during the dark deploy (`CD_SMOKE_PATHS`), and a 5xx-rate watch after promotion. Experimental: `flags.yml` deploys a new feature hidden. After each deploy and once a day it asks the site as a stranger, under many spellings of the address, whether a hidden feature shows; if it does, the run fails and an issue opens. The features page, behind Cloudflare Access, shows who has each feature, asked from Flagship at that moment, with its pull requests, milestone, timeline and what it waits for. A person turns it on there for their own browser, tries it on the production site, and says there whether it works, without a terminal or an account of the site.
 
 **Gaps**
 - The smoke tests only reach code with flags off.
@@ -187,7 +187,7 @@ The book's point that only a person can judge requirement fit stays true, which 
 - One flag state is shared by every service (ch. 12, "Coordinating Feature Flag Releases in Distributed Systems").
 - Flag changes follow the four-eyes principle (case study: N26).
 
-**cd-kit today (experimental):** `flags.yml`. The flags live in Cloudflare Flagship, one state that every Worker and the features page read directly, with no copy in between. `/flag release 10` on the feature's issue gives it to a fixed 10% of users without a deploy, `/flag release all` to everyone, `/flag off` to nobody. cd-kit refuses a release until a person has tested the deployed code. **Our addition:** an agent may switch a feature off, but only a person may release it.
+**cd-kit today (experimental):** `flags.yml`. The flags live in Cloudflare Flagship, one state that every Worker and the features page read directly, with no copy in between. A button on the page gives a feature to a fixed 10% of users, to everyone, or to nobody, without a deploy, and Cloudflare's dashboard can do the same. The page refuses a release until a person has said that the live version works, asks once more, and keeps who decided. **Our addition:** the same page shows the plan from GitHub next to the flags, and an agent has no way to release.
 
 **Gaps**
 - A person chooses each step and watches the dashboards.
@@ -203,7 +203,7 @@ The book's point that only a person can judge requirement fit stays true, which 
 - Finish every contract phase (ch. 9, "Outer Contract Phase").
 - Forgotten flags and unfinished expand phases pile up as risk (ch. 3, "Hiding Work in Progress").
 
-**cd-kit today (experimental):** `flags.yml` asks on the issue for the removal once a flag has been on for everyone for 14 days, and reminds monthly of a flag that is still off. Its pull request check fails when a flag's issue is closed while the flag is in the code, or when no code reads the flag.
+**cd-kit today (experimental):** the features page asks for the removal once a flag has been on for everyone for 14 days, prepares the issue for it, and counts what is finished but hidden. The pull request check of `flags.yml` fails when a flag's issue is closed while the flag is in the code, or when no code reads the flag.
 
 **Next piece (our addition):** a cleanup agent opens the removal pull request.
 
@@ -237,7 +237,7 @@ The book's point that only a person can judge requirement fit stays true, which 
 1. **Review loop, failing closed, plus auto-merge for non-critical pull requests (built, experimental).** This ends merges ahead of review, and hands findings back to the author.
 2. **Migration alone, which brings the schema compatibility check with it (built, experimental).** This resolves v0.9.0's conflict with chapter 10. Each repository then makes its database test exercise the application's database paths.
 3. **Scorecard.** Every later step then shows up as a number that moves.
-4. **Feature flags (built, experimental): test in production, release by a comment, reminder to remove.** Built ahead of the scorecard: without it, deployed features do not reach users.
+4. **Feature flags (built, experimental): test in production, release and removal from one page.** Built ahead of the scorecard: without it, deployed features do not reach users.
 5. **Tests with a flag on and off, smoke with a flag on, scheduled smoke.**
 6. **Story template and deployment plan.**
 7. **Release steps by the clock, with a stop on errors.** Only where there are enough visitors to judge a step.

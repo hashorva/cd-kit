@@ -1,16 +1,13 @@
 #!/usr/bin/env node
 // Prepares the features page (panel/worker.mjs) for wrangler, in flags.yml (experimental). The page gets what
-// flags.mjs read from GitHub, and a token that can only read the flags: who has a feature is asked when somebody
-// opens the page.
-//
-// Its private key is made here once, when the Worker has none, and goes to Cloudflare as a secret with the
-// deploy. It is kept nowhere else: delete the Worker, and the next run makes a new one.
+// flags.mjs read from GitHub, and the token for the flags: who has a feature is asked in Cloudflare when somebody
+// opens the page, and changed there when somebody clicks.
 //
 //   build  (or nothing) prepares it
 //   visit  asks whether it is up, and closed to strangers. Needs PANEL and GITHUB_REPOSITORY only
 //
 // Env: PANEL (its address), FEATURES (the file flags.mjs wrote), OUT (a directory), GITHUB_REPOSITORY,
-//      CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN, FLAGS_APP, FLAGS_READ_TOKEN, CLOUDFLARE_API_URL (tests).
+//      CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN, FLAGS_APP, FLAGS_TOKEN, CLOUDFLARE_API_URL (tests).
 
 import { createHash } from "node:crypto";
 import { lookup } from "node:dns/promises";
@@ -75,8 +72,8 @@ export async function build(env, { find } = {}) {
 	for (const feature of data.features.filter((f) => f.away)) console.log(`::warning title=Features page::${feature.name}: ${feature.try} is not on ${place.domain}, so nobody can turn it on there`);
 
 	const kept = await cloudflare(env, `/scripts/${name}/secrets`);
-	// The page is never deployed without its key.
-	if (kept && !kept.some((secret) => secret.name === "SIGNING_KEY")) throw new Error(`The account has a Worker named ${name} that is not this page. Rename or delete it`);
+	// The page is never deployed without its token.
+	if (kept && !kept.some((secret) => secret.name === "FLAGS_TOKEN")) throw new Error(`The account has a Worker named ${name} that is not this page. Rename or delete it`);
 	await claim(place, name, { attached: (await cloudflare(env, `/domains?hostname=${place.host}`)) ?? [], find });
 
 	mkdirSync(env.OUT, { recursive: true });
@@ -102,14 +99,7 @@ export default { fetch: (request, env, ctx) => handle(request, env, ctx, data, a
 		vars: { FLAGS_APP: env.FLAGS_APP, CLOUDFLARE_ACCOUNT_ID: env.CLOUDFLARE_ACCOUNT_ID },
 	}, null, 2));
 
-	const secrets = { FLAGS_TOKEN: env.FLAGS_READ_TOKEN };
-	if (!kept) {
-		const { privateKey } = await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"]);
-		const { kty, crv, x, d } = await crypto.subtle.exportKey("jwk", privateKey);
-		secrets.SIGNING_KEY = JSON.stringify({ kty, crv, x, d });
-		console.log(`::notice title=Features page::New key. The public key for the application is ${x}`);
-	}
-	write("secrets.json", JSON.stringify(secrets), { mode: 0o600 });
+	write("secrets.json", JSON.stringify({ FLAGS_TOKEN: env.FLAGS_TOKEN }), { mode: 0o600 });
 	console.log(`${name}: ${data.features.length} feature(s), at https://${place.host}`);
 }
 

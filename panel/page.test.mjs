@@ -3,9 +3,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { live } from "./live.mjs";
-import { address, agreed, beside, called, commands, facets, groups, late, layout, leaking, links, locked, looked, matches, numbers, readView, scale, spans, stageOf, steps, timeline, usage } from "./model.mjs";
+import { actions, address, agreed, arriving, audience, beside, called, facets, groups, late, layout, leaking, links, locked, looked, matches, numbers, readView, removal, scale, shares, spans, stageOf, steps, timeline, usage } from "./model.mjs";
 import { proof } from "./proof.mjs";
-import { document, html, one, proven, view } from "./views.mjs";
+import { document, html, one, proven, sure, view } from "./views.mjs";
 
 const NOW = Date.parse("2026-12-24T10:00:00Z");
 const URL_OF = (n) => `https://github.com/o/r/issues/${n}`;
@@ -15,7 +15,7 @@ const WAVE = { title: "Wave 1", url: "https://github.com/o/r/milestone/1", due: 
 const EPIC = { ...issue(50, { title: "A better shop" }), closed: 2, all: 8 };
 const feature = (name, number, change) => ({
 	name, issue: number, what: `What ${name} does`, title: `Title of ${name}`, try: `https://example.com/${name}`,
-	users: 0, disabled: false, marked: true, since: "2026-12-20", stage: "test",
+	users: 0, disabled: false, testers: [], stage: "test",
 	labels: [], people: [], milestone: null, epic: null, steps: [], blockedBy: [], blocks: [], prs: [], mentions: [], events: [], shares: [], usage: [], ...change,
 });
 const CHECKOUT = feature("checkout", 12, {
@@ -26,7 +26,7 @@ const CHECKOUT = feature("checkout", 12, {
 	shares: [{ at: "2026-12-01T09:00:00Z", users: 0, broken: false }, { at: "2026-12-10T09:00:00Z", users: 10, broken: false }],
 	usage: [{ date: "2026-12-23", on: 10, off: 90, failed: 0 }, { date: "2026-12-24", on: 5, off: 45, failed: 2 }],
 });
-const HERO = feature("hero", 13, { labels: [label("shop"), label("design")], milestone: WAVE, since: "2026-12-14", blocks: [issue(12)], events: [{ at: "2026-12-14T09:00:00Z", kind: "created" }] });
+const HERO = feature("hero", 13, { labels: [label("shop"), label("design")], milestone: WAVE, blocks: [issue(12)], events: [{ at: "2026-12-14T09:00:00Z", kind: "created" }] });
 const LEGAL = feature("legal", 14, {
 	stage: "remove", users: 100, prs: [CHECKOUT.prs[0]],
 	events: [{ at: "2026-11-01T09:00:00Z", kind: "created" }, { at: "2026-11-03T09:00:00Z", kind: "ok" }, { at: "2026-11-07T09:00:00Z", kind: "release", users: 100 }],
@@ -39,7 +39,7 @@ const filtered = (change, chosen = new Set()) => names(ALL.filter((f) => matches
 
 // --- live -------------------------------------------------------------------------------
 
-const flag = (key, change) => ({ key, users: 0, disabled: false, marked: true, testers: [], meta: { verdict: "test", since: "2026-12-20" }, changed: "2026-12-20T09:00:00Z", ...change });
+const flag = (key, change) => ({ key, users: 0, disabled: false, testers: [], meta: {}, changed: "2026-12-20T09:00:00Z", ...change });
 /** Flagship, as the page asks it. A list, a history or numbers that are an Error are refused. */
 function engine({ list = [flag("checkout"), flag("hero")], history = { states: [], whole: true }, usage = {} } = {}) {
 	const asked = [];
@@ -55,16 +55,16 @@ const SAVED = { repository: "o/r", domain: "example.com", at: NOW - 3_600_000, m
 test("who has a feature is what Flagship says now, and only a flag that changed is asked for its history", async () => {
 	const changed = "2026-12-24T09:59:59Z";
 	const now = engine({
-		list: [flag("checkout", { users: 100, meta: { verdict: "ok", live_since: "2026-12-24" }, changed }), flag("hero"), flag("elsewhere")],
-		history: { whole: true, states: [{ at: "2026-12-20T09:00:00Z", users: 0, disabled: false, meta: { verdict: "ok" } }, { at: changed, users: 100, disabled: false, meta: { verdict: "ok" } }] },
+		list: [flag("checkout", { users: 100, meta: { verdict: "ok", verdict_at: changed, live_since: changed, by: "zoe@example.com" }, changed }), flag("hero"), flag("elsewhere")],
+		history: { whole: true, states: [{ at: "2026-12-20T09:00:00Z", users: 0, disabled: false, meta: {} }, { at: changed, users: 100, disabled: false, meta: { live_since: changed, by: "zoe@example.com" } }] },
 		usage: { hero: [{ date: "2026-12-24", on: 1, off: 2, failed: 0 }] },
 	});
 	const page = await live(SAVED, now, {}, { now: NOW });
 	assert.deepEqual(now.asked.toSorted(), ["history checkout", "list", "usage 2026-11-25"]);
 	const [checkout, hero] = page.features;
 	assert.deepEqual([page.features.length, page.read, page.at, page.down, page.today], [2, NOW, SAVED.at, "", "2026-12-24"]);
-	assert.deepEqual([checkout.users, checkout.stage, checkout.events.map((e) => e.kind), checkout.usage], [100, "live", ["created", "release"], []]);
-	assert.deepEqual([hero.users, hero.stage, hero.since, hero.events.map((e) => e.kind), hero.usage[0].on], [0, "test", "2026-12-20", ["created"], 1]);
+	assert.deepEqual([checkout.users, checkout.stage, checkout.events.map((e) => [e.kind, e.by]), checkout.usage], [100, "live", [["created", undefined], ["release", "zoe@example.com"]], []]);
+	assert.deepEqual([hero.users, hero.stage, hero.events.map((e) => e.kind), hero.usage[0].on], [0, "test", ["created"], 1]);
 	assert.equal(SAVED.features[0].users, undefined, "what was saved stays as it was");
 });
 
@@ -80,8 +80,9 @@ test("when Flagship is silent the page says so, shows no older state, and asks a
 	const silent = engine({ list: new Error("HTTP 503") });
 	assert.equal((await live(SAVED, silent, memo, { now: NOW + 2, fresh: true })).down, "HTTP 503");
 	assert.equal((await live(SAVED, silent, memo, { now: NOW + 3 })).down, "HTTP 503", "and does not go back to the answer before");
-	const [, hero] = (await live(SAVED, engine({ list: [flag("checkout")] }), {}, { now: NOW })).features;
-	assert.match(hero.failed, /no flag of this name yet/);
+	const { features: [, hero], left } = await live(SAVED, engine({ list: [flag("checkout"), flag("gone", { meta: { issue: "9" } }), flag("not-ours")] }), {}, { now: NOW });
+	assert.deepEqual([hero.failed, hero.users, hero.stage, hero.events], [undefined, 0, "test", SAVED.features[1].events], "nobody has touched its flag, so it is off");
+	assert.deepEqual(left, [{ name: "gone", issue: "9" }], "a flag whose feature has left the code");
 });
 
 test("filters share one answer for some seconds; Update asks again", async () => {
@@ -151,6 +152,9 @@ test("the numbers at the top, and none where there is nothing to count", () => {
 	assert.deepEqual(hidden, { count: 1, days: 10 });
 	assert.deepEqual(toEveryone, { days: 6, of: 1 });
 	assert.deepEqual(numbers([], NOW), { waiting: { count: 0, oldest: undefined }, hidden: { count: 0, days: null }, toEveryone: { days: null, of: 0 } });
+	const merged = (day) => ({ state: "merged", flagged: true, at: `2026-12-${day}T08:00:00Z` });
+	const fixed = feature("fixed", 9, { built: merged(22).at, prs: [merged(22), merged("05")] });
+	assert.deepEqual([numbers([fixed], NOW).waiting.oldest.days, numbers([fixed], NOW).hidden.days], [2, 19], "nobody touched its flag: from its pull requests, and to be tried again since the last");
 	const four = [2, 4, 10, 40].map((days, i) => feature(`f${i}`, i, { events: [{ at: new Date(NOW - days * 86_400_000).toISOString(), kind: "created" }] }));
 	assert.equal(numbers(four, NOW).hidden.days, 7, "between the two in the middle");
 });
@@ -234,22 +238,31 @@ test("what a feature shares with others, without itself", () => {
 	assert.deepEqual(beside(LEGAL, ALL), []);
 });
 
-test("what to write next fits the stage, and never releases what was not tested", () => {
-	const texts = (stage, change) => commands(feature("x", 1, { stage, ...change })).map((c) => c.text.trim());
-	assert.deepEqual(texts("test"), ["/flag ok", "/flag broken"]);
-	assert.deepEqual(texts("broken"), ["/flag ok"]);
-	assert.deepEqual(texts("ok"), ["/flag release 10", "/flag release all", "/flag broken"]);
-	assert.deepEqual(texts("releasing", { users: 10 }), ["/flag release 50", "/flag release all", "/flag broken", "/flag off"]);
-	assert.deepEqual(texts("releasing", { users: 50 }), ["/flag release all", "/flag broken", "/flag off"]);
-	for (const stage of ["live", "remove"]) assert.deepEqual(texts(stage), ["/flag broken", "/flag off"]);
-	assert.deepEqual(texts("anything"), ["/flag off"]);
+test("what can be decided fits the stage, and never releases what was not tested", () => {
+	const at = (stage, change) => actions(feature("x", 1, { stage, ...change }));
+	assert.deepEqual(at("test"), ["ok", "broken"]);
+	assert.deepEqual(at("test", { users: 10 }), ["ok", "broken", "hide"], "a new version, while some users have the feature");
+	assert.deepEqual(at("broken"), ["ok"]);
+	assert.deepEqual(at("ok"), ["release", "broken"]);
+	assert.deepEqual(at("releasing", { users: 10 }), ["release", "broken", "hide"]);
+	for (const stage of ["live", "remove"]) assert.deepEqual(at(stage, { users: 100 }), ["broken", "hide"]);
+	assert.deepEqual(at(undefined, { users: null }), ["hide"], "changed by hand: off puts it back");
+	for (const change of [{ failed: "x" }, { disabled: true }, { planned: true }]) assert.deepEqual(at("test", change), []);
+	assert.deepEqual([0, 5, 25, 50, 33].map((users) => shares({ users }).next), [5, 10, 50, 100, 50]);
+	assert.deepEqual(shares({ users: 25 }).all, [5, 10, 50, 100]);
+	assert.deepEqual([{ users: 100 }, { users: 100, disabled: true }, { users: null }, { users: 0 }, { users: 10 }].map(audience), ["everyone", "nobody", "unknown", "no users yet", "10% of users"]);
+});
+
+test("a change is on its way for a minute", () => {
+	const after = (seconds) => arriving({ changed: new Date(NOW - seconds * 1000).toISOString() }, NOW);
+	assert.deepEqual([after(0), after(59), after(60), after(9999), after(-5), arriving({}, NOW)], [60_000, 1000, 0, 0, 60_000, 0]);
 });
 
 // --- the page -----------------------------------------------------------------------------
 
 const page = (change = {}) => {
-	const { features = ALL, missing = [], down = "", read = NOW, saved = NOW - 3_600_000, ...rest } = change;
-	return { data: { repository: "o/r", domain: "example.com", today: "2026-12-24", from: "2026-11-25", at: saved, read, down, missing, features }, now: NOW, publicKey: "KEY", chosen: new Set(), until: NOW + 7 * 86_400_000, path: "/", here: "/", view: VIEW, ...rest };
+	const { features = ALL, missing = [], left = [], down = "", read = NOW, saved = NOW - 3_600_000, ...rest } = change;
+	return { data: { repository: "o/r", domain: "example.com", today: "2026-12-24", from: "2026-11-25", at: saved, read, down, missing, left, features }, now: NOW, chosen: new Set(), path: "/", here: "/", view: VIEW, ...rest };
 };
 const text = (change) => String(document("t", view(page(change)), { style: "", script: "", version: "v" }, page(change)));
 const detail = (f, change) => String(one(f, page(change)));
@@ -271,7 +284,7 @@ test("the list shows what matches, with its context and a way to each part of it
 
 test("one feature shows everything it is linked to", () => {
 	const markup = detail(CHECKOUT);
-	for (const part of ["Title of checkout", "A better shop", "2 of 8 done", "1 of 4 done", "due 31 January", "https://github.com/zam", "Issue 21", "Issue 70", "#31, merged 1 Dec", "#32, draft", "Was released to 10% of users", "/flag release 50", "2 questions failed", "Some users: 10%", 'href="/f/hero"', "Issue #90, open"]) assert.ok(markup.includes(part), part);
+	for (const part of ["Title of checkout", "A better shop", "2 of 8 done", "1 of 4 done", "due 31 January", "https://github.com/zam", "Issue 21", "Issue 70", "#31, merged 1 Dec", "#32, draft", "Was released to 10% of users", '<option value="25" selected>to 25% of users</option>', "Turn off for users", "2 questions failed", "Some users: 10%", 'href="/f/hero"', "Issue #90, open"]) assert.ok(markup.includes(part), part);
 	assert.match(markup, /aria-label="New version shown 15 times and old version 135 times in 30 days/);
 	assert.match(markup, /<td>23 Dec<\/td><td>10<\/td><td>90<\/td><td>0<\/td>/);
 	const bare = detail(feature("bare", 1, { failed: "Flagship did not answer.", stage: undefined, users: undefined, title: undefined, labels: undefined, milestone: undefined, epic: undefined, prs: undefined, steps: undefined, people: undefined, blockedBy: undefined, blocks: undefined, mentions: undefined, events: undefined, shares: undefined, usage: undefined }));
@@ -285,7 +298,7 @@ const GIFT = { name: "#40", planned: true, what: "", issue: 40, title: "Gift car
 test("a feature is there from the day it is an issue, and nothing can be turned on yet", () => {
 	assert.deepEqual([stageOf(GIFT), stageOf({ ...GIFT, prs: [{ state: "draft" }] }), stageOf({ ...GIFT, steps: [issue(41, { done: true })] }), stageOf({ ...GIFT, prs: [{ state: "closed" }], steps: [issue(41)] })], ["planned", "building", "building", "planned"]);
 	assert.match(locked(GIFT), /no flag yet/);
-	assert.deepEqual([called(GIFT), commands(GIFT), steps(GIFT).map((s) => s.state)], ["Gift cards", [], ["now", "ahead", "ahead", "ahead", "ahead"]]);
+	assert.deepEqual([called(GIFT), actions(GIFT), steps(GIFT).map((s) => s.state)], ["Gift cards", [], ["now", "ahead", "ahead", "ahead", "ahead"]]);
 	const features = [...ALL, GIFT];
 	const list = text({ features });
 	assert.match(list, /<a data-swap href="\/f\/%2340">Gift cards<\/a>/);
@@ -296,8 +309,30 @@ test("a feature is there from the day it is an issue, and nothing can be turned 
 	assert.deepEqual(numbers(features, NOW), numbers(ALL, NOW), "the numbers are about what is in production");
 	const markup = detail(GIFT);
 	for (const part of ["Gift cards", "What comes next", "&#34;issue&#34;: 40", "Open the issue"].map((p) => p.replaceAll("&#34;", '"'))) assert.ok(markup.includes(part), part);
-	assert.doesNotMatch(markup, /What to write next|How often it was shown|data-load|undefined|NaN|\[object/);
+	assert.doesNotMatch(markup, /What to do next|How often it was shown|data-load|undefined|NaN|\[object/);
 	assert.doesNotMatch([list, text({ features, path: "/timeline" })].join(), /undefined|NaN|\[object/);
+});
+
+test("each stage has its buttons, and a flag that was changed in Cloudflare leads there", () => {
+	const buttons = (change) => [...detail(feature("x", 1, change)).matchAll(/name="do" value="([a-z]+)"/g)].map((m) => m[1]);
+	assert.deepEqual(buttons({}), ["on", "on", "ok", "broken"], "first turn it on");
+	assert.deepEqual([...detail(feature("x", 1), { chosen: new Set(["x"]) }).matchAll(/name="do" value="([a-z]+)"/g)].map((m) => m[1]).filter((name) => name !== "public"), ["off", "ok", "broken"]);
+	assert.deepEqual(buttons({ stage: "broken" }), ["on", "on", "ok"]);
+	assert.deepEqual(buttons({ away: true }), ["ok", "broken"], "on another domain nobody can turn it on here");
+	assert.deepEqual(buttons({ stage: "ok" }), ["on", "release", "broken"]);
+	assert.deepEqual(buttons({ stage: "live", users: 100 }), ["broken", "hide"]);
+	const byHand = { disabled: true, stage: "broken" };
+	assert.deepEqual(buttons(byHand), []);
+	assert.match(detail(feature("x", 1, byHand)), /Switch it on there to go on[\s\S]*href="https:\/\/dash\.cloudflare\.com/);
+	const old = detail({ ...LEGAL });
+	assert.match(old, /the old version and the flag can leave the code[\s\S]*href="https:\/\/github\.com\/o\/r\/issues\/new\?title=Remove/);
+	assert.match(new URL(removal(LEGAL, "o/r")).searchParams.get("body"), /\(#14\)[\s\S]*`Flag: legal`[\s\S]*Close #14/);
+	const broken = detail(feature("x", 1, { stage: "broken", verdict: "broken", note: "it <crashes>", by: "zoe@example.com" }));
+	assert.match(broken, /class="alert">[\s\S]*it &#60;crashes&#62; \(zoe@example\.com\)/);
+	const way = detail(feature("x", 1, { changed: new Date(NOW - 20_000).toISOString() }));
+	assert.match(way, /data-arrives="40000"/);
+	assert.match(String(sure(CHECKOUT, { users: 100, back: "/f/checkout", domain: "example.com" })), /Release checkout to everyone\?/);
+	assert.match(text({ left: [{ name: "gone", issue: "9" }] }), /<b>gone<\/b> has left the code[\s\S]*issues\/9">#9/);
 });
 
 const seen = (change) => ({ at: NOW - 3_600_000, expect: "hidden", asked: 45, open: [], ...change });
@@ -324,7 +359,7 @@ test("hidden is proven only when a tester does see it", () => {
 	assert.deepEqual(signs({ users: 100 }, false, true), ["broken", "ok"]);
 	assert.deepEqual([signs({ users: 10 }, false, true), signs({ users: 10 }, true, true)], [["ok", "ok"], ["ok", "ok"]], "a stranger may be one of the 10%");
 	assert.deepEqual(signs({ users: 100, disabled: true }, false, false), ["ok"], "switched off for testers too");
-	assert.match(agreed(HERO, { stranger: { why: "it is slow" }, tester: { shown: false } }).map((line) => line.text).join("\n"), /because it is slow\nTurned on, the site does not show it\. Either the feature does not work/);
+	assert.match(agreed(HERO, { stranger: { why: "it is slow" }, tester: { shown: false } }).map((line) => line.text).join("\n"), /because it is slow\nTurned on for you, the site does not show it\. Either the feature does not work/);
 	assert.match(String(proven({ ...HERO, shows: "x" }, null)), /on another domain/);
 	assert.match(String(proven(HERO, null)), /Nobody knows whether strangers see it\. flags\.json has no/);
 });

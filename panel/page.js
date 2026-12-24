@@ -32,6 +32,16 @@ async function load() {
 }
 load();
 
+/** What came back instead of the page: a question before a release, or why nothing was changed. */
+function putMessage(text) {
+	const said = new DOMParser().parseFromString(text, "text/html").querySelector(".message");
+	if (!said) return false;
+	document.querySelector("main").replaceChildren(document.adoptNode(said));
+	document.querySelector("main button, main a")?.focus();
+	scrollTo(0, 0);
+	return true;
+}
+
 async function go(url, { body, keep, filtering, fresh, quiet } = {}) {
 	const turn = ++latest;
 	try {
@@ -39,8 +49,12 @@ async function go(url, { body, keep, filtering, fresh, quiet } = {}) {
 		const response = await fetch(url, { ...(body && { method: "POST", body }), ...(fresh && { cache: "no-store" }) });
 		const text = await response.text();
 		if (turn !== latest) return;
-		if (!put(text, filtering)) throw new Error("not this page");
+		if (!put(text, filtering)) {
+			if (body && putMessage(text)) return;
+			throw new Error("not this page");
+		}
 		tellTime();
+		arrive();
 		if (!filtering) load();
 		if (!body) history[keep ? "replaceState" : "pushState"](null, "", url);
 		if (!body && !keep) scrollTo(0, 0);
@@ -61,6 +75,7 @@ document.addEventListener("submit", (event) => {
 	if (form.matches("[data-filter]")) go(viewOf(form), { keep: true, filtering: true });
 	else if (form.matches("[data-swap]")) {
 		const body = new URLSearchParams(new FormData(form, event.submitter));
+		for (const button of form.querySelectorAll("button")) button.setAttribute("aria-busy", "true");
 		go(form.getAttribute("action"), { body });
 	} else return;
 	event.preventDefault();
@@ -75,12 +90,6 @@ document.addEventListener("input", (event) => {
 });
 
 document.addEventListener("click", (event) => {
-	const copy = event.target.closest("[data-copy]");
-	if (copy) {
-		const label = copy.querySelector("span");
-		navigator.clipboard.writeText(copy.dataset.copy).then(() => (label.textContent = "Copied"), () => (label.textContent = "Select it"));
-		setTimeout(() => (label.textContent = "Copy"), 2000);
-	}
 	const link = event.target.closest("a[data-swap]");
 	if (!link || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
 	event.preventDefault();
@@ -103,12 +112,21 @@ function tellTime() {
 tellTime();
 setInterval(tellTime, 20_000);
 
+/** A change is on its way for a minute. When that is over, the page says so by itself. */
+let arrival;
+function arrive() {
+	clearTimeout(arrival);
+	const left = [...document.querySelectorAll("[data-arrives]")].map((node) => Number(node.dataset.arrives));
+	if (left.length > 0) arrival = setTimeout(() => update(document.getElementById("update"), true), Math.max(...left) + 500);
+}
+arrive();
+
 function update(button, quiet) {
 	button?.setAttribute("aria-busy", "true");
 	return go(location.pathname + location.search, { keep: true, fresh: true, quiet });
 }
 
-// Somebody comes back to this tab, for example from a comment on the issue: the page is current again by itself.
+// Somebody comes back to this tab, for example from the site: the page is current again by itself.
 const OLD = 30_000;
 document.addEventListener("visibilitychange", () => {
 	const read = document.querySelector(".updated time");

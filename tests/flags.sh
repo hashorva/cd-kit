@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Tests for the feature flags: scripts/flags.mjs and flagship.mjs (the rules, and whole stories against
-# a fake GitHub and a fake Flagship), the features page (panel-data.mjs, panel.mjs, panel/, app/features.ts),
-# the leak check (leaks.mjs) against sites with real mistakes, and the shape of flags.yml and templates/cd-flags.yml: what starts them, what they may write, and that a pull
-# request never comes near the token.
+# Tests for the feature flags: the rules of a change (flag-rules.mjs, flagship.mjs) and the checks of
+# flags.mjs against a fake GitHub and a fake Flagship, the features page and its buttons (panel-data.mjs,
+# panel.mjs, panel/, app/features.ts), the leak check (leaks.mjs) against sites with real mistakes, and the
+# shape of flags.yml and templates/cd-flags.yml: what starts them, that they write nothing on GitHub, and
+# that a pull request never comes near the token.
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -41,21 +42,20 @@ on = caller.get("on", caller.get(True))
 read, run = jobs["check"], jobs["run"]
 
 check("no pull_request_target", "pull_request_target" not in text + caller_text)
-check("it looks at a pull request, after cd, at a comment, at a change of an issue or a milestone, daily and by hand",
-      set(on) == {"pull_request", "workflow_run", "issue_comment", "issues", "milestone", "schedule", "workflow_dispatch"} and on["workflow_run"]["workflows"] == ["cd"]
-      and "edited" in on["pull_request"]["types"] and on["issue_comment"]["types"] == ["created"])
+check("it looks at a pull request, after cd, at a change of an issue or a milestone, daily and by hand",
+      set(on) == {"pull_request", "workflow_run", "issues", "milestone", "schedule", "workflow_dispatch"} and on["workflow_run"]["workflows"] == ["cd"]
+      and "edited" in on["pull_request"]["types"])
 cond = " ".join(call["if"].split())
 check("it is off by default", cond.startswith("vars.CD_FLAGS == 'true' && "))
-check("a comment starts it only as a command, on an issue, from someone of the repository", all(c in cond for c in (
-    "!github.event.issue.pull_request", "startsWith(github.event.comment.body, '/flag')",
-    """contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)""")))
 check("an issue starts it only when it is a feature, or was one until now, and for all that the features page shows of it",
-      "(github.event_name != 'issues' || github.event.issue.type.name == 'Feature' || github.event.type.name == 'Feature' || contains(join(github.event.issue.labels.*.name, '|'), 'flag: '))" in cond
+      "(github.event_name != 'issues' || github.event.issue.type.name == 'Feature' || github.event.type.name == 'Feature')" in cond
       and set(on["issues"]["types"]) == {"opened", "deleted", "transferred", "typed", "untyped", "edited", "closed", "reopened", "labeled", "unlabeled", "milestoned", "demilestoned", "assigned", "unassigned"})
 check("a red run opens an issue", '    workflows: ["cd", "cd-flags"]' in open(sys.argv[8]).read().splitlines() and caller["name"] == "cd-flags")
 check("only a green cd of a merge starts it", "workflow_run.conclusion == 'success'" in cond and "workflow_run.event == 'push'" in cond)
 check("the caller is pinned to the release", call["uses"] == "hashorva/cd-kit/.github/workflows/flags.yml@__CD_KIT_REF__")
-check("every input and secret it passes exists", set(call["with"]) <= set(inputs["inputs"]) and set(call["secrets"]) == set(inputs["secrets"]))
+check("every input and secret it passes exists", set(call["with"]) <= set(inputs["inputs"]) and set(call["secrets"]) <= set(inputs["secrets"]))
+unused = {k for kind in ("inputs", "secrets") for k, v in inputs[kind].items() if v["description"].startswith("No longer used.")}
+check("what older callers still pass is accepted, and reaches nothing", unused == {"testers", "CD_FLAGS_READ_TOKEN"} and not any(k in json.dumps(jobs) + json.dumps(call) for k in ("inputs.testers", "CD_FLAGS_READ_TOKEN", "CD_FLAGS_TESTERS")))
 check("every input has a default and no secret is required",
       all("default" in i for i in inputs["inputs"].values()) and not any(s["required"] for s in inputs["secrets"].values()))
 RANK = {"read": 1, "write": 2}
@@ -64,9 +64,9 @@ for job in jobs.values():
     for scope, level in job["permissions"].items():
         need[scope] = max(need.get(scope, "read"), level, key=RANK.get)
 check("the caller grants what the jobs ask for, and no more", call["permissions"] == need)
-check("no token by default, and the only write is to issues", wf["permissions"] == {} and [s for s, l in need.items() if l == "write"] == ["issues"])
+check("no token by default, and nothing is written on GitHub", wf["permissions"] == {} and "write" not in need.values())
 check("the job on a pull request reads only, and has no secret and no environment",
-      "write" not in read["permissions"].values() and "secrets." not in json.dumps(read) and "environment" not in read)
+      set(read["permissions"].values()) == {"read"} and "secrets." not in json.dumps(read) and "environment" not in read)
 check("exactly one of the two jobs runs", read["if"] == "github.event_name == 'pull_request'" and run["if"] == "github.event_name != 'pull_request'")
 check("the token comes from the environment, and no deployment is recorded", run["environment"] == {"name": "${{ inputs.environment }}", "deployment": False})
 check("one run at a time, never cut off", run["concurrency"] == {"group": "cd-flags-${{ github.repository }}", "cancel-in-progress": False})
@@ -81,7 +81,8 @@ check("nothing of the repository runs", all(re.fullmatch(r"node \.cd-kit/scripts
       for s in steps for line in s.get("run", "").splitlines() if re.match(r"\s*(node|npm|bun|npx|bash|sh)\b", line)))
 check("what people write never reaches a shell", not any("${{" in s.get("run", "") for s in steps))
 env = [s for s in run["steps"] if "FLAGS_TOKEN" in s.get("env", {})]
-check("one step holds the token, and has all the script reads", len(env) == 1
+check("two steps hold the token: the one that reads the flags, and the page's deploy", [s["name"] for s in env] == ["Are hidden features hidden, and what does the page show?", "Deploy the features page"])
+check("the first has all the script reads", True
       and set(re.findall(r"env\.([A-Z_]+)", scripts)) - {"GITHUB_REPOSITORY", "GITHUB_API_URL", "GITHUB_STEP_SUMMARY", "CLOUDFLARE_API_URL", "TODAY", "PR"} <= set(env[0]["env"]))
 page = run["steps"][-3:-1]
 last = run["steps"][-1]
@@ -91,9 +92,9 @@ check("it asks the site whether hidden features are hidden, and twice before it 
 check("the features page is off by default, and does not wait for flags that failed", all(s["if"] == "${{ !cancelled() && inputs.panel != '' }}" for s in page))
 check("wrangler is installed without a secret, and only its deploy has the token",
       "secrets." not in json.dumps(page[0]) and [s["name"] for s in run["steps"] if "CLOUDFLARE_API_TOKEN" in s.get("env", {})] == [page[1]["name"]])
-check("the page reads what the flags step wrote", page[1]["env"]["FEATURES"] == env[0]["env"]["FEATURES"] and page[1]["env"]["PANEL"] == env[0]["env"]["PANEL"] == "${{ inputs.panel }}")
-check("the page's own token reaches only its deploy, and the token that writes never does",
-      [s["name"] for s in run["steps"] if "CD_FLAGS_READ_TOKEN" in json.dumps(s)] == [page[1]["name"]] and "CD_FLAGS_TOKEN" not in json.dumps(page[1]))
+check("the page reads what the flags step wrote, and that step writes it only for a page", page[1]["env"]["FEATURES"] == "${{ runner.temp }}/features.json" and page[1]["env"]["PANEL"] == "${{ inputs.panel }}"
+      and env[0]["env"]["FEATURES"] == "${{ inputs.panel != '' && format('{0}/features.json', runner.temp) || '' }}")
+check("the page never gets the deploy's token to keep", page[1]["env"]["FLAGS_TOKEN"] == "${{ secrets.CD_FLAGS_TOKEN }}")
 check("its deploy has all the script reads", set(re.findall(r"env\.([A-Z_]+)", open(sys.argv[6]).read())) - {"GITHUB_REPOSITORY", "CLOUDFLARE_API_URL"} <= set(page[1]["env"]))
 open(sys.argv[3], "w").write(env[0]["run"])
 open(sys.argv[7], "w").write(page[1]["run"])
@@ -117,7 +118,7 @@ fi
 out=$(REGISTRY=yes settings full FLAGS_APP=a FLAGS_TOKEN=t CLOUDFLARE_ACCOUNT_ID=c 2>&1) || true
 check "with all of them it starts" test "$out" = "started .cd-kit/scripts/flags.mjs run"
 out=$(settings gone FLAGS_APP=a FLAGS_TOKEN=t CLOUDFLARE_ACCOUNT_ID=c 2>&1) || true
-check "a flags.json that was deleted still starts it, to say so on the issues" test "$out" = "started .cd-kit/scripts/flags.mjs run"
+check "without a flags.json it still starts, for the features that are only planned" test "$out" = "started .cd-kit/scripts/flags.mjs run"
 
 # --- the step that deploys the features page -------------------------------------
 page() { # name, environment...
@@ -132,13 +133,13 @@ page() { # name, environment...
   (cd "$dir" && env -i PATH="$dir/bin:$PATH" TOOLS=tools OUT=out FEATURES=features.json "$@" bash -e "$work/page.sh")
 }
 out=$(page unread CLOUDFLARE_API_TOKEN=t 2>&1) && check "flags that were not read leave the page as it is" test "$out" = "The flags were not read: the features page stays as it is."
-if out=$(READ=yes page token 2>&1); then fail "the page needs the tokens"; else check "the page says which tokens are missing" grep -qF 'Not set: the secret CLOUDFLARE_API_TOKEN, which deploys it, and the secret CD_FLAGS_READ_TOKEN' <<<"$out"; fi
-if out=$(READ=yes page reads CLOUDFLARE_API_TOKEN=t 2>&1); then fail "the page needs a token to read with"; else check "it takes no other token in its place" grep -qF 'Not set: the secret CD_FLAGS_READ_TOKEN' <<<"$out"; fi
-out=$(READ=yes page full CLOUDFLARE_API_TOKEN=t FLAGS_READ_TOKEN=r 2>&1) || true
-check "the page is prepared, then deployed with its key" test "$out" = "started .cd-kit/scripts/panel.mjs build
+if out=$(READ=yes page token 2>&1); then fail "the page needs the tokens"; else check "the page says which tokens are missing" grep -qF 'Not set: the secret CLOUDFLARE_API_TOKEN, which deploys it, and the secret CD_FLAGS_TOKEN' <<<"$out"; fi
+if out=$(READ=yes page reads CLOUDFLARE_API_TOKEN=t 2>&1); then fail "the page needs a token for the flags"; else check "it takes no other token in its place" grep -qF 'Not set: the secret CD_FLAGS_TOKEN' <<<"$out"; fi
+out=$(READ=yes page full CLOUDFLARE_API_TOKEN=t FLAGS_TOKEN=r 2>&1) || true
+check "the page is prepared, then deployed with its token" test "$out" = "started .cd-kit/scripts/panel.mjs build
 wrangler deploy --config out/wrangler.json --secrets-file out/secrets.json"
-if READ=yes page broken CLOUDFLARE_API_TOKEN=t FLAGS_READ_TOKEN=r WRANGLER_FAILS=1 >/dev/null 2>&1; then fail "a deploy that fails is an error"; else pass "a deploy that fails is an error"; fi
-check "the key never stays on the runner" test ! -e "$work/page-full/out" -a ! -e "$work/page-broken/out"
+if READ=yes page broken CLOUDFLARE_API_TOKEN=t FLAGS_TOKEN=r WRANGLER_FAILS=1 >/dev/null 2>&1; then fail "a deploy that fails is an error"; else pass "a deploy that fails is an error"; fi
+check "the token never stays on the runner" test ! -e "$work/page-full/out" -a ! -e "$work/page-broken/out"
 
 # --- the step that visits it ------------------------------------------------------
 visit() { # name; runs the step in a directory of its own

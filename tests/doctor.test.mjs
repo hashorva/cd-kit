@@ -183,13 +183,12 @@ const PROBLEMS = [
   ["flags without an app", (s) => { s.variables.CD_FLAGS = "true"; withFlags(s); }, /✗ CD_FLAGS is on without CD_FLAGS_APP/],
   ["flags without their code and guide", (s) => { withFlags(s); s.others = {}; }, /✗ cd-kit\/features\.ts and \.agents\/skills\/cd-kit-flags\/SKILL\.md differ from cd-kit v0/],
   ["flag code that was edited", (s) => { withFlags(s); s.others["cd-kit/features.ts"] += "// mine\n"; }, /✗ cd-kit\/features\.ts differs from cd-kit v0/],
-  ["a features page without its token", (s) => { withFlags(s); Object.assign(s.variables, { CD_FLAGS: "true", CD_FLAGS_APP: "a", CD_FLAGS_PANEL: "features.example.com" }); }, /✗ CD_FLAGS_PANEL is set without CD_FLAGS_READ_TOKEN/],
-  ["the page's token outside the environment", (s) => s.secrets.push("CD_FLAGS_READ_TOKEN"), /✗ .*CD_FLAGS_READ_TOKEN/],
+  ["a features page without its token", (s) => { withFlags(s); Object.assign(s.variables, { CD_FLAGS: "true", CD_FLAGS_APP: "a", CD_FLAGS_PANEL: "features.example.com" }); }, /✗ CD_FLAGS_PANEL is set without CD_FLAGS_TOKEN/],
   ["flags that do not reach Flagship", (s) => {
     Object.assign(s.variables, { CD_FLAGS: "true", CD_FLAGS_APP: "a" });
     withFlags(s);
     const run = (event, conclusion) => ({ event, status: "completed", conclusion, html_url: "https://run/3" });
-    s.flagRuns = [run("pull_request", "success"), run("issue_comment", "skipped"), run("schedule", "failure"), run("schedule", "success")];
+    s.flagRuns = [run("pull_request", "success"), run("issues", "skipped"), run("schedule", "failure"), run("schedule", "success")];
   }, /✗ the last run of cd-flags ended as failure/],
   ["the flags' token outside the environment", (s) => s.secrets.push("CD_FLAGS_TOKEN"), /✗ .*CD_FLAGS_TOKEN/],
   ["auto-merge not allowed", (s) => { s.meta.allow_auto_merge = false; s.variables.CD_REVIEW_AUTO_MERGE = "true"; }, /✗ CD_REVIEW_AUTO_MERGE needs auto-merge/],

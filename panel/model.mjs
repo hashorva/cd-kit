@@ -1,6 +1,7 @@
 // What the features page works out from its data, without any markup. A feature is what scripts/panel-data.mjs
 // saved about it, with the state that live.mjs read. `failed` says why there is none.
 
+import { SHARES } from "../scripts/flag-rules.mjs";
 import { expected } from "../scripts/leaks.mjs";
 
 const DAY = 86_400_000;
@@ -31,11 +32,14 @@ export function locked(feature) {
 	if (feature.planned) return "It has no flag yet, so there is nothing to turn on.";
 	if (feature.failed) return feature.failed;
 	if (feature.away) return "Its address is on another domain, where this page cannot turn it on.";
-	if (feature.disabled) return "It is switched off for everybody in the Flagship dashboard.";
+	if (feature.disabled) return "It is switched off for everybody in the Cloudflare dashboard.";
 	if (feature.users === 100) return "Everyone has it.";
-	if (!feature.marked) return "Its rules were changed in the Flagship dashboard.";
+	if (feature.users === null) return "Its rules were changed in the Cloudflare dashboard.";
 	return "";
 }
+
+/** Since when its code is in production: its first pull request, or the first change of its flag. */
+export const inProduction = (feature) => [...(feature.prs ?? []).filter((pr) => pr.flagged && pr.at), ...(feature.events ?? [])].map(({ at }) => at).sort()[0] ?? null;
 
 /** Who has it without doing anything. */
 export function audience({ users, disabled, planned }) {
@@ -45,6 +49,11 @@ export function audience({ users, disabled, planned }) {
 	if (users === 100) return "everyone";
 	return users > 0 ? `${users}% of users` : "no users yet";
 }
+
+/** Flagship needs up to a minute to tell every server, and until then a visitor may get the old and the new answer in turn. */
+export const ARRIVES = 60_000;
+/** How long the last change of a flag is still on its way, in ms. */
+export const arriving = ({ changed }, now) => (changed ? Math.max(0, Math.min(ARRIVES, Date.parse(changed) + ARRIVES - now)) : 0);
 
 // --- does the site agree? ---------------------------------------------------------------
 
@@ -70,7 +79,7 @@ export function agreed(feature, { stranger, tester }) {
 	};
 	return [
 		line("Signed out", stranger, { hidden: false, shown: true }[expect], expect === "hidden" ? "It is off for users, so its flag is not asked there." : "Everyone should have it."),
-		...(feature.disabled ? [] : [line("Turned on", tester, true, `Either the feature does not work, or "shows" in flags.json is wrong, or a script draws it in the browser, where this page cannot look. Until then, nothing here proves that it is hidden.`)]),
+		...(feature.disabled ? [] : !tester ? [{ sign: "other", text: "Turned on: turn it on for yourself, and this page looks whether the site shows it then" }] : [line("Turned on for you", tester, true, `Either the feature does not work, or "shows" in flags.json is wrong, or a script draws it in the browser, where this page cannot look. Until then, nothing here proves that it is hidden.`)]),
 	];
 }
 
@@ -180,7 +189,7 @@ export function steps(feature) {
 	const stage = stageOf(feature);
 	const done = { test: 1, broken: 1, ok: 2, releasing: 3, live: 4, remove: 4 }[stage] ?? 0;
 	const dates = [
-		first((e) => e.kind === "created") ?? first((e) => e.kind === "merged"),
+		inProduction(feature) ?? first((e) => e.kind === "merged"),
 		last((e) => e.kind === "ok"),
 		first((e) => e.kind === "release" && e.users < 100),
 		last((e) => e.kind === "release" && e.users === 100),
@@ -202,11 +211,10 @@ export const daysBetween = (from, to) => Math.max(0, Math.floor((new Date(to) - 
 
 /** The numbers at the top. Each is null when nothing on the page can answer it. */
 export function numbers(features, now) {
-	const waiting = features.filter((f) => stageOf(f) === "test").map((f) => ({ feature: f, days: f.since ? daysBetween(f.since, now) : 0 })).sort((a, b) => b.days - a.days);
-	const live = (f) => steps(f)[0].at ?? null;
+	const waiting = features.filter((f) => stageOf(f) === "test").map((f) => ({ feature: f, days: daysBetween(f.built || inProduction(f) || now, now) })).sort((a, b) => b.days - a.days);
 	const hidden = features.filter((f) => ["test", "broken", "ok"].includes(stageOf(f)));
-	const ages = hidden.map(live).filter(Boolean).map((at) => daysBetween(at, now));
-	const released = features.map((f) => [live(f), (f.events ?? []).find((e) => e.kind === "release" && e.users === 100)?.at]).filter(([from, to]) => from && to).map(([from, to]) => daysBetween(from, to));
+	const ages = hidden.map(inProduction).filter(Boolean).map((at) => daysBetween(at, now));
+	const released = features.map((f) => [inProduction(f), (f.events ?? []).find((e) => e.kind === "release" && e.users === 100)?.at]).filter(([from, to]) => from && to).map(([from, to]) => daysBetween(from, to));
 	return {
 		waiting: { count: waiting.length, oldest: waiting[0] },
 		hidden: { count: hidden.length, days: median(ages) },
@@ -237,18 +245,23 @@ export function scale(max) {
 
 // --- what to do next ----------------------------------------------------------------------
 
-export function commands(feature) {
-	if (feature.planned) return [];
-	const known = {
-		ok: ["/flag ok", "It works on the real site"],
-		broken: ["/flag broken ", "Something is wrong: add what. Users lose it, you keep it"],
-		some: ["/flag release 10", "Give it to 10% of users, always the same ones"],
-		more: ["/flag release 50", "Give it to more users"],
-		all: ["/flag release all", "Give it to everyone"],
-		off: ["/flag off", "Take it back from users"],
-	};
-	const fits = { test: ["ok", "broken"], broken: ["ok"], ok: ["some", "all", "broken"], releasing: ["more", "all", "broken", "off"], live: ["broken", "off"], remove: ["broken", "off"], other: ["off"] }[stageOf(feature)];
-	return fits.filter((name) => !(name === "more" && feature.users >= 50)).map((name) => ({ text: known[name][0], why: known[name][1] }));
+/** What a person can decide now, the likeliest first: names of ACTIONS. */
+export function actions(feature) {
+	if (feature.planned || feature.failed || feature.disabled) return [];
+	const some = feature.users > 0 ? ["hide"] : [];
+	return { test: ["ok", "broken", ...some], broken: ["ok"], ok: ["release", "broken"], releasing: ["release", "broken", "hide"], live: ["broken", "hide"], remove: ["broken", "hide"], other: ["hide"] }[stageOf(feature)];
+}
+
+/** The shares it can be given to now, and the one that comes next. */
+export const shares = ({ users }) => ({ all: SHARES.filter((n) => n !== users), next: SHARES.find((n) => n > users) });
+
+/** A new issue on GitHub, filled in, for the work that ends the feature. */
+export function removal(feature, repository) {
+	const query = new URLSearchParams({
+		title: `Remove the flag ${feature.name}`,
+		body: `Everyone has had ${feature.name} for two weeks (#${feature.issue}).\n\n- [ ] A pull request deletes the old version, the check of the flag and its entry in flags.json, with the line \`Flag: ${feature.name}\`\n- [ ] When no older version can come back, delete the flag in the Cloudflare dashboard\n- [ ] Close #${feature.issue}`,
+	});
+	return `https://github.com/${repository}/issues/new?${query}`;
 }
 
 // --- relations ----------------------------------------------------------------------------

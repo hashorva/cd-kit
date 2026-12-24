@@ -153,7 +153,8 @@ form { margin: 0; }
 .button, button:not(.switch) { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 36px; padding: 0 14px; border: 1px solid var(--line); border-radius: 9px; background: var(--raise); color: var(--text); font: inherit; font-size: 14px; font-weight: 550; text-decoration: none; white-space: nowrap; cursor: pointer; }
 .button:hover, button:not(.switch):hover { border-color: var(--strong); }
 .button .icon { width: 13px; height: 13px; opacity: .65; }
-.button.strong { background: var(--text); border-color: var(--text); color: var(--page); }
+.button.strong, button.strong:not(.switch) { background: var(--text); border-color: var(--text); color: var(--page); }
+form [aria-busy="true"] { opacity: .55; pointer-events: none; }
 
 .meter { display: inline-block; width: 88px; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
 .meter i { display: block; height: 100%; border-radius: 3px; background: var(--on); }
@@ -238,9 +239,15 @@ i.broken { background: repeating-linear-gradient(135deg, var(--bad) 0 4px, color
 .two > * { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; min-width: 0; }
 .with { margin-top: 18px; }
 .with h3 { font-size: 13px; color: var(--soft); font-weight: 550; margin-bottom: 2px; }
-.commands { margin: 12px 0 16px; display: grid; gap: 12px; }
-.commands button { width: 100%; justify-content: space-between; margin-bottom: 4px; background: var(--page); }
-.commands button span { font-size: 13px; color: var(--soft); }
+.decide form { display: grid; gap: 6px; padding: 14px 0; border-top: 1px solid var(--line); }
+.decide h2 + form { margin-top: 6px; border-top: 0; }
+.decide form:last-child { padding-bottom: 0; }
+.decide .line { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+.decide .line button { min-height: 40px; }
+.decide .pick { padding-left: 4px; }
+.decide .pick select { max-width: none; width: 100%; }
+.decide input[type="text"] { height: 40px; padding: 0 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--text); font: inherit; font-size: 14px; }
+.way { display: inline-flex; align-items: center; gap: 6px; color: var(--soft); font-size: 13px; }
 dl { font-size: 14px; }
 dt { font-size: 13px; color: var(--soft); }
 dd { margin-bottom: 14px; }
@@ -284,6 +291,9 @@ th:first-child, td:first-child { text-align: left; }
 
 .message { max-width: 52ch; margin: 12vh auto; }
 .message p { margin-top: 10px; color: var(--soft); }
+.message form { margin-top: 20px; display: flex; flex-wrap: wrap; gap: 8px; }
+.note { display: flex; gap: 8px; margin: 12px 0 0; padding: 12px 16px; border: 1px solid var(--line); border-radius: var(--radius); font-size: 13.5px; }
+.note .icon { margin-top: 2px; }
 footer { padding: 20px 0 40px; border-top: 1px solid var(--line); color: var(--soft); font-size: 13px; }
 footer p, footer ul { max-width: 90ch; margin-bottom: 6px; }
 footer code { overflow-wrap: anywhere; }
@@ -293,6 +303,9 @@ footer code { overflow-wrap: anywhere; }
 	.tile:nth-child(3) { border-left: 0; }
 	.tile:nth-child(n + 3) { border-top: 1px solid var(--line); }
 	.two { grid-template-columns: minmax(0, 1fr); }
+	/* One column, and what a person can do comes first. */
+	.two > * { display: contents; }
+	.decide { order: -1; }
 	.row { grid-template-columns: 44px minmax(0, 1fr) auto; }
 	.row .state { grid-column: 2; grid-row: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-top: 4px; }
 	.row > .button { grid-column: 3; grid-row: 1; align-self: start; }

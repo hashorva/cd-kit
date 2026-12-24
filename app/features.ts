@@ -7,46 +7,26 @@
 // Feature flags in the application (cd-kit, flags.yml, experimental). Every Worker that reads a flag uses this
 // file, so that a page and its API agree. How to add, test and remove a flag: .agents/skills/cd-kit-flags.
 //
-// A person turns an unreleased feature on for their own browser on the features page. The page keeps the
-// choice in a cookie for the whole domain and signs it with a key that only it has. Whoever has the public key
-// can check the cookie, and nobody can make one.
+// Who has a feature is known in Cloudflare Flagship only. "Turn on for me" on the features page gives the browser
+// a random ID in a cookie for the whole domain, and puts that ID on the flag. This file hands the ID to Flagship
+// and decides nothing. An ID is as hard to guess as a password, and one that is on no flag gives nothing.
 
-/** The cookie: `<expiry, in seconds>.<name>.<name>.<signature of what comes before it>`. */
-export const COOKIE = "__Secure-cd_features";
+/** The cookie that says which tester this browser is. */
+export const COOKIE = "__Secure-cd_tester";
+const ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
-/** The part of Cloudflare's Flagship binding that is used here. */
+/** What is used of the flag service: Cloudflare's Flagship binding has it, and so has every OpenFeature client. */
 export interface Flags {
-	getBooleanValue(name: string, fallback: boolean, context: Record<string, string | number | boolean>): Promise<boolean>;
+	getBooleanValue(name: string, fallback: boolean, context: Record<string, string>): Promise<boolean>;
 }
 
-const NONE: ReadonlySet<string> = new Set();
-
-function decode(text: string): Uint8Array<ArrayBuffer> {
-	const binary = atob(text.replaceAll("-", "+").replaceAll("_", "/"));
-	const bytes = new Uint8Array(binary.length);
-	for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-	return bytes;
-}
-
-/**
- * The features this browser turned on for itself. Anything that is not a valid, current choice is no choice.
- * `publicKey` is the one the features page shows; it is not a secret. An application uses `withFeatures`.
- */
-export async function chosenFeatures(request: Request, publicKey: string, now: number = Date.now()): Promise<ReadonlySet<string>> {
+/** The ID of this browser, or "" when it never turned a feature on. */
+export function testerId(request: Request): string {
 	for (const part of (request.headers.get("cookie") ?? "").split(";")) {
 		const [name, value = ""] = part.trim().split("=");
-		if (name !== COOKIE) continue;
-		const end = value.lastIndexOf(".");
-		const [expiry, ...names] = value.slice(0, end).split(".");
-		if (!(Number(expiry) * 1000 > now)) continue;
-		try {
-			const key = await crypto.subtle.importKey("raw", decode(publicKey), "Ed25519", false, ["verify"]);
-			if (await crypto.subtle.verify("Ed25519", key, decode(value.slice(end + 1)), new TextEncoder().encode(value.slice(0, end)))) return new Set(names);
-		} catch {
-			// Not a signature, or not a key.
-		}
+		if (name === COOKIE && ID.test(value)) return value;
 	}
-	return NONE;
+	return "";
 }
 
 /** Whether this visitor gets the feature. `visitorId` must be the same on every visit: a percentage follows it. */
@@ -74,19 +54,17 @@ function neverCache(response: Response): Response {
  * Without an answer from Flagship everybody gets the old behaviour. So does whoever asks for the first time when
  * the answer has already left, from a part of the page that is still being streamed: it may be in a cache by then.
  */
-export async function withFeatures(request: Request, { flags, publicKey }: { flags: Flags; publicKey: string }, answer: (isOn: IsOn) => Response | Promise<Response>): Promise<Response> {
+export async function withFeatures(request: Request, { flags }: { flags: Flags }, answer: (isOn: IsOn) => Response | Promise<Response>): Promise<Response> {
 	let asked = false;
 	let gone = false;
-	let chosen: Promise<ReadonlySet<string>> | undefined;
 	const isOn: IsOn = async (name, visitorId) => {
 		if (gone && !asked) {
 			console.error(`cd-kit: "${name}" was asked for after the answer had left, so it is off. Ask before the page starts.`);
 			return false;
 		}
 		asked = true;
-		chosen ??= chosenFeatures(request, publicKey);
 		try {
-			return await flags.getBooleanValue(name, false, { tester: (await chosen).has(name), targetingKey: visitorId });
+			return await flags.getBooleanValue(name, false, { tester: testerId(request), targetingKey: visitorId });
 		} catch {
 			return false;
 		}
