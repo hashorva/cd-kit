@@ -14,7 +14,7 @@ import { announce, answer, closes, follow, parseCommand, parseRegistry, problems
 
 const SCRIPT = fileURLToPath(new URL("./flags.mjs", import.meta.url));
 const TODAY = "2026-03-20";
-const FLAG = { what: "The checkout in one step", issue: 12, try: "https://shop.example/checkout" };
+const FLAG = { what: "The checkout in one step", issue: 12, try: "https://shop.example/checkout", shows: "Pay in one step" };
 const REGISTRY = JSON.stringify({ checkout: FLAG });
 
 // --- what people write ----------------------------------------------------------------
@@ -29,6 +29,11 @@ test("flags.json: a good one, and every mistake by name", () => {
 	assert.match(wrong({ ...FLAG, issue: "12" }), /"issue"/);
 	assert.match(wrong({ ...FLAG, try: "/checkout" }), /"try"/);
 	assert.match(wrong({ ...FLAG, try: "javascript:alert(1)" }), /"try"/);
+	for (const shows of ["abc", "  a  ", 7, ["Pay"]]) assert.match(wrong({ ...FLAG, shows }), /"shows"/);
+	for (const files of ["/a/", ["a/"], ["//evil.example/"], [7]]) assert.match(wrong({ ...FLAG, files }), /"files"/);
+	const { flags } = parseRegistry(JSON.stringify({ a: { ...FLAG, shows: " Pay in one step ", files: ["/en/v2/"], more: 1 } }));
+	assert.deepEqual(flags.a, { ...FLAG, files: ["/en/v2/"] });
+	assert.deepEqual(parseRegistry(JSON.stringify({ a: { ...FLAG, shows: undefined } })).errors, [], "a flag from before is still read");
 	assert.match(wrong(null), /"what"[\s\S]*"issue"[\s\S]*"try"/);
 	assert.match(parseRegistry(JSON.stringify({ a: FLAG, b: FLAG })).errors[0], /flag b: it shares issue #12 with a/);
 });
@@ -220,6 +225,7 @@ test("the check of a pull request", () => {
 	assert.match(found("Flag: checkout", { issue: "closed" }), /#12 is closed/);
 	assert.match(found("Flag: checkout", { issue: null }), /#12 does not exist/);
 	assert.match(found("Flag: checkout", { used: false }), /no code reads it/);
+	assert.match(found("Flag: checkout", { flags: { checkout: { ...FLAG, shows: undefined } } }), /flag checkout: flags\.json needs "shows"/);
 	assert.equal(found("Closes #12\nFlag: checkout", { flags: {}, before: { checkout: FLAG } }), "", "the pull request that removes the flag");
 	assert.match(found("Flag: checkout", { direct: ["src/index.ts"] }), /^src\/index\.ts asks Flagship itself\. Use withFeatures of cd-kit\/features\.ts/);
 	assert.match(found("Bump x", { type: "Bot", direct: ["a.ts"] }), /asks Flagship itself/, "a bot changes code too");
@@ -253,7 +259,7 @@ function evaluate(flag, context) {
 
 /** A repository with one flag, its issue, a deployed main and a Flagship app. */
 async function world({ registry = REGISTRY, testers = "" } = {}) {
-	const w = { flags: {}, comments: [], labels: ["feature"], repoLabels: new Set(), prs: [], onMain: new Set(), calls: [], broken: null, today: TODAY, deploySteps: ["Dark deploy"], nextId: 100, testers, changes: [], issue: {}, timeline: [], usage: null };
+	const w = { flags: {}, comments: [], labels: ["feature"], repoLabels: new Set(), prs: [], onMain: new Set(), calls: [], broken: null, today: TODAY, deploySteps: ["Dark deploy"], nextId: 100, testers, changes: [], issue: {}, timeline: [], usage: null, planned: [] };
 	const keep = (event, flag) => {
 		const kept = { ...flag, updated_at: `${w.today}T09:00:${String(w.changes.length).padStart(2, "0")}Z` };
 		w.flags[flag.key] = kept;
@@ -271,6 +277,7 @@ async function world({ registry = REGISTRY, testers = "" } = {}) {
 		["PATCH", /^\/cf\/flags\/([^/]+)$/, ([key], { metadata }) => keep("update", { ...w.flags[key], metadata })],
 		["GET", /^\/cf\/flags\/([^/]+)\/changelog$/, ([key]) => ({ result: w.changes.filter((c) => c.flag_key === key) })],
 		["POST", /^\/cf\/graphql$/, (_, { variables }) => ((w.asked = variables), w.usage ? { data: { viewer: { accounts: [{ flagshipFlagEvaluationsAdaptiveGroups: w.usage }] } }, errors: null } : { data: null, errors: [{ message: "not authorized for that account" }] })],
+		["GET", /^\/repos\/o\/r\/issues$/, () => w.planned],
 		["GET", /^\/repos\/o\/r\/issues\/(\d+)$/, ([issue]) => ({ number: Number(issue), title: "The checkout", state: "open", html_url: `https://github.com/o/r/issues/${issue}`, labels: w.labels.map((name) => ({ name, color: "aabbcc" })), assignees: [], milestone: null, ...w.issue })],
 		["GET", /^\/repos\/o\/r\/issues\/\d+\/timeline$/, () => w.timeline],
 		["GET", /^\/repos\/o\/r\/issues\/(\d+)\/comments$/, ([issue]) => w.comments.filter((c) => c.issue === Number(issue))],
@@ -560,11 +567,11 @@ test("the run saves what GitHub knows of each feature, and the page asks Flagshi
 	assert.equal(first.code, 1, "the flag that failed is an error");
 	assert.match(first.out, /flag broken: /);
 	assert.deepEqual([first.repository, first.missing], ["o/r", []]);
-	const { what, issue, try: at } = JSON.parse(REGISTRY).checkout;
+	const { what, issue, try: at, shows } = JSON.parse(REGISTRY).checkout;
 	const [other, checkout] = first.features;
 	assert.deepEqual([other.name, other.title, other.changed], ["broken", "The checkout", undefined], "its context is there although its state is not");
 	const { labels, prs, events, shares, ...rest } = checkout;
-	assert.deepEqual({ ...rest, people: 0, steps: 0, blockedBy: 0, blocks: 0, mentions: 0 }, { name: "checkout", what, issue, try: at, changed: w.flags.checkout.updated_at, title: "The checkout", closed: false, milestone: null, epic: null, people: 0, steps: 0, blockedBy: 0, blocks: 0, mentions: 0 }, "and nothing about who has it");
+	assert.deepEqual({ ...rest, people: 0, steps: 0, blockedBy: 0, blocks: 0, mentions: 0 }, { name: "checkout", what, issue, try: at, shows, changed: w.flags.checkout.updated_at, title: "The checkout", closed: false, milestone: null, epic: null, people: 0, steps: 0, blockedBy: 0, blocks: 0, mentions: 0 }, "and nothing about who has it");
 	assert.deepEqual(labels, [{ name: "feature", color: "aabbcc" }], "the stage is not shown twice");
 	assert.deepEqual(prs, [{ number: 7, title: "One step", url: "https://github.com/o/r/pull/7", state: "merged", at: `${TODAY}T08:00:00Z`, flagged: true }]);
 	assert.deepEqual([events.map((e) => e.kind), shares], [["created"], [{ at: `${TODAY}T09:00:00Z`, users: 0, broken: false }]]);
@@ -627,6 +634,71 @@ test("without a features page, none of its context is read", async () => {
 	const w = await world();
 	await w.turn();
 	assert.deepEqual(w.calls.filter((c) => /timeline|changelog|graphql/.test(c)), []);
+});
+
+test("a hidden feature that strangers get: red, said once on its issue, and said again when it is closed", async () => {
+	let hole = "";
+	const shop = createServer((req, res) => res.writeHead(200).end(req.url === hole ? "<h1>Pay in one step</h1>" : "<h1>Checkout</h1>")).listen(0, "127.0.0.1");
+	servers.push(shop);
+	await new Promise((resolve) => shop.once("listening", resolve));
+	const base = `http://127.0.0.1:${shop.address().port}`;
+	const w = await world({ registry: JSON.stringify({ checkout: { ...FLAG, try: `${base}/en/checkout/` } }) });
+	const file = join(mkdtempSync(join(tmpdir(), "features-")), "features.json");
+	const run = async () => ({ ...(await w.run("run", { LOOK: "1", PANEL: "features.example.com", FEATURES: file })), seen: JSON.parse(readFileSync(file, "utf8")).features[0].seen });
+
+	const first = await run();
+	assert.deepEqual([first.code, first.seen.open, first.seen.expect, w.said()], [0, [], "hidden", []], first.out);
+	hole = "/en//checkout/";
+	const leak = await run();
+	assert.equal(leak.code, 1);
+	assert.match(leak.out, /::error title=Feature flags::flag checkout: it is off for users, but everyone gets it at http:\/\/127\.0\.0\.1:\d+\/en\/\/checkout\//);
+	assert.deepEqual(leak.seen.open, [`${base}/en//checkout/`], "the page shows it too");
+	assert.match(w.said().at(-1), /\*\*Everyone can see `checkout`, though it is off for users\.\*\*[\s\S]*en\/\/checkout/);
+	assert.equal((await run()).code, 1, "it stays red");
+	assert.equal(w.said().length, 1, "and is said once");
+
+	w.write("zam", "/flag ok");
+	w.write("zam", "/flag release all");
+	const released = await run();
+	assert.deepEqual([released.code, released.seen.expect, released.seen.shown], [0, "shown", false]);
+	assert.match(released.out, /::warning title=Feature flags::flag checkout: everyone has it, but \S+ does not show "Pay in one step"/);
+	w.write("zam", "/flag off");
+	hole = "";
+	await run();
+	assert.match(w.said().at(-1), /`checkout` is hidden again\. I asked for it signed out at \d+ addresses/);
+	const { length } = w.said();
+	await run();
+	assert.equal(w.said().length, length);
+});
+
+test("while a site cannot be looked at, a leak stays said", async () => {
+	let now = "<h1>Pay in one step</h1>";
+	const shop = createServer((_, res) => (now ? res.writeHead(200).end(now) : res.writeHead(503).end())).listen(0, "127.0.0.1");
+	servers.push(shop);
+	await new Promise((resolve) => shop.once("listening", resolve));
+	const w = await world({ registry: JSON.stringify({ checkout: { ...FLAG, try: `http://127.0.0.1:${shop.address().port}/checkout` } }) });
+	assert.equal((await w.run("run", { LOOK: "1" })).code, 1);
+	now = "";
+	assert.equal((await w.run("run", { LOOK: "1" })).code, 0);
+	assert.equal(w.said().length, 1, "it does not say that the feature is hidden again");
+});
+
+test("a page that something behind withFeatures lets a browser keep makes the run red", async () => {
+	const shop = createServer((_, res) => res.writeHead(200, { "cdn-cache-control": "no-store", "cache-control": "public, max-age=14400" }).end("<h1>Checkout</h1>")).listen(0, "127.0.0.1");
+	servers.push(shop);
+	await new Promise((resolve) => shop.once("listening", resolve));
+	const w = await world({ registry: JSON.stringify({ checkout: { ...FLAG, try: `http://127.0.0.1:${shop.address().port}/checkout` } }) });
+	const { code, out } = await w.run("run", { LOOK: "1" });
+	assert.equal(code, 1);
+	assert.match(out, /something changes the Cache-Control of http:\/\/127\.0\.0\.1:\d+\/checkout after withFeatures/);
+});
+
+test("a site that does not answer is a warning, and nothing is said to be hidden", async () => {
+	const w = await world({ registry: JSON.stringify({ checkout: { ...FLAG, try: "http://127.0.0.1:1/checkout" } }) });
+	const { code, out } = await w.run("run", { LOOK: "1" });
+	assert.equal(code, 0);
+	assert.match(out, /::warning title=Feature flags::flag checkout: could not see whether strangers get it: /);
+	assert.deepEqual(w.said(), []);
 });
 
 test("a wrong address of the features page stops no command", async () => {

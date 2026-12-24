@@ -8,18 +8,23 @@
 #          and is read by the code, and the description names the flag it works
 #          on. It reads the pull request's files, runs none of them, and holds no
 #          secret.
-#   run    After a deploy, on a comment, when the issue of a flag changes and once a
-#          day: creates new flags, answers
+#   run    After a deploy, on a comment, when the issue of a feature or a milestone
+#          changes and once a day: creates new flags, answers
 #          `/flag ok`, `/flag broken`, `/flag release` and `/flag off`, says on
 #          the issue when there is something to test, and reminds when a flag
-#          should be released or removed. It takes flags.json from the production
-#          branch and runs none of the repository's code.
+#          should be released or removed. Then it asks the production site as a
+#          stranger, under many spellings of each address: a feature that is off
+#          for users and still shows fails the run and is said on its issue. It
+#          takes flags.json from the production branch and runs none of the
+#          repository's code.
 #
 # With `panel` set, `run` also deploys the features page to that address: a small
 # Worker behind Cloudflare Access, where a person turns a feature on for their own
 # browser and then tries it on the real site (panel/, read by
 # app/features.ts in the application). It asks Flagship who has a feature each time
 # it is opened, with CD_FLAGS_READ_TOKEN, which can only read, and releases nothing.
+# It also shows what is planned: the open issues of type Feature. Each run ends with a
+# visit to it, signed out: it must be up, and it must not let a stranger in.
 #
 # The token comes from the GitHub environment, like the deploy's: FLAGS_TOKEN, or
 # else CLOUDFLARE_API_TOKEN. It needs Flagship App Read and Flagship App Write for
@@ -152,6 +157,7 @@ jobs:
           BRANCH: ${{ inputs.production-branch }}
           REPO_DIR: repo
           ISSUE: ${{ github.event.issue.number }}
+          LOOK: "20000"
           TESTERS: ${{ inputs.testers }}
           PANEL: ${{ inputs.panel }}
           FEATURES: ${{ runner.temp }}/features.json
@@ -206,5 +212,12 @@ jobs:
             exit 1
           fi
           trap 'rm -rf "$OUT"' EXIT # it holds secrets
-          node .cd-kit/scripts/panel.mjs
+          node .cd-kit/scripts/panel.mjs build
           "$TOOLS/node_modules/.bin/wrangler" deploy --config "$OUT/wrangler.json" --secrets-file "$OUT/secrets.json"
+
+      # After every run, so at least once a day, and also when this one deployed nothing.
+      - name: Is the features page up, and closed to strangers?
+        if: ${{ !cancelled() && inputs.panel != '' }}
+        env:
+          PANEL: ${{ inputs.panel }}
+        run: node .cd-kit/scripts/panel.mjs visit

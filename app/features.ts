@@ -52,12 +52,14 @@ export async function chosenFeatures(request: Request, publicKey: string, now: n
 /** Whether this visitor gets the feature. `visitorId` must be the same on every visit: a percentage follows it. */
 export type IsOn = (name: string, visitorId: string) => Promise<boolean>;
 
-/** Each of these wins over Cache-Control in Cloudflare's cache or in another one in front of the Worker. */
-const STRONGER = ["cloudflare-cdn-cache-control", "cdn-cache-control", "surrogate-control"];
+/** Each of these wins over the two headers below, in Cloudflare's cache or in another one in front of the Worker. */
+const STRONGER = ["cloudflare-cdn-cache-control", "surrogate-control"];
 
 function neverCache(response: Response): Response {
 	const copy = new Response(response.body, response);
 	for (const name of STRONGER) copy.headers.delete(name);
+	// For caches on the way, also when something later rewrites Cache-Control. cd-kit looks for this one.
+	copy.headers.set("cdn-cache-control", "no-store");
 	copy.headers.set("cache-control", "private, no-store");
 	return copy;
 }

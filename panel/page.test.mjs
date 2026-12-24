@@ -3,8 +3,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { live } from "./live.mjs";
-import { address, beside, commands, facets, groups, layout, links, matches, numbers, readView, scale, spans, stageOf, steps, timeline, usage } from "./model.mjs";
-import { document, html, one, view } from "./views.mjs";
+import { address, agreed, beside, called, commands, facets, groups, late, layout, leaking, links, locked, looked, matches, numbers, readView, scale, spans, stageOf, steps, timeline, usage } from "./model.mjs";
+import { proof } from "./proof.mjs";
+import { document, html, one, proven, view } from "./views.mjs";
 
 const NOW = Date.parse("2026-12-24T10:00:00Z");
 const URL_OF = (n) => `https://github.com/o/r/issues/${n}`;
@@ -247,8 +248,8 @@ test("what to write next fits the stage, and never releases what was not tested"
 // --- the page -----------------------------------------------------------------------------
 
 const page = (change = {}) => {
-	const { features = ALL, missing = [], down = "", read = NOW, ...rest } = change;
-	return { data: { repository: "o/r", domain: "example.com", today: "2026-12-24", from: "2026-11-25", at: NOW - 3_600_000, read, down, missing, features }, now: NOW, publicKey: "KEY", chosen: new Set(), until: NOW + 7 * 86_400_000, path: "/", here: "/", view: VIEW, ...rest };
+	const { features = ALL, missing = [], down = "", read = NOW, saved = NOW - 3_600_000, ...rest } = change;
+	return { data: { repository: "o/r", domain: "example.com", today: "2026-12-24", from: "2026-11-25", at: saved, read, down, missing, features }, now: NOW, publicKey: "KEY", chosen: new Set(), until: NOW + 7 * 86_400_000, path: "/", here: "/", view: VIEW, ...rest };
 };
 const text = (change) => String(document("t", view(page(change)), { style: "", script: "", version: "v" }, page(change)));
 const detail = (f, change) => String(one(f, page(change)));
@@ -264,7 +265,7 @@ test("the list shows what matches, with its context and a way to each part of it
 	assert.match(shop, /name="stage" value="test" checked/);
 	assert.match(shop, /<option value="shop" selected>/);
 	assert.match(text({ view: { ...VIEW, q: "nothing" } }), /No feature matches[\s\S]*Clear the filters/);
-	assert.match(text({ features: [] }), /No feature is behind a flag yet/);
+	assert.match(text({ features: [] }), /No feature yet[\s\S]*has the type <b>Feature<\/b>/);
 	assert.doesNotMatch(text({ features: [LEGAL] }), /name="milestone"|name="label"/, "no filter without a choice");
 });
 
@@ -277,6 +278,87 @@ test("one feature shows everything it is linked to", () => {
 	assert.match(bare, /Flagship did not answer/);
 	assert.match(bare, /Could not be read: the end of the page says why/);
 	assert.doesNotMatch(bare, /undefined|NaN|\[object/);
+});
+
+const GIFT = { name: "#40", planned: true, what: "", issue: 40, title: "Gift cards", labels: [label("shop")], people: [], milestone: WAVE, epic: null, steps: [], blockedBy: [issue(12)], blocks: [], prs: [], mentions: [], events: [], shares: [] };
+
+test("a feature is there from the day it is an issue, and nothing can be turned on yet", () => {
+	assert.deepEqual([stageOf(GIFT), stageOf({ ...GIFT, prs: [{ state: "draft" }] }), stageOf({ ...GIFT, steps: [issue(41, { done: true })] }), stageOf({ ...GIFT, prs: [{ state: "closed" }], steps: [issue(41)] })], ["planned", "building", "building", "planned"]);
+	assert.match(locked(GIFT), /no flag yet/);
+	assert.deepEqual([called(GIFT), commands(GIFT), steps(GIFT).map((s) => s.state)], ["Gift cards", [], ["now", "ahead", "ahead", "ahead", "ahead"]]);
+	const features = [...ALL, GIFT];
+	const list = text({ features });
+	assert.match(list, /<a data-swap href="\/f\/%2340">Gift cards<\/a>/);
+	assert.match(list, /href="https:\/\/github\.com\/o\/r\/issues\/40" aria-label="Open issue #40"/);
+	assert.match(list, /not in production/);
+	assert.match(text({ features, view: { ...VIEW, by: "milestone" } }), /Wave 1[\s\S]*Gift cards/);
+	assert.match(text({ features, path: "/map" }), /href="\/f\/%2340"><b>Gift cards<\/b>/);
+	assert.deepEqual(numbers(features, NOW), numbers(ALL, NOW), "the numbers are about what is in production");
+	const markup = detail(GIFT);
+	for (const part of ["Gift cards", "What comes next", "&#34;issue&#34;: 40", "Open the issue"].map((p) => p.replaceAll("&#34;", '"'))) assert.ok(markup.includes(part), part);
+	assert.doesNotMatch(markup, /What to write next|How often it was shown|data-load|undefined|NaN|\[object/);
+	assert.doesNotMatch([list, text({ features, path: "/timeline" })].join(), /undefined|NaN|\[object/);
+});
+
+const seen = (change) => ({ at: NOW - 3_600_000, expect: "hidden", asked: 45, open: [], ...change });
+
+test("a leak is at the top of every page, until the site agrees again", () => {
+	const open = { ...HERO, seen: seen({ open: ["https://example.com//hero"] }) };
+	for (const path of ["/", "/timeline", "/map"]) assert.match(text({ path, features: [open, CHECKOUT] }), /role="alert">[\s\S]*Everyone can see <a data-swap href="\/f\/hero">hero<\/a>/);
+	assert.match(detail(open), /class="bad">[\s\S]*Everyone gets it, signed out, at <a href="https:\/\/example\.com\/\/hero">/);
+	assert.deepEqual(names(leaking([open, { ...open, users: 100 }, { ...HERO, seen: seen() }, HERO, GIFT])), ["hero"], "not when everyone should have it");
+	assert.doesNotMatch(text({ features: ALL }), /Everyone can see/);
+});
+
+test("what the last run saw counts only for the state it was seen in", () => {
+	const signs = (change) => looked({ ...HERO, ...change }).map((line) => line.sign);
+	assert.deepEqual([signs({ seen: seen() }), signs({ seen: seen({ why: "answers 503" }) }), signs({}), signs({ seen: seen({ expect: "shown" }) }), signs({ users: 10, seen: seen() }), signs({ users: 100, seen: seen({ expect: "shown" }) })], [["ok"], ["other"], ["other"], ["other"], [], []]);
+	assert.match(looked({ ...HERO, seen: seen() })[0].text, /none of 45 addresses/);
+});
+
+test("hidden is proven only when a tester does see it", () => {
+	const signs = (change, stranger, tester) => agreed({ ...HERO, ...change }, { stranger: { shown: stranger }, tester: { shown: tester } }).map((line) => line.sign);
+	assert.deepEqual(signs({}, false, true), ["ok", "ok"]);
+	assert.deepEqual(signs({}, true, true), ["broken", "ok"]);
+	assert.deepEqual(signs({}, false, false), ["ok", "broken"]);
+	assert.deepEqual(signs({ users: 100 }, false, true), ["broken", "ok"]);
+	assert.deepEqual([signs({ users: 10 }, false, true), signs({ users: 10 }, true, true)], [["ok", "ok"], ["ok", "ok"]], "a stranger may be one of the 10%");
+	assert.deepEqual(signs({ users: 100, disabled: true }, false, false), ["ok"], "switched off for testers too");
+	assert.match(agreed(HERO, { stranger: { why: "it is slow" }, tester: { shown: false } }).map((line) => line.text).join("\n"), /because it is slow\nTurned on, the site does not show it\. Either the feature does not work/);
+	assert.match(String(proven({ ...HERO, shows: "x" }, null)), /on another domain/);
+	assert.match(String(proven(HERO, null)), /Nobody knows whether strangers see it\. flags\.json has no/);
+});
+
+test("the site is asked as a stranger and as a tester, and the cookie stays on the domain", async () => {
+	const asked = [];
+	const get = (pages) => async (address, { headers, redirect }) => {
+		assert.equal(redirect, "manual");
+		asked.push([address, headers.cookie]);
+		const page = pages[address] ?? 404;
+		if (page instanceof Error) throw page;
+		if (typeof page === "number") return new Response("", { status: page });
+		if (page.to) return new Response(null, { status: 302, headers: { location: page.to } });
+		return new Response(headers.cookie ? "Pay in one step" : "Pay in three steps");
+	};
+	const ask = (pages) => proof({ try: "https://example.com/a", shows: "Pay in one step" }, { cookie: "c=1", domain: "example.com", get: get(pages) });
+	assert.deepEqual(await ask({ "https://example.com/a": { to: "/b" }, "https://example.com/b": "page" }), { stranger: { shown: false }, tester: { shown: true } });
+	assert.deepEqual(asked.filter(([, cookie]) => cookie).map(([address]) => address), ["https://example.com/a", "https://example.com/b"]);
+	asked.length = 0;
+	const away = { why: "it leads to example.com.evil.example" };
+	assert.deepEqual(await ask({ "https://example.com/a": { to: "https://example.com.evil.example/" } }), { stranger: away, tester: away });
+	assert.ok(asked.every(([address]) => address === "https://example.com/a"));
+	for (const [page, why] of [[503, /answers 503/], [{ to: "/a" }, /in a circle/], [new Error("no route"), /no route/]]) {
+		const { stranger, tester } = await ask({ "https://example.com/a": page });
+		assert.match(stranger.why, why);
+		assert.match(tester.why, why);
+	}
+	assert.deepEqual((await ask({})).tester, { shown: false }, "a page that is not there does not show it");
+});
+
+test("when no run has come for a day and a half, the page says that GitHub's part is old", () => {
+	assert.deepEqual([35, 37].map((hours) => late({ at: NOW - hours * 3_600_000 }, NOW)), [false, true]);
+	assert.match(text({ saved: NOW - 40 * 3_600_000 }), /role="alert">[\s\S]*What comes from GitHub is old[\s\S]*from 22 December[\s\S]*actions\/workflows\/cd-flags\.yml/);
+	assert.doesNotMatch(text(), /is old/);
 });
 
 test("timeline and map, also when there is nothing to draw", () => {

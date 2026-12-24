@@ -8,6 +8,8 @@
 import { message, retry } from "./retry.mjs";
 
 const AT_ONCE = 5;
+/** Features without a flag that are read. Each costs two or three questions, and a run may ask 1,000 an hour. */
+const PLANNED = 60;
 
 const asIssue = (issue) => ({ number: issue.number, title: issue.title, done: issue.state === "closed", url: issue.html_url });
 
@@ -84,9 +86,9 @@ export async function context(features, { gh, engine, repository, flagsOf }) {
 		return epics.get(path);
 	};
 
-	const fromGitHub = async ({ name, issue: number }) => {
+	const fromGitHub = async ({ name, issue: number }, given) => {
 		const path = `/repos/${repository}/issues/${number}`;
-		const issue = await get(path);
+		const issue = given ?? await get(path);
 		const waits = issue.issue_dependencies_summary ?? {};
 		const [epic, steps, blockedBy, blocks, timeline] = await Promise.all([
 			epicOf(issue.parent_issue_url),
@@ -113,6 +115,21 @@ export async function context(features, { gh, engine, repository, flagsOf }) {
 		};
 	};
 
+	// What is planned: the open issues of GitHub's own type "Feature" that have no flag yet.
+	const typed = await attempt("Planned features", () => list(`/repos/${repository}/issues?state=open&type=Feature`).catch((error) => {
+		if (error.status === 422) return []; // only organizations have types
+		throw error;
+	}), []);
+	const planned = typed.filter((issue) => !issue.pull_request && !features.some((f) => f.issue === issue.number));
+	if (planned.length > PLANNED) missing.push({ part: `${planned.length - PLANNED} of ${planned.length} planned features`, why: `it reads the newest ${PLANNED}` });
+	const plans = [];
+	for (let i = 0; i < Math.min(PLANNED, planned.length); i += AT_ONCE) {
+		plans.push(...await Promise.all(planned.slice(i, Math.min(PLANNED, i + AT_ONCE)).map(async (issue) => {
+			const plan = { name: `#${issue.number}`, planned: true, what: "", issue: issue.number, title: issue.title };
+			return { ...plan, ...await attempt("Issues and pull requests", () => fromGitHub(plan, issue), {}) };
+		})));
+	}
+
 	const full = [];
 	for (let i = 0; i < features.length; i += AT_ONCE) {
 		full.push(...await Promise.all(features.slice(i, i + AT_ONCE).map(async (feature) => {
@@ -123,5 +140,5 @@ export async function context(features, { gh, engine, repository, flagsOf }) {
 			return { ...feature, ...github, events: events(history), shares: shares(history) };
 		})));
 	}
-	return { repository, at: Date.now(), features: full, missing };
+	return { repository, at: Date.now(), features: [...full, ...plans], missing };
 }

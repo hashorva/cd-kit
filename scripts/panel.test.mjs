@@ -11,8 +11,9 @@ import { mock, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { chosenFeatures, COOKIE, withFeatures } from "../app/features.ts";
 import { audience, locked } from "../panel/model.mjs";
+import { proof } from "../panel/proof.mjs";
 import { backTo, handle, sign } from "../panel/worker.mjs";
-import { address, build, content, workerName } from "./panel.mjs";
+import { address, build, content, visit as visitPage, workerName } from "./panel.mjs";
 
 const NOW = Date.parse("2026-12-24T10:00:00Z");
 const newKey = async () => crypto.subtle.exportKey("jwk", (await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"])).privateKey);
@@ -66,6 +67,9 @@ const app = async (names, { flags, cookie = "", status = 201, late } = {}) => {
 	return { asked, headers, status: response.status, text: await response.text(), cache: Object.keys(headers).filter((name) => /cache|surrogate/.test(name)).map((name) => headers[name]) };
 };
 
+/** Cache-Control and CDN-Cache-Control. The second stays when something later rewrites the first. */
+const NEVER = ["private, no-store", "no-store"];
+
 test("the application asks Flagship as a tester only for what was chosen, and no answer means off", async () => {
 	const cookie = `${COOKIE}=${await sign(["checkout"], KEY, Date.now())}`;
 	const { asked, text } = await app(["checkout", "hero"], { cookie });
@@ -73,7 +77,7 @@ test("the application asks Flagship as a tester only for what was chosen, and no
 	assert.equal(text, "checkout");
 	for (const flags of [{ getBooleanValue: async () => { throw new Error("down"); } }, "none"]) {
 		const { text: nothing, cache } = await app(["checkout"], { cookie, flags });
-		assert.deepEqual([nothing, cache], ["", ["private, no-store"]], "a page that could not ask is as little for a cache");
+		assert.deepEqual([nothing, cache], ["", NEVER], "a page that could not ask is as little for a cache");
 	}
 });
 
@@ -83,7 +87,7 @@ test("a page that depends on a flag is never cached, whoever it is for", async (
 	const cookie = `${COOKIE}=${await sign(["checkout"], KEY, Date.now())}`;
 	for (const [who, options] of [["a tester", { cookie }], ["a user without it", {}], ["a user of the 10%", { flags: everyone }], ["a user, before its release", { flags: nobody }]]) {
 		const { cache, headers, status } = await app(["checkout"], options);
-		assert.deepEqual([cache, headers.etag, status], [["private, no-store"], "x", 201], who);
+		assert.deepEqual([cache, headers.etag, status], [NEVER, "x", 201], who);
 	}
 	assert.deepEqual((await app(["checkout"], { status: 200 })).status, 200);
 });
@@ -112,12 +116,12 @@ test("an error of the application stays its own", async () => {
 
 // --- the page ---------------------------------------------------------------------------
 
-const visit = async ({ form, cookie, origin = "https://features.example.com", access = {}, path = "/", method, features, headers, memo = {}, ask = engine(data(features).features) } = {}) => {
+const visit = async ({ form, cookie, origin = "https://features.example.com", access = {}, path = "/", method, features, headers, memo = {}, ask = engine(data(features).features), get } = {}) => {
 	const response = await handle(new Request(`https://features.example.com${path}`, {
 		method: method ?? (form ? "POST" : "GET"),
 		headers: { ...headers, ...(cookie && { cookie }), ...(form && origin && { origin }) },
 		body: form && new URLSearchParams(form),
-	}), { SIGNING_KEY: JSON.stringify(KEY) }, { access }, data(features), ASSETS, { now: NOW, engine: ask, memo });
+	}), { SIGNING_KEY: JSON.stringify(KEY) }, { access }, data(features), ASSETS, { now: NOW, engine: ask, memo, get });
 	const set = response.headers.get("set-cookie");
 	return { response, set, cookie: set?.split(";")[0], text: await response.text() };
 };
@@ -246,6 +250,47 @@ test("while Flagship is silent nothing new can be turned on, and what was chosen
 	assert.match((await visit({ cookie, ask, form: { public: "yes" } })).set, new RegExp(`^${COOKIE}=; `));
 });
 
+test("the site is asked with this feature on, apart from the page, and only when there is something to look for", async () => {
+	const seen = [];
+	const get = async (url, { headers }) => {
+		const on = headers.cookie ? await chosenFeatures(new Request(url, { headers }), KEY.x, NOW) : new Set();
+		seen.push([url, [...on]]);
+		return new Response(on.has("checkout") ? "Pay in one step" : "Pay in three steps");
+	};
+	const features = [feature("checkout", { shows: "Pay in one step" }), feature("hero"), feature("far", { shows: "Far away", try: "https://example.org/x" }), { name: "#40", planned: true, issue: 40, title: "Gift cards", what: "" }];
+	const page = await visit({ features, path: "/f/checkout", get });
+	assert.match(page.text, /data-part="proof" data-load="\/f\/checkout\/proof"/);
+	assert.deepEqual(seen, [], "the page does not wait for the site");
+	const { text, response, set } = await visit({ features, path: "/f/checkout/proof", get });
+	assert.deepEqual([response.status, set, response.headers.get("cache-control")], [200, null, "private, no-store"]);
+	assert.match(text, /data-part="proof">[\s\S]*Signed out, the site does not show it[\s\S]*Turned on, the site shows it/);
+	assert.deepEqual(seen.sort(([, a], [, b]) => a.length - b.length), [["https://example.com/checkout", []], ["https://example.com/checkout", ["checkout"]]]);
+	seen.length = 0;
+	assert.match((await visit({ features, path: "/f/hero/proof", get })).text, /flags\.json has no/);
+	assert.match((await visit({ features, path: "/f/far/proof", get })).text, /on another domain/);
+	assert.equal((await visit({ features, path: "/f/%2340/proof", get })).response.status, 404);
+	assert.equal((await visit({ features, path: "/f/checkout/proof", get, access: null })).response.status, 403);
+	assert.deepEqual(seen, []);
+	const planned = await visit({ features, path: "/f/%2340" });
+	assert.match(planned.text, /<title>Gift cards, example\.com<\/title>/);
+	assert.match((await visit({ features, form: on("#40") })).set, /=; /, "a plan cannot be turned on");
+});
+
+test("the cookie of a tester does not leave the domain, and a circle ends", async () => {
+	const cookies = [];
+	const lead = (to) => (address, { headers }) => {
+		cookies.push([new URL(address).hostname, Boolean(headers.cookie)]);
+		return Promise.resolve(to(address) ? new Response(null, { status: 302, headers: { location: to(address) } }) : new Response("<h1>Pay in one step</h1>"));
+	};
+	const at = (get) => proof({ try: "https://example.com/a", shows: "Pay in one step" }, { cookie: "c=1", domain: "example.com", get });
+	assert.deepEqual(await at(lead((a) => (a.endsWith("/a") ? "https://www.example.com/b" : ""))), { stranger: { shown: true }, tester: { shown: true } });
+	cookies.length = 0;
+	assert.deepEqual((await at(lead((a) => (a.includes("evil") ? "" : "https://evil-example.com/")))).tester, { why: "it leads to evil-example.com" });
+	assert.ok(cookies.every(([host]) => host === "example.com"));
+	cookies.length = 0;
+	assert.match((await at(lead((a) => (cookies.length < 50 ? a : "")))).tester.why, /in a circle/);
+});
+
 test("the private key never reaches the page", async () => {
 	const { text } = await visit();
 	assert.ok(text.includes(KEY.x));
@@ -261,6 +306,43 @@ test("its address decides which browsers it can tell something", () => {
 	const [a, b, c] = content(address("features.example.com"), { features: [feature("a", { try: "https://www.example.com/" }), feature("b", { try: "https://notexample.com/" }), feature("c")] }).features;
 	assert.deepEqual([a.away, b.away, c.away], [false, true, false]);
 	assert.equal(workerName("Org/My.Site"), "my-site-features");
+});
+
+test("after every run: is the page up, and closed to strangers?", async () => {
+	const answers = (...list) => {
+		const asked = [];
+		return { asked, get: async (url, options) => {
+			asked.push([url, options.redirect]);
+			const now = list[Math.min(asked.length, list.length) - 1];
+			if (now instanceof Error) throw now;
+			return now();
+		} };
+	};
+	const page = (status, body = "", headers = {}) => () => new Response(body, { status, headers });
+	const ask = async (...list) => {
+		const lines = [];
+		const log = mock.method(console, "log", (line) => lines.push(line));
+		const { get, asked } = answers(...list);
+		const said = await visitPage({ PANEL: "features.example.com", GITHUB_REPOSITORY: "o/shop" }, { get, attempts: 3, delayMs: 1 }).catch((error) => `ERROR ${error.message}`);
+		log.mock.restore();
+		return { said, asked, log: lines.join("\n") };
+	};
+	const signIn = page(302, "", { location: "https://team.cloudflareaccess.com/cdn-cgi/access/login/features.example.com?kid=1" });
+	const good = await ask(signIn);
+	assert.deepEqual([good.said, good.asked, good.log], ["https://features.example.com/ is up, and asks who you are", [["https://features.example.com/", "manual"]], ""]);
+	assert.match((await ask(new Error("no address yet"), page(522), signIn)).said, /is up/, "a new address needs a moment");
+	const closed = await ask(page(403, "It works only behind Cloudflare Access."));
+	assert.match(closed.said, /closed to everybody/);
+	assert.match(closed.log, /::warning title=Features page::Nobody can open .*shop-features, then Access/);
+	assert.match((await ask(page(403, "Forbidden"))).said, /refuses strangers/);
+	assert.match((await ask(page(401))).said, /asks who you are/);
+	const open = await ask(page(200, "hello"));
+	assert.match(open.said, /^ERROR .* is open to everybody/);
+	assert.equal(open.asked.length, 1, "that is no reason to wait");
+	assert.match((await ask(page(302, "", { location: "https://example.com/?a=b" }))).said, /^ERROR .* does not work: it answers 302, to https:\/\/example\.com\/$/);
+	const down = await ask(page(530));
+	assert.match(down.said, /^ERROR .* does not work: it answers 530$/);
+	assert.equal(down.asked.length, 3);
 });
 
 const NOWHERE = async () => { throw Object.assign(new Error("no such address"), { code: "ENOTFOUND" }); };
@@ -300,6 +382,7 @@ test("the first deploy makes the key, and shows only its public half", async () 
 	assert.equal(statSync(join(dir, "out", "secrets.json")).mode & 0o077, 0);
 	assert.match(log, /::warning title=Features page::far: https:\/\/example\.org\/ is not on example\.com/);
 	const config = read("wrangler.json");
+	assert.deepEqual(config.compatibility_flags, ["global_fetch_strictly_public"], "it visits the site from outside");
 	assert.deepEqual([config.name, config.workers_dev, config.preview_urls, config.routes], ["shop-features", false, false, [{ pattern: "features.example.com", custom_domain: true }]]);
 	assert.deepEqual(await chosen(`${COOKIE}=${await sign(["checkout"], key, NOW)}`, key.x), ["checkout"]);
 	assert.ok(readFileSync(join(dir, "out", "index.mjs"), "utf8").includes(fileURLToPath(new URL("../panel/worker.mjs", import.meta.url))));

@@ -111,7 +111,8 @@ Options:
                            it in production, and a comment on the flag's issue releases
                            it, without a deploy. Also writes the code that reads a flag
                            (cd-kit/features.ts) and a guide for AI agents
-                           (.agents/skills/cd-kit-flags).
+                           (.agents/skills/cd-kit-flags), and cd-notify.yml, which
+                           opens an issue when strangers can see a hidden feature.
                            Needs a Cloudflare Flagship app (CD_FLAGS_APP) and a token
                            that may write it (README, flags.yml). Off by default.
   --force                  Overwrite existing cd-kit files
@@ -147,7 +148,7 @@ while [ $# -gt 0 ]; do
     --keep-prs-current) keep_prs=1; shift ;;
     --ai-review) ai_review=1; shift ;;
     --fixer) fixer=1; shift ;;
-    --flags) flags=1; shift ;;
+    --flags) flags=1; notify=1; shift ;; # somebody must hear of a feature that got out
     --force) force=1; shift ;;
     --dry-run) dry_run=1; shift ;;
     --update) update=1; shift ;;
@@ -174,6 +175,8 @@ if [ "$update" -eq 1 ]; then
     notify=1
     # The one part of the file a repository edits: which workflows it watches.
     notify_list=$(sed -n '/^    workflows:/,/^    types:/{/^    types:/!p;}' "$target/.github/workflows/cd-notify.yml")
+    # The default until v0.18, which nobody edited.
+    [ "$notify_list" != '    workflows: ["cd"]' ] || notify_list=""
   fi
   [ ! -f "$target/.github/workflows/cd-keep-prs-current.yml" ] || keep_prs=1
   [ ! -f "$target/.github/workflows/cd-fixer.yml" ] || fixer=1
@@ -373,7 +376,7 @@ render() {
   out=${out//__CD_KIT_REF__/$ref}
   out=${out//__BRANCH__/$branch}
   if [ "$1" = templates/cd-notify.yml ] && [ -n "${notify_list:-}" ]; then
-    out=${out/'    workflows: ["cd"]'/$notify_list}
+    out=${out/'    workflows: ["cd", "cd-flags"]'/$notify_list}
   fi
   printf '%s\n' "$out"
 }

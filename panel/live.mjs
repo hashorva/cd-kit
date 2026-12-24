@@ -43,6 +43,7 @@ export async function live(data, engine, memo, { now, fresh = false }) {
 
 	let histories = 0;
 	const features = await Promise.all(data.features.map(async (saved) => {
+		if (saved.planned) return saved;
 		const feature = { ...saved, ...(used.flags && { usage: used.flags[saved.name] ?? [] }) };
 		const flag = found.flags?.get(saved.name);
 		if (!flag) return { ...feature, failed: found.down ? "Flagship did not answer, so nobody knows here who has it." : "Flagship has no flag of this name yet. The next deploy makes it." };

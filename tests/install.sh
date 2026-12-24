@@ -212,6 +212,7 @@ check "--flags sets CD_FLAGS=true" grep -qxF '# repository variable CD_FLAGS=tru
 out=$(bash "$installer" --update --target "$flags_repo" --dry-run 2>&1)
 check "--update keeps the flags" grep -qF 'cd-flags.yml ---' <<<"$out"
 check "--update does not switch the flags on again" not grep -q 'CD_FLAGS=true' <<<"$out"
+check "with the flags comes who tells when their run fails" grep -qxF '    workflows: ["cd", "cd-flags"]' "$flags_repo/.github/workflows/cd-notify.yml"
 skill=".agents/skills/cd-kit-flags/SKILL.md"
 check "the flags bring their code, byte for byte" cmp "$root/app/features.ts" "$flags_repo/cd-kit/features.ts"
 check "and the guide for agents, byte for byte" cmp "$root/app/cd-kit-flags/SKILL.md" "$flags_repo/$skill"
@@ -476,7 +477,7 @@ printf '# stale\n' >> "$repo/.github/workflows/cd.yml"
 python3 -I - "$repo/.github/workflows/cd-notify.yml" <<'PY'
 import sys
 text = open(sys.argv[1]).read()
-open(sys.argv[1], "w").write(text.replace('workflows: ["cd"]', 'workflows:\n      ["cd", "R&D nightly"]'))
+open(sys.argv[1], "w").write(text.replace('workflows: ["cd", "cd-flags"]', 'workflows:\n      ["cd", "R&D nightly"]'))
 PY
 out=$(bash "$installer" --update --target "$repo" --working-directory app 2>&1)
 check "--update keeps the pinned ref" grep -qF 'cd-kit/.github/workflows/ci.yml@v0.1.0' "$repo/.github/workflows/cd.yml"
@@ -487,6 +488,9 @@ import sys, yaml
 on = yaml.safe_load(open(sys.argv[1]))[True]["workflow_run"]
 assert on == {"workflows": ["cd", "R&D nightly"], "types": ["completed"]}, on
 PY
+sed -i '/^    workflows:/{N;s/.*/    workflows: ["cd"]/}' "$repo/.github/workflows/cd-notify.yml"
+bash "$installer" --update --target "$repo" >/dev/null 2>&1
+check "--update brings the default list of before v0.19 up to date" grep -qxF '    workflows: ["cd", "cd-flags"]' "$repo/.github/workflows/cd-notify.yml"
 check "--update overwrites changed files" not grep -qF '# stale' "$repo/.github/workflows/cd.yml"
 check "--update adds files that are new in cd-kit" test -f "$repo/.github/workflows/cd-kit-update.yml"
 check "--update sets no variables" not grep -q 'repository variable' <<<"$out"

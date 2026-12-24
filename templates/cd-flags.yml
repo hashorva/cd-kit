@@ -23,18 +23,25 @@ on:
     branches: [__BRANCH__]
   issue_comment:
     types: [created]
-  # What the features page shows of an issue: its labels, milestone, people and state.
+  # What the features page shows of an issue: its type, labels, milestone, people and state.
   issues:
     types:
+      - opened
       - edited
       - closed
       - reopened
+      - deleted
+      - transferred
+      - typed
+      - untyped
       - labeled
       - unlabeled
       - milestoned
       - demilestoned
       - assigned
       - unassigned
+  milestone:
+    types: [created, edited, closed, opened, deleted]
   schedule:
     - cron: "23 6 * * *"
   workflow_dispatch:
@@ -46,13 +53,16 @@ jobs:
   flags:
     # Comments start a run only when they are a command, on an issue, from someone
     # of the repository; the script then checks that they may write to it. A change
-    # of an issue starts one only when the issue has a flag, which its label says.
+    # of an issue starts one only when it is a feature: it has a flag, which its
+    # label says, or GitHub's type Feature, also when it has just lost that type.
     if: >-
       vars.CD_FLAGS == 'true' &&
       (github.event_name != 'workflow_run' ||
        (github.event.workflow_run.conclusion == 'success' &&
         github.event.workflow_run.event == 'push')) &&
       (github.event_name != 'issues' ||
+       github.event.issue.type.name == 'Feature' ||
+       github.event.type.name == 'Feature' ||
        contains(join(github.event.issue.labels.*.name, '|'), 'flag: ')) &&
       (github.event_name != 'issue_comment' ||
        (!github.event.issue.pull_request &&

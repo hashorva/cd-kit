@@ -226,6 +226,7 @@ const ADVICE = [
   ["EmDash without its settings", (s) => (s.pkg.dependencies = { emdash: "1" }), /! it depends on EmDash without D1_DATABASE_ID and EMDASH_TARGET_FINGERPRINT/],
   ["a fixer that is switched off", (s) => (s.files["cd-fixer.yml"] = installed("cd-fixer.yml")), /! cd-fixer\.yml is installed but CD_FIXER is not true/],
   ["flags that are switched off", withFlags, /! cd-flags\.yml is installed but CD_FLAGS is not true/],
+  ["flags whose red run nobody hears of", (s) => { withFlags(s); s.files["cd-notify.yml"] = installed("cd-notify.yml").replace(', "cd-flags"', ""); Object.assign(s.variables, { CD_FLAGS: "true", CD_FLAGS_APP: "a" }); s.flagRuns = [{ event: "schedule", status: "completed", conclusion: "success" }]; }, /! nobody is told when a run of cd-flags fails/],
   ["no run yet", (s) => (s.runs = []), /! cd has not finished a run on main yet/],
 ];
 for (const [what, change, finding] of ADVICE) {
@@ -283,8 +284,13 @@ test("pull_request_target that never uses the pull request's commit is fine", as
   assert.doesNotMatch(text, /pull_request_target/);
 });
 
+test("flags whose red run opens an issue need no advice", async () => {
+  const { text } = await doctor((s) => { withFlags(s); s.files["cd-notify.yml"] = installed("cd-notify.yml"); Object.assign(s.variables, { CD_FLAGS: "true", CD_FLAGS_APP: "a" }); });
+  assert.doesNotMatch(text, /nobody is told/);
+});
+
 test("the workflows cd-notify.yml watches are the repository's own", async () => {
-  const { passed, text } = await doctor((s) => (s.files["cd-notify.yml"] = installed("cd-notify.yml").replace('    workflows: ["cd"]', () => '    workflows:\n      - cd\n      - "nightly $& run"')));
+  const { passed, text } = await doctor((s) => (s.files["cd-notify.yml"] = installed("cd-notify.yml").replace('    workflows: ["cd", "cd-flags"]', () => '    workflows:\n      - cd\n      - "nightly $& run"')));
   assert.equal(passed, true, text);
 });
 
@@ -355,7 +361,7 @@ test("render writes what install.sh writes", () => {
   const install = (...args) => execFileSync("bash", [join(root, "install.sh"), "--target", target, "--visibility", "private", ...args], { stdio: "pipe" });
   install("--ref", "v0-next", "--branch", "release", "--notify", "--catch-up", "--keep-prs-current");
   const notify = join(target, ".github/workflows/cd-notify.yml");
-  writeFileSync(notify, readFileSync(notify, "utf8").replace('    workflows: ["cd"]', '    workflows:\n      - cd\n      - "a & b"'));
+  writeFileSync(notify, readFileSync(notify, "utf8").replace('    workflows: ["cd", "cd-flags"]', '    workflows:\n      - cd\n      - "a & b"'));
   install("--update");
   for (const name of ["cd.yml", "cd-kit-update.yml", "cd-notify.yml", "cd-catch-up.yml", "cd-keep-prs-current.yml"]) {
     const text = readFileSync(join(target, ".github/workflows", name), "utf8");

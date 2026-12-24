@@ -4,7 +4,10 @@
 // issue; a release is a change of the flag, not a deploy.
 //
 // flags.json, at the root of the repository, lists the flags that exist in the code:
-//   { "new-checkout": { "what": "The checkout in one step", "issue": 12, "try": "https://example.com/checkout" } }
+//   { "new-checkout": { "what": "The checkout in one step", "issue": 12, "try": "https://example.com/checkout",
+//                       "shows": "Pay in one step" } }
+// `shows` is a piece of the answer that only the new version has. `files` names static files of the feature that
+// only the Worker may hand out, for example ["/en/checkout-v2/"].
 //
 // On the issue, one command at the start of a comment:
 //   /flag ok              it works in production: it may be released
@@ -17,21 +20,25 @@
 //   check  on a pull request: the flags and their issues are in order, and the description names the
 //          flag. It holds no secret.
 //   run    everything else. It looks at every flag and does what is still to do: creates it, answers new
-//          commands, announces what was deployed, reminds. GitHub drops a waiting run when a newer one
+//          commands, announces what was deployed, reminds, and asks the site as a stranger whether a feature that
+//          is off for users is really hidden (leaks.mjs). GitHub drops a waiting run when a newer one
 //          arrives, so no run may count on its own event, and doing it twice changes nothing.
 //
 // Env (both): GH_TOKEN, GITHUB_REPOSITORY, BRANCH, REPO_DIR.
 //   check:  PR
-//   run:    TESTERS, ISSUE (looked at first), PANEL (address of the features page), FEATURES (where to
+//   run:    TESTERS, ISSUE (looked at first), LOOK (ask the site as a stranger, and again
+//           after this many ms where it shows a hidden feature; empty: do not ask), PANEL (address of the features page), FEATURES (where to
 //           write what the page knows from GitHub), and flagship.mjs's
 
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { github, message, retry } from "./ai-review.mjs";
 import { days, REMOVE_AFTER, settle, shown, stageOf } from "./flag-rules.mjs";
 import { flagship } from "./flagship.mjs";
+import { expected, look, stranger } from "./leaks.mjs";
 import { address } from "./panel.mjs";
 import { context } from "./panel-data.mjs";
 import { DEPLOY_STEPS, didStep } from "./trial.mjs";
@@ -82,8 +89,10 @@ export function parseRegistry(text) {
 		else if (owner.has(flag.issue)) wrong.push(`it shares issue #${flag.issue} with ${owner.get(flag.issue)}; each flag needs its own, because /flag commands are written there`);
 		else owner.set(flag.issue, name);
 		if (typeof flag?.try !== "string" || !URL.canParse(flag.try) || !/^https?:/.test(flag.try)) wrong.push('"try" must be the production address where a tester sees it');
+		if (flag?.shows !== undefined && (typeof flag.shows !== "string" || flag.shows.trim().length < 4)) wrong.push('"shows" must be a piece of the page, at least 4 characters, that only the new version has');
+		if (flag?.files !== undefined && !(Array.isArray(flag.files) && flag.files.every((f) => typeof f === "string" && /^\/[^/]/.test(f)))) wrong.push('"files" must be a list of paths, for example ["/en/checkout-v2/"]');
 		if (wrong.length > 0) errors.push(...wrong.map((w) => `flag ${name}: ${w}`));
-		else flags[name] = { what: flag.what.trim(), issue: flag.issue, try: flag.try };
+		else flags[name] = { what: flag.what.trim(), issue: flag.issue, try: flag.try, ...(flag.shows && { shows: flag.shows.trim() }), ...(flag.files?.length && { files: flag.files }) };
 	}
 	return { flags, errors };
 }
@@ -214,12 +223,28 @@ export function reminder(state, { name, today }) {
 	return null;
 }
 
+/**
+ * What to say when a stranger sees a feature that is off for users, or no longer does. `last` is the key of what
+ * was said before, so the same is not said twice.
+ */
+export function openness(name, { expect, asked, open, why }, last) {
+	if (why || expect !== "hidden") return null; // nobody knows, or it is meant to be seen
+	const key = open.length > 0 ? `open-${createHash("sha256").update([...open].sort().join("\n")).digest("hex").slice(0, 12)}` : "open-none";
+	if (key === (last ?? "open-none")) return null;
+	if (open.length === 0) return { key, text: `\`${name}\` is hidden again. I asked for it signed out at ${asked} addresses, and none shows it.` };
+	const some = open.slice(0, 5).map((address) => `- <${address}>`).join("\n");
+	return {
+		key,
+		text: `**Everyone can see \`${name}\`, though it is off for users.** Signed out, I got it at:\n\n${some}${open.length > 5 ? `\n- and ${open.length - 5} more` : ""}\n\nThe flag is not asked there: a spelling of the address that the router hands on, a list of pages, or a check of the flag that is missing. Close it in a pull request with the line \`Flag: ${name}\`. I look again after each deploy, and once a day.\n\nIf users should see this text, then the old version has it too: choose another piece for \`shows\` in ${FILE}.`,
+	};
+}
+
 const mark = (what) => `<!-- cd-kit:flag ${what} -->`;
 /** What cd-kit already did on an issue: the last command it answered, and the notes it wrote. */
 export function readMarks(comments) {
 	const marks = comments.filter((c) => c.user?.login === SELF).flatMap((c) => [...String(c.body).matchAll(/<!-- cd-kit:flag (\S+) -->/g)].map((m) => m[1]));
 	const numbers = (prefix) => marks.filter((m) => m.startsWith(prefix)).flatMap((m) => m.slice(prefix.length).split(",").map(Number));
-	return { answered: Math.max(0, ...numbers("comment=")), prs: new Set(numbers("pr=")), notes: new Set(marks) };
+	return { answered: Math.max(0, ...numbers("comment=")), prs: new Set(numbers("pr=")), notes: new Set(marks), open: marks.findLast((m) => m.startsWith("open-")) };
 }
 
 // --- check ----------------------------------------------------------------------------
@@ -228,8 +253,9 @@ export function readMarks(comments) {
 export function problems({ pr, registry, before, issues, used, direct = [] }) {
 	const { flags, errors } = registry;
 	const found = [...errors];
-	for (const [name, { issue }] of Object.entries(flags)) {
+	for (const [name, { issue, shows }] of Object.entries(flags)) {
 		const state = issues.get(issue);
+		if (!shows) found.push(`flag ${name}: ${FILE} needs "shows", a piece of the page that only the new version has. With it cd-kit asks the production site whether strangers can see the feature`);
 		if (state !== "open") found.push(`flag ${name}: its issue #${issue} ${state ? "is closed. Reopen it: it stays open until the flag is out of the code" : "does not exist"}`);
 		if (!used(name)) found.push(`flag ${name}: no code reads it. Read it where the new behaviour starts, or remove it from ${FILE}`);
 		if (closes(pr.body).includes(issue)) found.push(`merging this would close #${issue}, the issue of flag ${name}. Write "Part of #${issue}": the test and the release happen there`);
@@ -390,19 +416,38 @@ async function runAll(env) {
 
 		const stage = stageOf(state, today);
 		if (stage) await setLabel(flag.issue, stage);
-		return { stage, who: whoHasIt(state), changed: state.changed };
+		return { stage, who: whoHasIt(state), changed: state.changed, expect: expected(state), open: done.open };
 	};
 
 	const rows = [];
 	const features = [];
+	const toLook = [];
 	const first = Number(env.ISSUE);
 	for (const [name, flag] of Object.entries(flags).sort(([, a], [, b]) => (b.issue === first) - (a.issue === first))) {
 		try {
 			const now = await one(name, flag);
 			rows.push(`| \`${name}\` | #${flag.issue} | ${now.who} | ${now.stage ? STAGES[now.stage][0].slice(6) : "changed by hand"} |`);
 			features.push({ name, ...flag, changed: now.changed });
+			if (env.LOOK) toLook.push({ feature: features.at(-1), flag, ...now });
 		} catch (error) {
 			features.push({ name, ...flag });
+			failures.push(`flag ${name}: ${message(error)}`);
+		}
+	}
+
+	// Last, when every flag is as it should be: does the site agree?
+	for (const { feature, flag, expect, open } of toLook) {
+		const { name } = feature;
+		try {
+			const seen = await look(flag, { expect, visit: stranger, again: Number(env.LOOK) });
+			feature.seen = { at: Date.now(), ...seen };
+			const said = openness(name, seen, open);
+			if (said) await post(flag.issue, `${mark(said.key)}\n${said.text}`);
+			if (seen.why) console.log(`::warning title=Feature flags::flag ${name}: could not see whether strangers get it: ${seen.why}`);
+			if (seen.shown === false) console.log(`::warning title=Feature flags::flag ${name}: everyone has it, but ${flag.try} does not show "${flag.shows}"`);
+			if (seen.open.length > 0) failures.push(`flag ${name}: it is off for users, but everyone gets it at ${seen.open[0]}${seen.open.length > 1 ? ` and ${seen.open.length - 1} more` : ""}`);
+			if (seen.stored) failures.push(`flag ${name}: something changes the Cache-Control of ${flag.try} after withFeatures, so a browser may keep a page that depends on the flag`);
+		} catch (error) {
 			failures.push(`flag ${name}: ${message(error)}`);
 		}
 	}

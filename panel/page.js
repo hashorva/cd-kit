@@ -21,6 +21,17 @@ function put(text, filtering) {
 	return true;
 }
 
+/** The part of a page that comes later: what the site itself answers. Without it, the page is still whole. */
+async function load() {
+	const node = document.querySelector("[data-load]");
+	if (!node) return;
+	const answer = await fetch(node.dataset.load).then((response) => response.text()).catch(() => "");
+	const fresh = parts(new DOMParser().parseFromString(answer, "text/html")).get("proof");
+	if (fresh) node.replaceWith(document.adoptNode(fresh));
+	else node.textContent = "The site could not be asked. Update asks again.";
+}
+load();
+
 async function go(url, { body, keep, filtering, fresh, quiet } = {}) {
 	const turn = ++latest;
 	try {
@@ -30,6 +41,7 @@ async function go(url, { body, keep, filtering, fresh, quiet } = {}) {
 		if (turn !== latest) return;
 		if (!put(text, filtering)) throw new Error("not this page");
 		tellTime();
+		if (!filtering) load();
 		if (!body) history[keep ? "replaceState" : "pushState"](null, "", url);
 		if (!body && !keep) scrollTo(0, 0);
 	} catch {

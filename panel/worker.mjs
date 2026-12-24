@@ -10,8 +10,9 @@
 import { chosenFeatures, COOKIE } from "../app/features.ts";
 import { flagship } from "../scripts/flagship.mjs";
 import { live } from "./live.mjs";
-import { locked, readView } from "./model.mjs";
-import { document, message, one, TABS, view } from "./views.mjs";
+import { called, locked, readView } from "./model.mjs";
+import { proof } from "./proof.mjs";
+import { document, message, one, proven, TABS, view } from "./views.mjs";
 
 /** Days a choice lasts, so that nobody forgets they see something users don't. */
 const DAYS = 7;
@@ -50,7 +51,7 @@ function answer(body, status, headers = {}) {
 	});
 }
 
-export async function handle(request, env, ctx, saved, assets, { now = Date.now(), engine = flagship(env, PATIENCE), memo = MEMO } = {}) {
+export async function handle(request, env, ctx, saved, assets, { now = Date.now(), engine = flagship(env, PATIENCE), memo = MEMO, get } = {}) {
 	const say = (status, title, text, back) => answer(document(title, message(title, text, back), assets), status);
 	// Closed until Cloudflare Access stands in front of it.
 	if (!ctx.access) return say(403, "This page is not open yet", "It works only behind Cloudflare Access. In the Cloudflare dashboard, open Workers & Pages, this Worker, then Access, and choose who may sign in.");
@@ -93,7 +94,14 @@ export async function handle(request, env, ctx, saved, assets, { now = Date.now(
 		view: readView(url.searchParams),
 	};
 	if (Object.hasOwn(TABS, url.pathname)) return answer(document(`${TABS[url.pathname]} of ${data.domain}`, view(page), assets, page), 200);
-	const feature = data.features.find((f) => url.pathname === `/f/${encodeURIComponent(f.name)}`);
-	if (feature) return answer(document(`${feature.name}, ${data.domain}`, one(feature, { ...page, view: readView(new URLSearchParams()) }), assets, page), 200);
+	const at = (rest) => (f) => url.pathname === `/f/${encodeURIComponent(f.name)}${rest}`;
+	// Apart from the page, so that a slow site does not keep it waiting.
+	const asked = data.features.find(at("/proof"));
+	if (asked && !asked.planned) {
+		const answers = asked.shows && !asked.away ? await proof(asked, { cookie: `${COOKIE}=${await sign([asked.name], key, now)}`, domain: data.domain, get }) : null;
+		return answer(document(`${asked.name}, ${data.domain}`, message(asked.name, proven(asked, answers), true), assets), 200);
+	}
+	const feature = data.features.find(at(""));
+	if (feature) return answer(document(`${called(feature)}, ${data.domain}`, one(feature, { ...page, view: readView(new URLSearchParams()) }), assets, page), 200);
 	return say(404, "Not found", "There is no such feature or page here. Its flag may have been removed.", true);
 }

@@ -91,7 +91,7 @@ export function render(name, template, ref, branch, installed) {
   let text = template.replaceAll("__CD_KIT_REF__", ref).replaceAll("__BRANCH__", branch);
   // The one part of a file that a repository edits: the workflows cd-notify.yml watches.
   const watched = name === "cd-notify.yml" && installed.match(/^ {4}workflows:[\s\S]*?(?=\n {4}types:)/m);
-  if (watched) text = text.replace('    workflows: ["cd"]', () => watched[0]);
+  if (watched) text = text.replace(/^ {4}workflows: \[.*\]$/m, () => watched[0]);
   return text;
 }
 
@@ -416,10 +416,11 @@ export function diagnose(s, { runsOn = null, now = Date.now() } = {}) {
         else problem("CD_FLAGS_PANEL is set without CD_FLAGS_READ_TOKEN, so the features page is not deployed", [`gh secret set CD_FLAGS_READ_TOKEN --env production -R ${s.repo}`, "A token for the Flagship app with Flagship App Read alone, and Account Analytics Read for its numbers"]);
       });
     }
+    if (s.files["cd-flags.yml"] && !s.files["cd-notify.yml"]?.match(/^ {4}workflows:[\s\S]*?(?=\n {4}types:)/m)?.[0].includes("cd-flags")) advice("nobody is told when a run of cd-flags fails, for example because strangers can see a hidden feature", "Install with --notify, and list cd-flags in cd-notify.yml (README, notify-failure.yml)");
     using("the last run of the feature flags", s.flagRuns, ({ workflow_runs: all }) => {
       const last = all.find((r) => r.event !== "pull_request" && r.status === "completed" && !["skipped", "cancelled"].includes(r.conclusion));
       if (last?.conclusion === "success") ok("the feature flags reach Flagship");
-      else if (last) problem(`the last run of cd-flags ended as ${last.conclusion}`, [last.html_url, "Its log says why: a missing setting, or a token without Flagship App Read and Flagship App Write"]);
+      else if (last) problem(`the last run of cd-flags ended as ${last.conclusion}`, [last.html_url, "Its log says why: a hidden feature that strangers can see, a missing setting, or a token without Flagship App Read and Flagship App Write"]);
     });
   } else if (s.files["cd-flags.yml"]) {
     using("whether the feature flags are on", s.variables, () => advice("cd-flags.yml is installed but CD_FLAGS is not true, so it does nothing", setVariable("CD_FLAGS", "true")));

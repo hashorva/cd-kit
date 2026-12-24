@@ -6,6 +6,9 @@
 // Its private key is made here once, when the Worker has none, and goes to Cloudflare as a secret with the
 // deploy. It is kept nowhere else: delete the Worker, and the next run makes a new one.
 //
+//   build  (or nothing) prepares it
+//   visit  asks whether it is up, and closed to strangers. Needs PANEL and GITHUB_REPOSITORY only
+//
 // Env: PANEL (its address), FEATURES (the file flags.mjs wrote), OUT (a directory), GITHUB_REPOSITORY,
 //      CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN, FLAGS_APP, FLAGS_READ_TOKEN, CLOUDFLARE_API_URL (tests).
 
@@ -35,7 +38,7 @@ export function content({ host, domain }, data) {
 		const { hostname } = new URL(address);
 		return hostname !== domain && !hostname.endsWith(`.${domain}`);
 	};
-	return { ...data, host, domain, features: data.features.map((f) => ({ ...f, away: away(f.try) })) };
+	return { ...data, host, domain, features: data.features.map((f) => (f.planned ? f : { ...f, away: away(f.try) })) };
 }
 
 /** What Cloudflare has at this path of the account's Workers, or null. */
@@ -90,6 +93,8 @@ export default { fetch: (request, env, ctx) => handle(request, env, ctx, data, a
 		name,
 		main: "index.mjs",
 		compatibility_date: "2026-12-01",
+		// It visits the site as a browser does. Without this, an address of the same zone goes past the Worker there.
+		compatibility_flags: ["global_fetch_strictly_public"],
 		// Its own address is the only way in, so nothing goes around Cloudflare Access.
 		workers_dev: false,
 		preview_urls: false,
@@ -108,8 +113,41 @@ export default { fetch: (request, env, ctx) => handle(request, env, ctx, data, a
 	console.log(`${name}: ${data.features.length} feature(s), at https://${place.host}`);
 }
 
+/**
+ * Is the page up, and closed to strangers? Asked after every run, so at least once a day. A new address needs a
+ * few minutes until it answers.
+ */
+export async function visit(env, { get = fetch, attempts = 8, delayMs = 15_000 } = {}) {
+	const { host } = address(env.PANEL);
+	const url = `https://${host}/`;
+	let why = "";
+	for (let i = 0; i < attempts; i++) {
+		if (i > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
+		try {
+			const response = await get(url, { redirect: "manual", headers: { "user-agent": "cd-kit" }, signal: AbortSignal.timeout(10_000) });
+			const to = response.headers.get("location") ?? "";
+			if (response.status >= 300 && response.status < 400 && /\/cdn-cgi\/access\//.test(to)) return `${url} is up, and asks who you are`;
+			if (response.status === 401) return `${url} is up, and asks who you are`;
+			if (response.status === 403) {
+				if (!/only behind Cloudflare Access/.test(await response.text())) return `${url} is up, and refuses strangers`;
+				console.log(`::warning title=Features page::Nobody can open ${url} yet: Cloudflare Access is not in front of it. In the Cloudflare dashboard, open Workers & Pages, ${workerName(env.GITHUB_REPOSITORY)}, then Access, and choose who may sign in`);
+				return `${url} is up, and closed to everybody`;
+			}
+			if (response.status === 200) throw Object.assign(new Error(`${url} is open to everybody: it answers without a sign-in. Put Cloudflare Access in front of it`), { final: true });
+			why = `it answers ${response.status}${to && `, to ${to.split("?")[0]}`}`;
+		} catch (error) {
+			if (error.final) throw error;
+			why = message(error);
+		}
+	}
+	throw new Error(`${url} does not work: ${why}`);
+}
+
+const COMMANDS = { build, visit };
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-	build(process.env).catch((error) => {
+	const command = COMMANDS[process.argv[2] ?? "build"];
+	Promise.resolve(command(process.env)).then((said) => said && console.log(said)).catch((error) => {
 		console.log(`::error title=Features page::${message(error)}`);
 		process.exitCode = 1;
 	});
