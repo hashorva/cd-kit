@@ -1018,7 +1018,7 @@ flowchart TD
   strangers -- yes --> leak("alarm: the run fails, the issue of the feature<br/>and a ci-red issue name the addresses")
   leak -- "same Flag line" --> fix
   strangers -- "no, and again every day" --> ask("cd-kit comments on the issue:<br/>ready to test in production, at this address")
-  ask --> own("features page, behind Cloudflare Access:<br/>who has it, asked from Flagship each time,<br/>its pull requests, milestone and what it waits for,<br/>and a switch: on for me, in this browser only")
+  ask --> own("features page, behind Cloudflare Access:<br/>who has it, asked from Flagship each time,<br/>its pull requests, milestone and what it waits for,<br/>and a switch: on for me, in this browser only.<br/>Each run checks that it is up, and closed to strangers")
   change(["the type, a label, milestone, person or<br/>the state of the issue changes"]) -. "cd-kit reads it again" .-> own
   own --> try{"a person tries it<br/>on the production site"}
   try -- "/flag broken" --> broken("off for users;<br/>a person can still turn it on for themselves")
@@ -1125,7 +1125,7 @@ The page also shows what each feature belongs to. That part comes from GitHub: c
 
 Filter by words, stage, label, milestone and epic, group by stage, epic or milestone. The filters are in the address, so a view can be sent to a colleague. Four numbers stand at the top: what waits for a test and since when, what is in production without users (inventory, ch. 2, "Lean and Software Development"), the days from merge to everyone, and how often new versions were shown.
 
-The features page is a small Worker that cd-kit deploys. It keeps your choice for seven days in a cookie of the whole domain and signs it, so nobody can make one for themselves. **It is watched too:** each run ends with a visit to the page, signed out. If it is down, or open to everybody, the run fails and an issue opens. It cannot release anything, because its token can only read, and [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/) decides who gets in. The book describes the cookie, and asks that a product owner can do this without a terminal (ch. 11, "Feature Toggle Activation Strategies").
+The features page is a small Worker that cd-kit deploys. It keeps your choice for seven days in a cookie of the whole domain and signs it, so nobody can make one for themselves. **It is watched too:** from the first flag on, each run ends with a visit to the page, signed out. If it is down, or open to everybody, the run fails and an issue opens. It cannot release anything, because its token can only read, and [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/) decides who gets in. The book describes the cookie, and asks that a product owner can do this without a terminal (ch. 11, "Feature Toggle Activation Strategies").
 
 A feature that only shows for signed-in accounts can also be tested with a mark on the account: pass `tester: true` to Flagship for it. Only your team may set that mark, so it does not belong in a profile that users edit.
 

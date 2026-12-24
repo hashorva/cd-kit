@@ -215,9 +215,16 @@ jobs:
           node .cd-kit/scripts/panel.mjs build
           "$TOOLS/node_modules/.bin/wrangler" deploy --config "$OUT/wrangler.json" --secrets-file "$OUT/secrets.json"
 
-      # After every run, so at least once a day, and also when this one deployed nothing.
+      # After every run, so at least once a day, and also when this one deployed nothing. Only a
+      # repository without flags and without their settings never had a page.
       - name: Is the features page up, and closed to strangers?
         if: ${{ !cancelled() && inputs.panel != '' }}
         env:
           PANEL: ${{ inputs.panel }}
-        run: node .cd-kit/scripts/panel.mjs visit
+          FEATURES: ${{ runner.temp }}/features.json
+        run: |
+          if [ ! -e "$FEATURES" ] && [ ! -e repo/flags.json ]; then
+            echo "No flags yet, so there is no features page to visit."
+            exit 0
+          fi
+          node .cd-kit/scripts/panel.mjs visit
