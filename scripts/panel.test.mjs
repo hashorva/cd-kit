@@ -1,5 +1,5 @@
-// The features page: who may use it, the cookie it makes and app/features.ts reads, and what panel.mjs
-// prepares for the deploy. What it shows is in panel/page.test.mjs. Run: node --test scripts/panel.test.mjs
+// The features page: who may use it, what its buttons do, the cookie that app/features.ts reads, and what
+// panel.mjs prepares for the deploy. What it shows is in panel/page.test.mjs. Run: node --test scripts/panel.test.mjs
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -9,55 +9,53 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { chosenFeatures, COOKIE, withFeatures } from "../app/features.ts";
-import { audience, locked } from "../panel/model.mjs";
+import { COOKIE, testerId, withFeatures } from "../app/features.ts";
 import { proof } from "../panel/proof.mjs";
-import { backTo, handle, sign } from "../panel/worker.mjs";
+import { backTo, handle } from "../panel/worker.mjs";
+import { untouched } from "./flag-rules.mjs";
 import { address, build, content, visit as visitPage, workerName } from "./panel.mjs";
 
 const NOW = Date.parse("2026-12-24T10:00:00Z");
-const newKey = async () => crypto.subtle.exportKey("jwk", (await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"])).privateKey);
-const KEY = await newKey();
-const feature = (name, change) => ({ name, what: `What ${name} does`, issue: 12, try: `https://example.com/${name}`, users: 0, disabled: false, marked: true, stage: "test", ...change });
+const ME = "0f8e2a1c-1111-4222-8333-944455556666";
+const OTHER = "9d7c6b5a-1111-4222-8333-944455556666";
+const feature = (name, change) => ({ name, what: `What ${name} does`, issue: 12, try: `https://example.com/${name}`, ...change });
 const data = (features = [feature("checkout"), feature("hero")]) => content(address("features.example.com"), { repository: "o/r", at: NOW, missing: [], features });
-/** Flagship with these features' flags. `failed` means that it has none. */
-const engine = (features) => ({
-	list: async () => features.filter((f) => !f.failed).map((f) => ({ key: f.name, users: f.users, disabled: f.disabled, marked: f.marked, testers: [], meta: { verdict: "test", since: "2026-12-20" } })),
-	history: async () => ({ states: [], whole: true }),
-	usage: async () => ({}),
-});
+const flag = (key, change) => ({ ...untouched(key), changed: "2026-12-20T09:00:00Z", ...change });
+/** Flagship with these flags, and what the page changed in it. A click works on what is there, once. */
+const engine = (...flags) => {
+	const now = new Map(flags.map((f) => [f.key, f]));
+	const changes = [];
+	return {
+		changes, now,
+		list: async () => [...now.values()],
+		history: async () => ({ states: [], whole: true }),
+		usage: async () => ({}),
+		change: async (key, { edit }, given) => {
+			const state = now.get(key) ?? untouched(key);
+			now.set(key, { ...state, ...edit(state), changed: new Date(NOW).toISOString() });
+			changes.push([key, given.issue]);
+		},
+	};
+};
+const OK = { verdict: "ok", verdict_at: "2026-12-20T09:00:00Z" };
 const ASSETS = { style: "body{}", script: "// the script", version: "v1" };
 const ask = (cookie) => new Request("https://example.com/", { headers: cookie ? { cookie } : {} });
-const chosen = async (cookie, key = KEY.x, now = NOW) => [...(await chosenFeatures(ask(cookie), key, now))];
+const asTester = (id) => `a=b; ${COOKIE}=${id}; c=d`;
 
 // --- the cookie -------------------------------------------------------------------------
 
-test("what the page signs, the application reads", async () => {
-	const value = await sign(["checkout", "new_hero-2"], KEY, NOW);
-	assert.match(value, /^[A-Za-z0-9._-]+$/, "nothing a cookie cannot hold");
-	assert.deepEqual(await chosen(`a=b; ${COOKIE}=${value}; c=d`), ["checkout", "new_hero-2"]);
-	assert.deepEqual(await chosen(`${COOKIE}=broken; ${COOKIE}=${value}`), ["checkout", "new_hero-2"], "a second cookie of that name does not hide it");
-});
-
-test("nobody else can make one, and it ends", async () => {
-	const value = await sign(["checkout"], KEY, NOW);
-	const other = await sign(["checkout"], await newKey(), NOW);
-	const signature = value.split(".").at(-1);
-	for (const wrong of ["", "x", "..", value.replace("checkout", "credits"), value.replace(/^\d+/, "99999999999"), value.replace(".checkout", ".checkout.credits"), `${value.slice(0, -4)}AAAA`, `99999999999.checkout.${signature}`, "99999999999.checkout.", other]) {
-		assert.deepEqual(await chosen(`${COOKIE}=${wrong}`), [], wrong);
-	}
-	assert.deepEqual(await chosen(`${COOKIE}=${value}`, "not a key"), []);
-	assert.deepEqual(await chosen(`${COOKIE}=${value}`, KEY.x, NOW + 6.9 * 86_400_000), ["checkout"]);
-	assert.deepEqual(await chosen(`${COOKIE}=${value}`, KEY.x, NOW + 7 * 86_400_000), []);
-	assert.deepEqual(await chosen(""), []);
+test("the cookie names a browser, and anything else in it is nobody", () => {
+	assert.equal(testerId(ask(asTester(ME))), ME);
+	assert.equal(testerId(ask(`${COOKIE}=broken; ${COOKIE}=${ME}`)), ME, "a second cookie of that name does not hide it");
+	for (const cookie of ["", COOKIE, `${COOKIE}=`, `${COOKIE}=x`, `${COOKIE}=${ME}x`, `${COOKIE}=${ME.toUpperCase()}`, `x${COOKIE}=${ME}`]) assert.equal(testerId(ask(cookie)), "", cookie);
 });
 
 /** A page of an application. It wants to be in every cache, and says which flags it asked. */
 const CACHED = { "cache-control": "public, max-age=60", "cdn-cache-control": "max-age=60", "cloudflare-cdn-cache-control": "max-age=60", "surrogate-control": "max-age=60", etag: "x" };
 const app = async (names, { flags, cookie = "", status = 201, late } = {}) => {
 	const asked = [];
-	flags ??= { getBooleanValue: async (name, fallback, context) => (asked.push([name, fallback, context]), context.tester) };
-	const response = await withFeatures(ask(cookie), { flags: flags === "none" ? undefined : flags, publicKey: KEY.x }, async (isOn) => {
+	flags ??= { getBooleanValue: async (name, fallback, context) => (asked.push([name, fallback, context]), name === "checkout" && context.tester === ME) };
+	const response = await withFeatures(ask(cookie), { flags: flags === "none" ? undefined : flags }, async (isOn) => {
 		const on = [];
 		for (const name of names) if (await isOn(name, "v1")) on.push(name);
 		late?.(isOn);
@@ -70,10 +68,11 @@ const app = async (names, { flags, cookie = "", status = 201, late } = {}) => {
 /** Cache-Control and CDN-Cache-Control. The second stays when something later rewrites the first. */
 const NEVER = ["private, no-store", "no-store"];
 
-test("the application asks Flagship as a tester only for what was chosen, and no answer means off", async () => {
-	const cookie = `${COOKIE}=${await sign(["checkout"], KEY, Date.now())}`;
+test("the application tells Flagship who asks, and no answer means off", async () => {
+	const cookie = asTester(ME);
 	const { asked, text } = await app(["checkout", "hero"], { cookie });
-	assert.deepEqual(asked, [["checkout", false, { tester: true, targetingKey: "v1" }], ["hero", false, { tester: false, targetingKey: "v1" }]]);
+	assert.deepEqual(asked, [["checkout", false, { tester: ME, targetingKey: "v1" }], ["hero", false, { tester: ME, targetingKey: "v1" }]]);
+	assert.deepEqual((await app(["checkout"])).asked, [["checkout", false, { tester: "", targetingKey: "v1" }]]);
 	assert.equal(text, "checkout");
 	for (const flags of [{ getBooleanValue: async () => { throw new Error("down"); } }, "none"]) {
 		const { text: nothing, cache } = await app(["checkout"], { cookie, flags });
@@ -84,7 +83,7 @@ test("the application asks Flagship as a tester only for what was chosen, and no
 test("a page that depends on a flag is never cached, whoever it is for", async () => {
 	const everyone = { getBooleanValue: async () => true };
 	const nobody = { getBooleanValue: async () => false };
-	const cookie = `${COOKIE}=${await sign(["checkout"], KEY, Date.now())}`;
+	const cookie = asTester(ME);
 	for (const [who, options] of [["a tester", { cookie }], ["a user without it", {}], ["a user of the 10%", { flags: everyone }], ["a user, before its release", { flags: nobody }]]) {
 		const { cache, headers, status } = await app(["checkout"], options);
 		assert.deepEqual([cache, headers.etag, status], [NEVER, "x", 201], who);
@@ -93,7 +92,7 @@ test("a page that depends on a flag is never cached, whoever it is for", async (
 });
 
 test("a page that asks for no flag keeps its cache, also for a tester", async () => {
-	const { headers, asked } = await app([], { cookie: `${COOKIE}=${await sign(["checkout"], KEY, Date.now())}` });
+	const { headers, asked } = await app([], { cookie: asTester(ME) });
 	assert.deepEqual([asked, headers["cache-control"], headers["cdn-cache-control"]], [[], "public, max-age=60", "max-age=60"]);
 });
 
@@ -111,25 +110,28 @@ test("whoever asks first when the page has already left gets the old version", a
 });
 
 test("an error of the application stays its own", async () => {
-	await assert.rejects(withFeatures(ask(""), { flags: undefined, publicKey: KEY.x }, () => { throw new Error("mine"); }), /mine/);
+	await assert.rejects(withFeatures(ask(""), { flags: undefined }, () => { throw new Error("mine"); }), /mine/);
 });
 
 // --- the page ---------------------------------------------------------------------------
 
-const visit = async ({ form, cookie, origin = "https://features.example.com", access = {}, path = "/", method, features, headers, memo = {}, ask = engine(data(features).features), get } = {}) => {
+const ACCESS = { getIdentity: async () => ({ email: "zoe@example.com" }) };
+const visit = async ({ form, id, cookie = id && asTester(id), origin = "https://features.example.com", access = ACCESS, path = "/", method, features, headers, memo = {}, ask = engine(), get, now = NOW } = {}) => {
 	const response = await handle(new Request(`https://features.example.com${path}`, {
 		method: method ?? (form ? "POST" : "GET"),
 		headers: { ...headers, ...(cookie && { cookie }), ...(form && origin && { origin }) },
 		body: form && new URLSearchParams(form),
-	}), { SIGNING_KEY: JSON.stringify(KEY) }, { access }, data(features), ASSETS, { now: NOW, engine: ask, memo, get });
+	}), {}, { access }, data(features), ASSETS, { now, engine: ask, memo, get });
 	const set = response.headers.get("set-cookie");
-	return { response, set, cookie: set?.split(";")[0], text: await response.text() };
+	return { response, status: response.status, set, id: set?.match(/^[^=]+=([^;]*)/)[1], text: await response.text() };
 };
-const on = (name) => ({ feature: name, on: "yes" });
+const click = (what, more) => ({ feature: "checkout", do: what, ...more });
 
 test("without Cloudflare Access it shows nothing and does nothing", async () => {
-	for (const form of [undefined, on("checkout")]) {
-		const { response, set, text } = await visit({ access: null, form });
+	for (const form of [undefined, click("on"), click("release", { users: 100, sure: "yes" })]) {
+		const flags = engine(flag("checkout", { meta: OK }));
+		const { response, set, text } = await visit({ access: null, form, ask: flags });
+		assert.deepEqual(flags.changes, []);
 		assert.equal(response.status, 403);
 		assert.equal(set, null);
 		assert.doesNotMatch(text, /checkout|example\.com/);
@@ -138,62 +140,142 @@ test("without Cloudflare Access it shows nothing and does nothing", async () => 
 });
 
 test("a feature is turned on for one browser, beside another, and off again", async () => {
-	assert.equal((await visit()).text.match(/role="switch" aria-checked="false"/g).length, 2);
-	assert.match((await visit()).text, /You see <b>the public version<\/b> of example\.com/);
-	const first = await visit({ form: on("checkout") });
-	assert.equal(first.response.status, 303);
-	assert.match(first.set, /; Domain=example\.com; Path=\/; Max-Age=604800; Secure; HttpOnly; SameSite=Lax$/);
-	assert.deepEqual(await chosen(first.cookie), ["checkout"]);
-	const second = await visit({ form: on("hero"), cookie: first.cookie });
-	assert.deepEqual(await chosen(second.cookie), ["checkout", "hero"]);
-	const { text } = await visit({ cookie: second.cookie });
-	assert.match(text, /On in this browser only:<\/b> <a [^>]*>checkout<\/a>, <a [^>]*>hero<\/a>/);
-	assert.match(text, /Until 31 December/);
+	const flags = engine(flag("hero", { testers: [OTHER] }));
+	const first = await visit({ ask: flags });
+	assert.equal(first.text.match(/role="switch" aria-checked="false"/g).length, 2);
+	assert.match(first.text, /You see <b>the public version<\/b> of example\.com/);
+	assert.match(first.set, /^__Secure-cd_tester=[0-9a-f-]{36}; Domain=example\.com; Path=\/; Max-Age=2592000; Secure; HttpOnly; SameSite=Lax$/);
+	const { id } = first;
+	const on = await visit({ ask: flags, id, form: click("on") });
+	assert.deepEqual([on.status, on.id, flags.now.get("checkout").testers, flags.changes], [303, id, [id], [["checkout", 12]]], "and the first click makes the flag");
+	await visit({ ask: flags, id, form: { feature: "hero", do: "on" } });
+	assert.deepEqual(flags.now.get("hero").testers, [OTHER, id]);
+	const { text, set } = await visit({ ask: flags, id });
+	assert.equal(set, null, "it has its ID already");
+	assert.match(text, /On in this browser only:<\/b> <a [^>]*>checkout<\/a> \(on its way\), <a [^>]*>hero<\/a> \(on its way\)/);
 	assert.equal(text.match(/role="switch" aria-checked="true"/g).length, 2);
-	const third = await visit({ form: { feature: "checkout", on: "" }, cookie: second.cookie });
-	assert.deepEqual(await chosen(third.cookie), ["hero"]);
-	const last = await visit({ form: { feature: "hero", on: "" }, cookie: third.cookie });
-	assert.match(last.set, new RegExp(`^${COOKIE}=; .*Max-Age=0`));
+	assert.doesNotMatch(text, new RegExp(`${id}|${OTHER}`), "an ID is as good as a password");
+	assert.doesNotMatch((await visit({ ask: flags, id, now: NOW + 61_000 })).text, /on its way|data-arrives/);
+	const off = await visit({ ask: flags, id, form: { feature: "hero", do: "off" } });
+	assert.deepEqual([off.set, flags.now.get("hero").testers, flags.now.get("checkout").testers], [null, [OTHER], [id]]);
+	const nobody = await visit({ ask: flags, form: click("on"), cookie: `${COOKIE}=chosen-by-hand` });
+	assert.match(nobody.id, /^[0-9a-f-]{36}$/, "an ID is never one that somebody chose");
+	assert.ok(flags.now.get("checkout").testers.includes(nobody.id));
 });
 
-test("a switch leads back to the same view, and never to another site", async () => {
-	const { response } = await visit({ form: { ...on("checkout"), back: "/?stage=test&q=a%20b" } });
-	assert.equal(response.headers.get("location"), "/?stage=test&q=a%20b");
+test("one button brings the public version back, at once and without touching a flag", async () => {
+	const flags = engine(flag("checkout", { testers: [ME] }));
+	const { set, status } = await visit({ ask: flags, id: ME, form: { do: "public" } });
+	assert.deepEqual([status, flags.changes], [303, []]);
+	assert.match(set, new RegExp(`^${COOKIE}=; Domain=example\\.com; .*Max-Age=0`));
+	const down = { ...flags, list: async () => { throw new Error("HTTP 503"); } };
+	assert.match((await visit({ ask: down, id: ME, form: { do: "public" } })).set, /Max-Age=0/, "also when Flagship is silent");
+});
+
+test("released only after it was tried, and only after a yes; off without a question", async () => {
+	const flags = engine();
+	const decide = (what, more) => visit({ ask: flags, id: ME, form: click(what, more) });
+	const early = await decide("release", { users: 10, sure: "yes" });
+	assert.equal(early.status, 409);
+	assert.match(early.text, /Nothing was changed[\s\S]*press “It works”/);
+	assert.equal((await decide("ok")).status, 303);
+	assert.deepEqual([flags.now.get("checkout").meta.by, flags.now.get("checkout").meta.verdict], ["zoe@example.com", "ok"]);
+	const question = await decide("release", { users: 10, back: "/f/checkout" });
+	assert.equal(question.status, 200);
+	assert.match(question.text, /<h1>Release checkout to 10% of users\?<\/h1>[\s\S]*name="users" value="10"[\s\S]*name="sure" value="yes"[\s\S]*href="\/f\/checkout">Not now/);
+	assert.equal(flags.now.get("checkout").users, 0, "a question changes nothing");
+	assert.equal((await decide("release", { users: 10, sure: "yes" })).status, 303);
+	assert.match((await decide("release", { users: 100 })).text, /Release checkout to everyone\?[\s\S]*Every visitor of example\.com/);
+	await decide("release", { users: 100, sure: "yes" });
+	assert.equal(flags.now.get("checkout").users, 100);
+	assert.equal((await decide("release", { users: 50 })).status, 303, "fewer users: no question");
+	assert.equal(flags.now.get("checkout").users, 50);
+	assert.equal((await decide("broken", { note: "it crashes" })).status, 303);
+	assert.deepEqual([flags.now.get("checkout").users, flags.now.get("checkout").meta.note], [0, "it crashes"]);
+	await decide("ok");
+	await decide("release", { users: 5, sure: "yes" });
+	assert.equal((await decide("hide")).status, 303);
+	assert.equal(flags.now.get("checkout").users, 0);
+});
+
+test("a verdict about an older version releases nothing", async () => {
+	const features = [feature("checkout", { prs: [{ number: 7, state: "merged", flagged: true, at: "2026-12-21T09:00:00Z" }, { number: 9, state: "merged", at: "2026-12-23T09:00:00Z" }] })];
+	const flags = engine(flag("checkout", { meta: OK }));
+	const form = click("release", { users: 10, sure: "yes" });
+	assert.equal((await visit({ features, ask: flags, form })).status, 409);
+	assert.match((await visit({ features, ask: flags, path: "/f/checkout" })).text, /Its code last changed on 21 December/);
+	await visit({ features, ask: flags, form: click("ok") });
+	assert.equal((await visit({ features, ask: flags, form })).status, 303);
+});
+
+test("a decision has a name, and without one nothing is decided", async () => {
+	for (const getIdentity of [async () => null, async () => ({}), async () => { throw new Error("down"); }]) {
+		const flags = engine(flag("checkout", { meta: OK, users: 10 }));
+		for (const form of [click("ok"), click("release", { users: 100, sure: "yes" })]) assert.equal((await visit({ access: { getIdentity }, ask: flags, form })).status, 403);
+		assert.deepEqual(flags.changes, []);
+		assert.equal((await visit({ access: { getIdentity }, ask: flags, form: click("on") })).status, 303, "a tester only changes what they see");
+	}
+});
+
+test("an action, a feature or a share that this page does not have changes nothing", async () => {
+	const features = [feature("checkout"), feature("elsewhere", { try: "https://example.org/x" }), { name: "#40", planned: true, issue: 40, title: "Gift cards", what: "" }];
+	const flags = engine(flag("checkout", { meta: OK }));
+	for (const form of [{ feature: "invented", do: "on" }, { feature: "#40", do: "on" }, { feature: "elsewhere", do: "on" }, { do: "on" }, { feature: "checkout" }, click("constructor"), click("write"), ...["", "7", "0", "101", "-5", "1e2x", "NaN"].map((users) => click("release", { users, sure: "yes" }))]) {
+		const { status, text, set } = await visit({ features, ask: flags, form });
+		assert.deepEqual([status, set], [400, null], JSON.stringify(form));
+		assert.match(text, /Nothing was changed/);
+	}
+	assert.deepEqual(flags.changes, []);
+});
+
+test("a click that Flagship refused is not shown as done", async () => {
+	const flags = { ...engine(flag("checkout", { users: 100 })), change: async () => { throw new Error("Flagship PUT /checkout: HTTP 503"); } };
+	const { status, text, set } = await visit({ ask: flags, form: click("hide") });
+	assert.deepEqual([status, set], [502, null]);
+	assert.match(text, /It may not have changed[\s\S]*HTTP 503[\s\S]*switch the flag off in the Cloudflare dashboard/);
+	const dashboard = engine(flag("checkout", { disabled: true }));
+	const refused = await visit({ ask: dashboard, form: click("on") });
+	assert.equal(refused.status, 409);
+	assert.match(refused.text, /switched off in the Cloudflare dashboard/);
+});
+
+test("a button leads back to the same view with the change in it, and never to another site", async () => {
+	const { response } = await visit({ form: click("on", { back: "/?stage=test&q=a%20b" }) });
+	assert.match(response.headers.get("location"), /^\/\?stage=test&q=a\+b&seen=\d{13}$/);
 	for (const back of ["https://evil.example/", "//evil.example/x", "/\\evil.example", "javascript:alert(1)", "http://features.example.com/", "http://[", null]) {
 		assert.equal(backTo(back, "https://features.example.com"), "/", String(back));
 	}
-	assert.equal((await visit({ form: on("checkout") })).response.headers.get("location"), "/");
+	// Another copy of the Worker answers, which kept what Flagship said before the click.
+	const memo = {};
+	const before = engine();
+	await visit({ memo, ask: before });
+	before.now.set("checkout", flag("checkout", { testers: [ME] }));
+	assert.match((await visit({ memo, ask: before, id: ME, now: NOW + 1000 })).text, /the public version<\/b> of/, "a few seconds old");
+	assert.match((await visit({ memo, ask: before, id: ME, path: `/?seen=${NOW + 500}`, now: NOW + 1000 })).text, /On in this browser only/);
+	// The same copy, in another tab that nobody sent there.
+	await visit({ memo, ask: before, id: ME, form: click("off"), now: NOW + 1000 });
+	assert.match((await visit({ memo, ask: before, id: ME, now: NOW + 2000 })).text, /the public version<\/b> of/, "the change shows everywhere at once");
 });
 
-test("one button brings the public version back", async () => {
-	const { cookie } = await visit({ form: on("checkout") });
-	const { set } = await visit({ form: { public: "yes" }, cookie });
-	assert.match(set, new RegExp(`^${COOKIE}=; .*Max-Age=0`));
-});
-
-test("only a feature that can be on for one browser is offered, and only that is accepted", async () => {
-	const features = [
-		feature("everyone", { users: 100, stage: "live" }),
-		feature("disabled", { disabled: true }),
-		feature("byhand", { users: null, marked: false }),
-		feature("unread", { failed: "Flagship has no flag of this name yet." }),
-		feature("elsewhere", { try: "https://example.org/x" }),
-		feature("part", { users: 10 }),
-	];
-	assert.deepEqual(data(features).features.map((f) => locked(f) === ""), [false, false, false, false, false, true]);
-	const { text } = await visit({ features });
-	assert.deepEqual(data(features).features.map(audience), ["everyone", "nobody", "unknown", "no users yet", "no users yet", "10% of users"]);
+test("only a feature that can be on for one browser is offered", async () => {
+	const features = ["everyone", "disabled", "byhand", "elsewhere", "part"].map((name) => feature(name, name === "elsewhere" ? { try: "https://example.org/x" } : {}));
+	const flags = engine(flag("everyone", { users: 100 }), flag("disabled", { disabled: true }), flag("byhand", { users: null }), flag("part", { users: 10 }));
+	const { text } = await visit({ features, ask: flags });
 	assert.equal(text.match(/role="switch"/g).length, 1);
 	assert.equal(text.match(/ on the site">Open/g).length, features.length);
-	for (const { name } of features.slice(0, 5)) assert.match((await visit({ features, form: on(name) })).set, /=; /, name);
-	assert.match((await visit({ features, form: on("invented") })).set, /=; /);
+	const shown = [...text.matchAll(/<span class="soft">(everyone|nobody|unknown|no users yet|\d+% of users)<\/span>/g)].map((m) => m[1]).sort();
+	assert.deepEqual(shown, ["10% of users", "everyone", "no users yet", "nobody", "unknown"]);
 });
 
 test("another site cannot send the form, and nothing a person writes becomes markup", async () => {
+	const flags = engine(flag("checkout", { meta: OK }));
 	for (const origin of ["https://evil.example", "https://example.com", "null", ""]) {
-		const { response, set } = await visit({ form: on("checkout"), origin });
-		assert.deepEqual([response.status, set], [403, null], origin);
+		for (const form of [click("on"), click("release", { users: 100, sure: "yes" }), { do: "public" }]) {
+			const { status, set } = await visit({ form, origin, ask: flags });
+			assert.deepEqual([status, set], [403, null], origin);
+		}
 	}
+	assert.deepEqual(flags.changes, []);
 	const { text, response } = await visit({ features: [feature("x", { what: `<script>alert(1)</script>"'&`, try: 'https://example.com/"><b>' })] });
 	assert.doesNotMatch(text, /<script>|"><b>/);
 	assert.match(text, /&#60;script&#62;alert\(1\)/);
@@ -201,79 +283,67 @@ test("another site cannot send the form, and nothing a person writes becomes mar
 	assert.equal(response.headers.get("cache-control"), "private, no-store");
 });
 
-test("other addresses and methods, and a cookie that would not fit", async () => {
+test("other addresses and methods", async () => {
 	for (const path of ["/x", "/f/", "/f/gone", "/f/checkout/x", "/toString"]) {
-		const { response, text } = await visit({ path });
-		assert.equal(response.status, 404, path);
-		assert.match(text, /<a href="\/">All features<\/a>/);
+		const { status, text } = await visit({ path });
+		assert.equal(status, 404, path);
+		assert.match(text, /<a class="button" href="\/">Back<\/a>/);
 	}
 	const script = await visit({ path: "/page.js?v1" });
 	assert.deepEqual([script.text, script.response.headers.get("content-type")], [ASSETS.script, "text/javascript; charset=utf-8"]);
-	assert.equal((await visit({ path: "/page.js", access: null })).response.status, 403);
-	assert.equal((await visit({ method: "DELETE" })).response.status, 405);
-	const many = Array.from({ length: 70 }, (_, i) => feature(`${"n".repeat(60)}${i}`));
-	const cookie = `${COOKIE}=${await sign(many.slice(1).map((f) => f.name), KEY, NOW)}`;
-	const { response, set } = await visit({ features: many, form: on(many[0].name), cookie });
-	assert.deepEqual([response.status, set], [400, null]);
+	assert.equal((await visit({ path: "/page.js", access: null })).status, 403);
+	assert.equal((await visit({ method: "DELETE" })).status, 405);
 });
 
 test("closed or refused, it asks Flagship nothing; Update and a hard reload ask again", async () => {
 	const asked = [];
-	const ask = { ...engine([feature("checkout")]), list: async () => (asked.push("list"), []) };
-	for (const refused of [{ access: null }, { method: "DELETE" }, { path: "/page.js" }, { form: on("checkout"), origin: "https://evil.example" }]) await visit({ ...refused, ask });
+	const flags = { ...engine(), list: async () => (asked.push("list"), []) };
+	for (const refused of [{ access: null }, { method: "DELETE" }, { path: "/page.js" }, { form: click("on"), origin: "https://evil.example" }, { form: click("nothing") }]) await visit({ ...refused, ask: flags });
 	assert.deepEqual(asked, []);
 	const memo = {};
-	await visit({ ask, memo });
-	await visit({ ask, memo, path: "/?q=c" });
+	await visit({ ask: flags, memo });
+	await visit({ ask: flags, memo, path: "/?q=c" });
 	assert.equal(asked.length, 1);
-	await visit({ ask, memo, headers: { "cache-control": "no-cache" } });
+	await visit({ ask: flags, memo, headers: { "cache-control": "no-cache" } });
 	assert.equal(asked.length, 2);
 });
 
-test("a choice ends when everyone has the feature, or its flag is gone", async () => {
-	const { cookie } = await visit({ form: on("checkout") });
-	for (const change of [{ users: 100 }, { failed: "gone" }]) {
-		const features = [feature("checkout", change), feature("hero")];
-		assert.match((await visit({ cookie, features })).text, /You see <b>the public version<\/b>/);
-		assert.deepEqual(await chosen((await visit({ cookie, features, form: on("hero") })).cookie), ["hero"]);
-	}
-});
-
-test("while Flagship is silent nothing new can be turned on, and what was chosen is not taken away", async () => {
-	const ask = { ...engine([]), list: async () => { throw new Error("HTTP 503"); } };
-	const { cookie } = await visit({ form: on("checkout") });
-	const { text } = await visit({ cookie, ask });
+test("while Flagship is silent the page says so, and offers nothing it cannot do", async () => {
+	const flags = { ...engine(), list: async () => { throw new Error("HTTP 503"); } };
+	const { text } = await visit({ ask: flags, id: ME });
 	assert.match(text, /Flagship did not answer/);
-	assert.match(text, /On in this browser only:<\/b> <a [^>]*>checkout<\/a>/);
-	assert.deepEqual(await chosen((await visit({ cookie, ask, form: on("hero") })).cookie), ["checkout"]);
-	assert.match((await visit({ cookie, ask, form: { feature: "checkout", on: "" } })).set, new RegExp(`^${COOKIE}=; `));
-	assert.match((await visit({ cookie, ask, form: { public: "yes" } })).set, new RegExp(`^${COOKIE}=; `));
+	assert.match(text, /Nobody knows now what this browser sees of example\.com/);
+	assert.doesNotMatch(text, /role="switch"/);
+	assert.doesNotMatch((await visit({ ask: flags, id: ME, path: "/f/checkout" })).text, /<button[^>]*>(It works|Release|Turn off)/);
 });
 
 test("the site is asked with this feature on, apart from the page, and only when there is something to look for", async () => {
 	const seen = [];
 	const get = async (url, { headers }) => {
-		const on = headers.cookie ? await chosenFeatures(new Request(url, { headers }), KEY.x, NOW) : new Set();
-		seen.push([url, [...on]]);
-		return new Response(on.has("checkout") ? "Pay in one step" : "Pay in three steps");
+		const id = testerId(new Request(url, { headers }));
+		seen.push([url, id]);
+		return new Response(id === ME ? "Pay in one step" : "Pay in three steps");
 	};
 	const features = [feature("checkout", { shows: "Pay in one step" }), feature("hero"), feature("far", { shows: "Far away", try: "https://example.org/x" }), { name: "#40", planned: true, issue: 40, title: "Gift cards", what: "" }];
-	const page = await visit({ features, path: "/f/checkout", get });
-	assert.match(page.text, /data-part="proof" data-load="\/f\/checkout\/proof"/);
+	const flags = engine(flag("checkout", { testers: [ME] }));
+	const look = (path, more) => visit({ features, path, get, ask: flags, id: ME, ...more });
+	assert.match((await look("/f/checkout")).text, /data-part="proof" data-load="\/f\/checkout\/proof"/);
 	assert.deepEqual(seen, [], "the page does not wait for the site");
-	const { text, response, set } = await visit({ features, path: "/f/checkout/proof", get });
+	const { text, response, set } = await look("/f/checkout/proof");
 	assert.deepEqual([response.status, set, response.headers.get("cache-control")], [200, null, "private, no-store"]);
-	assert.match(text, /data-part="proof">[\s\S]*Signed out, the site does not show it[\s\S]*Turned on, the site shows it/);
-	assert.deepEqual(seen.sort(([, a], [, b]) => a.length - b.length), [["https://example.com/checkout", []], ["https://example.com/checkout", ["checkout"]]]);
+	assert.match(text, /data-part="proof">[\s\S]*Signed out, the site does not show it[\s\S]*Turned on for you, the site shows it/);
+	assert.deepEqual(seen.toSorted(([, a], [, b]) => a.length - b.length), [["https://example.com/checkout", ""], ["https://example.com/checkout", ME]]);
 	seen.length = 0;
-	assert.match((await visit({ features, path: "/f/hero/proof", get })).text, /flags\.json has no/);
-	assert.match((await visit({ features, path: "/f/far/proof", get })).text, /on another domain/);
-	assert.equal((await visit({ features, path: "/f/%2340/proof", get })).response.status, 404);
-	assert.equal((await visit({ features, path: "/f/checkout/proof", get, access: null })).response.status, 403);
+	assert.match((await look("/f/checkout/proof", { id: OTHER })).text, /turn it on for yourself, and this page looks/);
+	assert.match((await look("/f/checkout/proof", { ask: engine(flag("checkout", { testers: [ME], changed: new Date(NOW - 5000).toISOString() })) })).text, /Turned on for you: could not be seen, because the last change is still on its way/);
+	assert.deepEqual(seen.map(([, id]) => id), ["", ""]);
+	seen.length = 0;
+	assert.match((await look("/f/hero/proof")).text, /flags\.json has no/);
+	assert.match((await look("/f/far/proof")).text, /on another domain/);
+	assert.equal((await look("/f/%2340/proof")).status, 404);
+	assert.equal((await look("/f/checkout/proof", { access: null })).status, 403);
 	assert.deepEqual(seen, []);
-	const planned = await visit({ features, path: "/f/%2340" });
-	assert.match(planned.text, /<title>Gift cards, example\.com<\/title>/);
-	assert.match((await visit({ features, form: on("#40") })).set, /=; /, "a plan cannot be turned on");
+	assert.match((await look("/f/%2340")).text, /<title>Gift cards, example\.com<\/title>/);
 });
 
 test("the cookie of a tester does not leave the domain, and a circle ends", async () => {
@@ -289,12 +359,6 @@ test("the cookie of a tester does not leave the domain, and a circle ends", asyn
 	assert.ok(cookies.every(([host]) => host === "example.com"));
 	cookies.length = 0;
 	assert.match((await at(lead((a) => (cookies.length < 50 ? a : "")))).tester.why, /in a circle/);
-});
-
-test("the private key never reaches the page", async () => {
-	const { text } = await visit();
-	assert.ok(text.includes(KEY.x));
-	assert.ok(!text.includes(KEY.d));
 });
 
 // --- the deploy -------------------------------------------------------------------------
@@ -361,7 +425,7 @@ async function prepare({ worker, domains = [], status = 200, find = NOWHERE } = 
 	const log = mock.method(console, "log", (line) => lines.push(line));
 	let error = "";
 	try {
-		await build({ PANEL: "features.example.com", FEATURES: join(dir, "features.json"), OUT: join(dir, "out"), GITHUB_REPOSITORY: "o/shop", CLOUDFLARE_ACCOUNT_ID: "acc", CLOUDFLARE_API_TOKEN: "tok", FLAGS_APP: "app", FLAGS_READ_TOKEN: "only-reads", CLOUDFLARE_API_URL: `http://127.0.0.1:${server.address().port}` }, { find });
+		await build({ PANEL: "features.example.com", FEATURES: join(dir, "features.json"), OUT: join(dir, "out"), GITHUB_REPOSITORY: "o/shop", CLOUDFLARE_ACCOUNT_ID: "acc", CLOUDFLARE_API_TOKEN: "tok", FLAGS_APP: "app", FLAGS_TOKEN: "changes-flags", CLOUDFLARE_API_URL: `http://127.0.0.1:${server.address().port}` }, { find });
 	} catch (thrown) {
 		error = thrown.message;
 	}
@@ -370,21 +434,19 @@ async function prepare({ worker, domains = [], status = 200, find = NOWHERE } = 
 	return { error, log: lines.join("\n"), asked, dir, read: (file) => JSON.parse(readFileSync(join(dir, "out", file), "utf8")) };
 }
 
-test("the first deploy makes the key, and shows only its public half", async () => {
+test("what is deployed: the page, its address, and its token only as a secret", async () => {
 	const { error, log, asked, read, dir } = await prepare();
 	assert.equal(error, "");
 	assert.deepEqual(asked, ["GET /accounts/acc/workers/scripts/shop-features/secrets Bearer tok", "GET /accounts/acc/workers/domains?hostname=features.example.com Bearer tok"]);
-	const key = JSON.parse(read("secrets.json").SIGNING_KEY);
-	assert.equal(read("secrets.json").FLAGS_TOKEN, "only-reads");
-	assert.doesNotMatch(["wrangler.json", "data.json", "assets.json"].map((file) => JSON.stringify(read(file))).join(), /only-reads|"tok"/, "a secret is only among the secrets");
+	assert.deepEqual(read("secrets.json"), { FLAGS_TOKEN: "changes-flags" });
+	assert.doesNotMatch(["wrangler.json", "data.json", "assets.json"].map((file) => JSON.stringify(read(file))).join(), /changes-flags|"tok"/, "a secret is only among the secrets");
 	assert.deepEqual(read("wrangler.json").vars, { FLAGS_APP: "app", CLOUDFLARE_ACCOUNT_ID: "acc" });
-	assert.ok(log.includes(key.x) && !log.includes(key.d));
+	assert.doesNotMatch(log, /changes-flags/);
 	assert.equal(statSync(join(dir, "out", "secrets.json")).mode & 0o077, 0);
 	assert.match(log, /::warning title=Features page::far: https:\/\/example\.org\/ is not on example\.com/);
 	const config = read("wrangler.json");
 	assert.deepEqual(config.compatibility_flags, ["global_fetch_strictly_public"], "it visits the site from outside");
 	assert.deepEqual([config.name, config.workers_dev, config.preview_urls, config.routes], ["shop-features", false, false, [{ pattern: "features.example.com", custom_domain: true }]]);
-	assert.deepEqual(await chosen(`${COOKIE}=${await sign(["checkout"], key, NOW)}`, key.x), ["checkout"]);
 	assert.ok(readFileSync(join(dir, "out", "index.mjs"), "utf8").includes(fileURLToPath(new URL("../panel/worker.mjs", import.meta.url))));
 	assert.deepEqual([read("data.json").repository, read("data.json").domain, read("data.json").features.map((f) => f.away)], ["o/shop", "example.com", [false, true]]);
 	const assets = read("assets.json");
@@ -395,11 +457,10 @@ test("the first deploy makes the key, and shows only its public half", async () 
 
 const OURS = { hostname: "features.example.com", service: "shop-features" };
 
-test("a later deploy keeps the key and the address", async () => {
-	const { error, read, log } = await prepare({ worker: ["SIGNING_KEY"], domains: [OURS], find: async () => assert.fail("nothing to look up") });
+test("a later deploy keeps the address", async () => {
+	const { error, read } = await prepare({ worker: ["FLAGS_TOKEN"], domains: [OURS], find: async () => assert.fail("nothing to look up") });
 	assert.equal(error, "");
-	assert.deepEqual(read("secrets.json"), { FLAGS_TOKEN: "only-reads" }, "a new token arrives with the next run");
-	assert.doesNotMatch(log, /New key/);
+	assert.deepEqual(read("secrets.json"), { FLAGS_TOKEN: "changes-flags" }, "a new token arrives with the next run");
 });
 
 test("an address or a Worker that is something else is never taken over", async () => {

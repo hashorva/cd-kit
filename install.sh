@@ -108,13 +108,13 @@ Options:
                            CD_FIXER_COMMAND (README, Another AI). Off by default.
   --flags                  Experimental. Also write cd-flags.yml and set the repository
                            variable CD_FLAGS=true: users don't see new code, a person tries
-                           it in production, and a comment on the flag's issue releases
-                           it, without a deploy. Also writes the code that reads a flag
+                           it in production and releases it on the features page, without
+                           a deploy. Also writes the code that reads a flag
                            (cd-kit/features.ts) and a guide for AI agents
                            (.agents/skills/cd-kit-flags), and cd-notify.yml, which
                            opens an issue when strangers can see a hidden feature.
                            Needs a Cloudflare Flagship app (CD_FLAGS_APP) and a token
-                           that may write it (README, flags.yml). Off by default.
+                           for it (README, flags.yml). Off by default.
   --force                  Overwrite existing cd-kit files
   --update                 Re-render the installed cd-kit files from this release:
                            reads the pinned ref, the production branch and the
@@ -565,17 +565,16 @@ EOF
   if [ "$flags" -eq 1 ]; then
     cat >&2 <<EOF
   Feature flags (experimental): they start once cd-flags.yml is on $branch. Before that:
-     1. In the Cloudflare dashboard, create a Flagship app, and two tokens for that app only:
-        one with Flagship App Read and Flagship App Write, which cd-kit uses, and one with
-        Flagship App Read alone, for the features page. Account Analytics Read on the second
-        is optional: the numbers of the page need it.
+     1. In the Cloudflare dashboard, create a Flagship app, and a token for that app only,
+        with Flagship App Read and Edit. Account Analytics Read is optional: the numbers
+        on the features page need it.
      2. gh variable set CD_FLAGS_APP --body <app id>
      3. gh secret set CD_FLAGS_TOKEN --env production
-        gh secret set CD_FLAGS_READ_TOKEN --env production
      4. gh variable set CD_FLAGS_PANEL --body features.<your domain>
         The first run puts the features page there. It stays closed until you choose who may
-        open it: Workers & Pages, the Worker <repository>-features, Access.
-     Then flags go in flags.json, and every Worker reads them with cd-kit/features.ts. The
+        open it, and so who may release: Workers & Pages, the Worker <repository>-features,
+        Access.
+     Then features go in flags.json, and every Worker asks with cd-kit/features.ts. The
      guide in .agents/skills/cd-kit-flags tells an AI agent how (README, flags.yml).
 EOF
   fi

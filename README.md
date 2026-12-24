@@ -33,9 +33,9 @@ flowchart TD
     s4("🟡 4 · Review · ch. 4, 5<br/>reviewed before the merge, never after<br/><b>today:</b> review loop inside gate (experimental);<br/>critical pull requests also need a person")
     s5("🟡 5 · Merge · ch. 1, 2, 5<br/>no manual step after the main branch<br/><b>today:</b> auto-merge after a passing review<br/>for non-critical pull requests (experimental)<br/><b>missing:</b> merge window, someone on watch")
     s6("🟡 6 · Deploy · ch. 1, 4, 8, 10<br/>every merge deploys; a migration deploys alone<br/><b>today:</b> dark deploy, automatic rollback,<br/>migrations before traffic with CD_MIGRATE=true<br/><b>missing:</b> a record linking deploy, issue and review")
-    s7("🟡 7 · Test in production · ch. 11<br/><b>today:</b> smoke paths in the dark deploy, 5xx watch;<br/>after each deploy and daily, a check that hidden is hidden;<br/>a person turns the new feature on for their own browser,<br/>then answers ok or broken on the issue (experimental)<br/><b>missing:</b> flag-ON smoke, scheduled smoke")
-    s8("🟡 8 · Release to everyone · ch. 3, 12<br/>a flag change, not a deploy: ramp from a few percent<br/>to everyone in hours; flagged code is inventory<br/><b>today:</b> a comment sets the percentage,<br/>only after a test in production; the features page<br/>shows who has what, asked live (experimental)<br/><b>missing:</b> steps by the clock, a stop on errors")
-    s9("🟡 9 · Cleanup · ch. 8, 9<br/>remove a flag a week or two after 100%<br/><b>today:</b> a reminder on the issue after 14 days (experimental)<br/><b>missing:</b> the removal itself")
+    s7("🟡 7 · Test in production · ch. 11<br/><b>today:</b> smoke paths in the dark deploy, 5xx watch;<br/>after each deploy and daily, a check that hidden is hidden;<br/>a person turns the new feature on for their own browser,<br/>then says “It works” or “It is broken” on one page<br/>(experimental)<br/><b>missing:</b> flag-ON smoke, scheduled smoke")
+    s8("🟡 8 · Release to everyone · ch. 3, 12<br/>a flag change, not a deploy: ramp from a few percent<br/>to everyone in hours; flagged code is inventory<br/><b>today:</b> a button on the features page sets the share,<br/>only after a test in production; the page shows<br/>who has what, asked live (experimental)<br/><b>missing:</b> steps by the clock, a stop on errors")
+    s9("🟡 9 · Cleanup · ch. 8, 9<br/>remove a flag a week or two after 100%<br/><b>today:</b> a reminder after 14 days, with the issue<br/>prepared (experimental)<br/><b>missing:</b> the removal itself")
     s10("🔴 10 · Learn · ch. 2, 4<br/>DORA metrics, flow ratio, readiness inventory<br/><b>missing:</b> a scorecard; incidents do not become checks")
     s1 --> s2 --> s3 --> s4 --> s5 --> s6 --> s7 --> s8 --> s9 --> s10
   end
@@ -101,7 +101,7 @@ cd-kit is a standard, not a menu. Every repository that uses it is built, checke
 
 1. **Workflows come from cd-kit.** The repository holds only the caller files from `templates/`, pinned to `@v0` (one repository may be the [trial repository](#trial-repository), pinned to `@v0-next`). Repositories differ only in inputs and repository variables, never in copied workflow logic. A need the kit does not cover is added to cd-kit, not to one repository. Improvements flow both ways: a better workflow found in one repository goes up into cd-kit as a pull request, is tested there and released, and the release opens an update pull request in every repository that uses cd-kit (see Updates).
 2. **Everything it needs moves with it.** A transfer keeps a repository's files, repository variables, environments with their secrets, and rulesets. Use nothing else:
-   - Deploy secrets (`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, and `CD_DEPLOY_SECRETS` for the repository's own deploy scripts, and `CD_MIGRATE_SECRETS` for its `migrate:ci` script alone, such as its database URL, and `CD_FLAGS_TOKEN` and `CD_FLAGS_READ_TOKEN` for the feature flags and their page) on the `production` environment (and `preview`, if the repository has one), never as repository secrets. Only the production branch and `v*.*.*` tags can use the `production` environment. The account ID is no credential, so it may be a repository variable instead.
+   - Deploy secrets (`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, and `CD_DEPLOY_SECRETS` for the repository's own deploy scripts, and `CD_MIGRATE_SECRETS` for its `migrate:ci` script alone, such as its database URL, and `CD_FLAGS_TOKEN` for the feature flags and their page) on the `production` environment (and `preview`, if the repository has one), never as repository secrets. Only the production branch and `v*.*.*` tags can use the `production` environment. The account ID is no credential, so it may be a repository variable instead.
    - Settings in repository variables: `CD_RUNS_ON`, `CD_WORKING_DIRECTORY`, `CD_NODE_VERSION_FILE`, `CD_TEST_SCRIPTS`, `CD_BUILD_OUTPUT`, `CD_SMOKE_URL`, `CD_DEPLOY_ENABLED`, `CD_MIGRATE` (a `migrate:ci` script writes to the database only with `true`), `CD_MIGRATE_COMMAND`, `CD_MIGRATIONS_PATHS` and `CD_MIGRATIONS_ALLOW`, `CD_APP_CLIENT_ID`, `CD_REVIEW` with the `CD_REVIEW_*` settings of the AI review, `CD_FIXER` with the `CD_FIXER_*` settings of the AI fixer, and `CD_FLAGS`, `CD_FLAGS_APP`, `CD_FLAGS_PANEL` and `CD_FLAGS_TESTERS` of the feature flags; the App key in the repository secret `CD_APP_PRIVATE_KEY`, the key of the AI review and of the fixer in `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`, and the keys of another fixer AI in `CD_FIXER_SECRETS`.
    - Branch rules as repository rulesets: the production branch requires the `gate` check. With the AI review on, `gate` also requires it, so the ruleset stays the same.
    - No organization-level secrets or variables, no personal access tokens and no runners registered on the repository. None of them move with a transfer.
@@ -394,7 +394,7 @@ flowchart LR
     cd -. "--notify" .-> nt("cd-notify.yml")
     cd -. "--ai-review" .-> ar("repository variable CD_REVIEW=true:<br/>the AI review loop inside cd.yml")
     cd -. "--fixer" .-> fx("cd-fixer.yml and CD_FIXER=true:<br/>an AI fixes red Dependabot pull requests")
-    cd -. "--flags" .-> fl("cd-flags.yml and CD_FLAGS=true:<br/>features tested in production, released by a comment")
+    cd -. "--flags" .-> fl("cd-flags.yml and CD_FLAGS=true:<br/>features tested in production and released on one page")
   end
 
   passed -. "install.sh and templates fetched at vX" .-> run
@@ -504,7 +504,7 @@ Then:
 | `--notify` | off | also write `cd-notify.yml` (see below) |
 | `--ai-review` | off | experimental: set `CD_REVIEW=true`, so pull requests go through the AI review loop after CI and `gate` requires a pass (see [`ai-review.yml`](#ai-reviewyml-experimental)) |
 | `--fixer` | off | experimental: also write `cd-fixer.yml` and set `CD_FIXER=true`, so an AI repairs red Dependabot pull requests (see [`ai-fixer.yml`](#ai-fixeryml-experimental)) |
-| `--flags` | off | experimental: also write `cd-flags.yml`, the code that reads a flag (`cd-kit/features.ts`) and a guide for AI agents (`.agents/skills/cd-kit-flags`), and set `CD_FLAGS=true`, so features are tested in production behind a flag and released by a comment (see [`flags.yml`](#flagsyml-experimental)) |
+| `--flags` | off | experimental: also write `cd-flags.yml`, the code that reads a flag (`cd-kit/features.ts`) and a guide for AI agents (`.agents/skills/cd-kit-flags`), and set `CD_FLAGS=true`, so features are tested in production behind a flag and released on one page (see [`flags.yml`](#flagsyml-experimental)) |
 | `--force` | | overwrite an existing `cd.yml` (use to upgrade) |
 | `--update` | | re-render the installed files with their own ref, branch and options; implies `--force`, sets no variables (used by `cd-kit-update.yml`) |
 | `--dry-run` | | print instead of writing |
@@ -995,59 +995,75 @@ What it does not stop: a fix can be wrong and still pass CI, and an edited test 
 
 A merge deploys, and a flag releases. With this on, a pull request ships its new behaviour hidden, a person turns it on for their own browser and tries it on the production site, and users get it when that person says so, without a deploy. There is no second copy of the site: what was tested is what users get. It is the book's central practice (ch. 3, "Feature toggles"; ch. 8, "Implementing with a Feature Toggle"; ch. 11, "Testing in Production"; ch. 12, "Using Feature Flags for Releases").
 
-One feature has **one flag and one issue**. The flag lives in [Cloudflare Flagship](https://developers.cloudflare.com/flagship/), where the Worker reads it on every request. The issue is where people decide:
+Everything that a team does with a feature after the merge happens on **one page**, for example `features.example.com`. It brings two places together and keeps nothing of its own:
 
-| Comment on the issue | What happens within a minute or two |
+| | What it knows | Who changes it |
+|---|---|---|
+| **GitHub** | the plan: one issue for each feature, its milestone, sub-issues, "blocked by" and pull requests | people and AI agents, in their usual work |
+| [**Cloudflare Flagship**](https://developers.cloudflare.com/flagship/) | who has a feature right now, and what people decided about it | the buttons of the features page, or the Cloudflare dashboard |
+
+| Button on the features page | What it changes |
 |---|---|
-| `/flag ok` | it works in production: it may be released |
-| `/flag broken <what is wrong>` | off for users, still there for testers, until a fix is deployed and tested |
-| `/flag release 10` | on for 10% of users, always the same ones |
-| `/flag release all` | on for everyone |
-| `/flag off` | off for users |
+| **Turn on for me** | the feature shows on the real site, in this browser only |
+| **It works** | the version that is live may be released |
+| **It is broken**, with what is wrong | off for users, still there for who tests it, until a fix is live and tested |
+| **Release** to 5, 10, 25 or 50% of users, or to everyone | asks first, then gives it to that share, always the same people |
+| **Turn off for users** | off, without a deploy |
 
-The percentage can also be moved in the Cloudflare dashboard, on the flag's last rule. cd-kit notes the change on the issue on its next run, a day later at most.
+Each button is one change of the flag through Cloudflare's own API, and it reaches every visitor within about a minute. The site never asks the features page for anything: if the page is down, the site runs on, and the same can be done in the Cloudflare dashboard.
 
 ```mermaid
 %%{init: {"theme": "base", "themeVariables": {"fontFamily": "ui-sans-serif, system-ui, sans-serif", "lineColor": "#62748e", "primaryTextColor": "#0f172b", "edgeLabelBackground": "#f1f5f9", "clusterBkg": "#f8fafc", "clusterBorder": "#cad5e2", "titleColor": "#314158"}}}%%
 flowchart TD
-  issue(["an issue of type Feature,<br/>with its milestone and sub-issues:<br/>planned, on the features page"]) --> first("first pull request, as the installed guide says:<br/>the flag in flags.json, one check of it in the Worker,<br/>the line “Flag: new-checkout”")
-  first --> check{"check, on each pull request:<br/>is the flag known, read through<br/>cd-kit/features.ts, and its issue open?"}
-  check -- no --> first
-  check -- "yes, then CI and review" --> deploy("merge and deploy to the real site:<br/>the flag is created if it is new,<br/>off for users")
-  deploy --> strangers{"cd-kit asks the site, signed out,<br/>under many spellings:<br/>does anybody get it?"}
-  strangers -- yes --> leak("alarm: the run fails, the issue of the feature<br/>and a ci-red issue name the addresses")
-  leak -- "same Flag line" --> fix
-  strangers -- "no, and again every day" --> ask("cd-kit comments on the issue:<br/>ready to test in production, at this address")
-  ask --> own("features page, behind Cloudflare Access:<br/>who has it, asked from Flagship each time,<br/>its pull requests, milestone and what it waits for,<br/>and a switch: on for me, in this browser only.<br/>Each run checks that it is up, and closed to strangers")
-  change(["the type, a label, milestone, person or<br/>the state of the issue changes"]) -. "cd-kit reads it again" .-> own
-  own --> try{"a person tries it<br/>on the production site"}
-  try -- "/flag broken" --> broken("off for users;<br/>a person can still turn it on for themselves")
-  broken --> fix("another pull request<br/>with the same Flag line")
-  try -- "/flag ok, more to build" --> fix
-  fix --> check
-  try -- "/flag ok, finished" --> part("/flag release 10, or 10% in the dashboard:<br/>on for 10% of users, no deploy")
-  part -- "/flag broken" --> broken
-  part -- "/flag release 50, …" --> part
-  part -- "/flag release all" --> all("on for everyone")
-  all -- "/flag broken" --> broken
-  all -- "after 14 days, cd-kit asks" --> remove("last pull request: the old path, the check<br/>and the entry in flags.json go")
-  remove --> done(["the flag is deleted in Flagship,<br/>the issue is closed"])
+  subgraph plan ["GitHub: the plan and the code"]
+    direction TB
+    issue(["an issue of type Feature,<br/>with its milestone and sub-issues"]) --> pr("a pull request: the new version behind its flag,<br/>one entry in flags.json,<br/>the line “Flag: new-checkout”")
+    pr --> check{"check, on each pull request:<br/>is the flag known, read through<br/>cd-kit/features.ts, and its issue open?"}
+    check -- no --> pr
+    check -- "yes, then CI and review" --> deploy("merge and deploy to the real site.<br/>Nobody has the feature")
+    deploy --> strangers{"after each deploy and once a day<br/>cd-kit asks the site, signed out:<br/>does anybody get it?"}
+    strangers -- yes --> leak("alarm: the run fails, an issue opens,<br/>the features page says it at its top")
+    fix("a fix, with the same Flag line") --> pr
+    leak --> fix
+  end
+
+  subgraph page ["The features page, behind Cloudflare Access"]
+    direction TB
+    shows("what waits for a test, with its milestone,<br/>pull requests and history, read from both") --> on
+    on("Turn on for me:<br/>in this browser only") --> try{"a person tries it<br/>on the production site"}
+    try -- "It works" --> release("Release: 10%, 50% …<br/>a question first, no deploy")
+    release -- "a wider share" --> release
+    release -- everyone --> all("everyone has it")
+    try -- "It is broken" --> broken("off for users;<br/>who tests it keeps it")
+    release -- "It is broken" --> broken
+    all -- "It is broken" --> broken
+    all -- "after 14 days" --> remove("Create the issue for it:<br/>the old version and the flag go")
+  end
+
+  flagship[("Cloudflare Flagship:<br/>who has the feature.<br/>The only place that knows;<br/>each button is one change here")]
+  site("the real site: every Worker<br/>asks on every request")
+
+  strangers -- no --> shows
+  broken --> fix
+  remove -- "last pull request" --> done(["the flag is deleted,<br/>the issue is closed"])
+  page ==> flagship
+  flagship == "yes or no" ==> site
 
   classDef event fill:#f1f5f9,stroke:#62748e,color:#1d293d
   classDef decision fill:#fef3c6,stroke:#e17100,color:#7b3306
   classDef ci fill:#dff2fe,stroke:#0084d1,color:#024a70
   classDef deploy fill:#d0fae5,stroke:#009966,color:#004f3b
   classDef refused fill:#ffe4e6,stroke:#ec003f,color:#8b0836
-  class issue,done,change event
+  class issue,done event
   class check,try,strangers decision
-  class first,fix,remove,ask,own ci
-  class deploy,part,all deploy
+  class pr,on,remove,shows,fix ci
+  class deploy,release,all,flagship,site deploy
   class broken,leak refused
 ```
 
 **0. It starts as an issue.** A feature is an issue of the type **Feature**, one of GitHub's own [issue types](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/editing-an-issue#adding-an-issue-type), whoever writes it: a person or an AI agent. It appears on the features page as **Planned** from that moment, and as **Being built** with its first pull request. Its milestone, sub-issues and "blocked by" links are the ones of GitHub, and the project board shows the same issues. Nobody fills in the page.
 
-**1. The flag comes first.** The first pull request of a feature adds it to `flags.json`, at the root of the repository:
+**1. The flag comes first.** The first pull request of a feature adds it to `flags.json`, at the root of the repository. The file says which features the code asks for and where to look at them, never who has one:
 
 ```json
 {
@@ -1070,20 +1086,22 @@ import { withFeatures } from "../cd-kit/features"; // written by install.sh --fl
 export default {
   // Around the whole fetch, once. isOn also knows what this browser turned on for itself on the features page.
   fetch: (request, env) =>
-    withFeatures(request, { flags: env.FLAGS, publicKey: FEATURES_PUBLIC_KEY }, async (isOn) =>
+    withFeatures(request, { flags: env.FLAGS }, async (isOn) =>
       (await isOn("new-checkout", visitorId)) ? newCheckout(request, env) : checkout(request, env),
     ),
 };
 ```
 
-**A page that depends on a flag is never cached, whoever it is for.** A cache would give a tester's page to users, or the page of the 10% to everyone, and it would answer without asking the flag, so that `/flag off` comes late. `withFeatures` sends every answer for which `isOn` was called with `Cache-Control: private, no-store`, and removes the headers that Cloudflare's cache or another one follows first (`Cloudflare-CDN-Cache-Control`, `CDN-Cache-Control`, `Surrogate-Control`). A page that asks for no flag keeps the cache it has. Two things follow:
+Nobody creates the flag by hand: the first click on the features page does. Until then Flagship does not know it, and the code gets "off".
+
+**A page that depends on a flag is never cached, whoever it is for.** A cache would give a tester's page to users, or the page of the 10% to everyone, and it would answer without asking the flag, so that "Turn off" comes late. `withFeatures` sends every answer for which `isOn` was called with `Cache-Control: private, no-store`, and removes the headers that Cloudflare's cache or another one follows first (`Cloudflare-CDN-Cache-Control`, `CDN-Cache-Control`, `Surrogate-Control`). A page that asks for no flag keeps the cache it has. Two things follow:
 
 - **Ask before the page starts.** Once an answer has left, for example while a page is streamed, `isOn` says no and writes an error to the Worker's log, because the page may already be in a cache.
 - **Nothing else asks Flagship.** The check of a pull request fails for code that calls the binding itself. What it can't see is code that puts such a page into a cache by hand (`caches.default`, KV), or changes the headers later. The book asks to look at every point between the visitor and the server where something may be cached (ch. 5, "Invalidation of Client-Side Caches").
 
 While a flag exists, its pages cost a run of the Worker for each visit. That ends with the pull request that removes the flag.
 
-**AI agents** find all of this in `.agents/skills/cd-kit-flags/SKILL.md`, a short guide that `install.sh --flags` writes: when a change needs a flag, how to add, test, fix and remove it, and which comments they may not write. Codex and Cursor read skills from there, and Claude Code through a link in `.claude/skills`. Update pull requests keep the guide and `cd-kit/features.ts` current, so nobody copies either by hand. Don't edit them: rules of your own belong in the repository's agent instructions.
+**AI agents** find all of this in `.agents/skills/cd-kit-flags/SKILL.md`, a short guide that `install.sh --flags` writes: when a change needs a flag, how to add, fix and remove it, and that releasing is not theirs. Codex and Cursor read skills from there, and Claude Code through a link in `.claude/skills`. Update pull requests keep the guide and `cd-kit/features.ts` current, so nobody copies either by hand. Don't edit them: rules of your own belong in the repository's agent instructions.
 
 `visitorId` is the same on every request, because a percentage follows it. Without an answer from Flagship everybody gets the old behaviour. **Every Worker asks Flagship itself**, with the same app, the same cookie and the same visitor, so that they agree. Never hand an answer to another service: it goes stale, and the page and the API then disagree.
 
@@ -1094,100 +1112,100 @@ While a flag exists, its pages cost a run of the Worker for each visit. That end
 
 **2. Every pull request says which flag it works on**, with a line in its description: `Flag: new-checkout`, or `Flag: none, <why users may see this at once>` for a fix or a refactoring. It says `Part of #12`, not `Closes #12`: the issue stays open until the flag is out of the code. The check tells the author when one of these is missing. It is not part of `gate`, so it does not block yet.
 
-**3. Hidden means hidden.** A flag is only as good as the code around it: a page that is closed at `/checkout` may be open at `//checkout`, or stand in the sitemap. So after each deploy, and once a day, cd-kit visits the site as a stranger, signed out, and asks for every feature that users don't have: its page under about 45 spellings (extra slashes, encoded letters, other languages, with and without `index.html`), its `files`, the sitemap, the feed and `llms.txt`. Those lists may not name a page that strangers don't get, either. If one of these shows the feature, and still does 20 seconds later, then
+**3. Hidden means hidden.** A flag is only as good as the code around it: a page that is closed at `/checkout` may be open at `//checkout`, or stand in the sitemap. So after each deploy, and once a day, cd-kit visits the site as a stranger, signed out, and asks for every feature that users don't have: its page under about 45 spellings (extra slashes, encoded letters, other languages, with and without `index.html`), its `files`, the sitemap, the feed and `llms.txt`. Those lists may not name a page that strangers don't get, either. If one of these shows the feature, and still does a minute later, then
 
-- the run fails, and `cd-notify.yml` opens a `ci-red` issue, as it does for a failed deploy;
-- cd-kit writes the addresses on the feature's issue, and once more when they are closed again;
+- the run fails and names the addresses, and `cd-notify.yml` opens a `ci-red` issue, as it does for a failed deploy;
 - the features page says so at its top.
 
 It also fails when a page that depends on a flag comes back with other cache headers than `cd-kit/features.ts` sent, because then something behind the application changed them. On the features page, the feature's own page asks the site twice when you open it, as a stranger and with the feature turned on, so you see at once that the first does not get it and the second does.
 
-**4. Test in production.** After the deploy, cd-kit comments on the issue and labels it `flag: to test`. Then:
+**4. Test in production.** No terminal and no account of the site are needed:
 
-1. Open the **features page**, for example `features.example.com`, and sign in with your email. The comment links to the feature's own page there. No terminal and no account of the site are needed.
-2. The switch **on for me** turns one feature on, in this browser only.
-3. **Open** goes to the real site, with the real content and data. Use it as usual; the feature is there, on every page and in every Worker.
+1. Open the **features page** and sign in with your email. What waits for a test stands first.
+2. **Turn on for me** gives one feature to this browser. The page says when the change has arrived.
+3. **Open on the site** goes to the real site, with the real content and data. Use it as usual; the feature is there, on every page and in every Worker.
 4. **Show me the public version** takes it away again. A private window always shows what users see.
+
+Behind the button is a random ID in a cookie for the site's whole domain, which only the server can read, and the flag's first rule names the IDs that get the feature. The book describes the cookie, and asks that a product owner can do this without a terminal (ch. 11, "Feature Toggle Activation Strategies").
 
 **Who has a feature is asked from Flagship each time the page is opened**, so the page can't say something else than what users get. It says when it asked, **Update** asks again, and it also does so by itself when you come back to the tab. If Flagship doesn't answer, the page says that nobody knows here, and shows nothing older.
 
-The page also shows what each feature belongs to. That part comes from GitHub: cd-kit reads it after a deploy, after a `/flag` comment, when an issue becomes a feature or stops being one, when its title, labels, milestone, people or state change, when a milestone changes, and once a day. The end of the page says when that was, and the top does once it is older than a day and a half. There is no second list to keep:
+**5. It works, or it doesn't.** **It works** allows the release. **It is broken** takes the feature away from users, with a note for whoever fixes it. The answer is about the version that was tried: once another pull request with the same `Flag:` line is merged, the feature waits for a test again.
+
+**6. Release.** All at once, or in steps: 10%, look at your dashboards, 50%, everyone. With few visitors a step proves little, so go from testers to everyone. Going back is always possible, without a test and without a deploy.
+
+**7. Clean up.** Two weeks after everyone has it, the page asks for the pull request that removes the flag, and prepares the issue. It also counts what is finished and hidden: code that nobody uses is inventory (ch. 2, "Lean and Software Development").
+
+The page also shows what each feature belongs to. That part comes from GitHub: cd-kit reads it after a deploy, when an issue becomes a feature or stops being one, when its title, labels, milestone, people or state change, when a milestone changes, and once a day. The end of the page says when that was, and the top does once it is older than a day and a half. There is no second list to keep:
 
 | On the page | Where it comes from | How to change it |
 |---|---|---|
-| Planned, being built | an open issue of type Feature without a flag, and its pull requests | on the issue |
-| Stage, who has it | the flag, now | `/flag` on the issue, or the Cloudflare dashboard |
+| Planned, being built | an open issue of type Feature that is not in the code yet, and its pull requests | on the issue |
+| Stage, who has it, what people said | the flag, now | the buttons, or the Cloudflare dashboard |
 | Labels, milestone, epic and its progress, steps, people | the issue: its labels and milestone, its parent issue, its sub-issues, its assignees | on the issue |
 | Pull requests, issues beside it | whatever mentions the issue (`Part of #12`) | in their descriptions |
-| **Timeline**: merged, tested, released, taken back; since when users have it | the flag's changelog in Flagship, and the merges | |
+| **Timeline**: merged, tested, released, taken back, and by whom | the flag's history in Flagship, and the merges | |
 | **Map**: what waits for what, what belongs together | "blocked by" and "blocking" of the issue | on the issue, under Relationships |
-| How often the new and the old version were shown, for each of 30 days | Flagship's analytics | the page's token needs Account Analytics Read |
+| How often the new and the old version were shown, for each of 30 days | Flagship's analytics | the token needs Account Analytics Read |
 
-Filter by words, stage, label, milestone and epic, group by stage, epic or milestone. The filters are in the address, so a view can be sent to a colleague. Four numbers stand at the top: what waits for a test and since when, what is in production without users (inventory, ch. 2, "Lean and Software Development"), the days from merge to everyone, and how often new versions were shown.
-
-The features page is a small Worker that cd-kit deploys. It keeps your choice for seven days in a cookie of the whole domain and signs it, so nobody can make one for themselves. **It is watched too:** from the first flag on, each run ends with a visit to the page, signed out. If it is down, or open to everybody, the run fails and an issue opens. It cannot release anything, because its token can only read, and [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/) decides who gets in. The book describes the cookie, and asks that a product owner can do this without a terminal (ch. 11, "Feature Toggle Activation Strategies").
-
-A feature that only shows for signed-in accounts can also be tested with a mark on the account: pass `tester: true` to Flagship for it. Only your team may set that mark, so it does not belong in a profile that users edit.
-
-**5. It works, or it doesn't.** `/flag ok` allows the release. `/flag broken` keeps the feature away from users, and the next pull request with the same `Flag:` line brings the question back. Every new pull request of a flag that is not yet on for everyone needs a new `/flag ok`, because the one before was about other code.
-
-**6. Release.** All at once, or in steps: `/flag release 10`, look at your dashboards, `/flag release 50`, `/flag release all`. With few visitors a step proves little, so go from testers to everyone. Going back is always possible, without a test and without a deploy.
-
-**7. Clean up.** Two weeks after everyone has it, however it was released, cd-kit asks for the pull request that removes the flag. It also reminds you each month of a flag that is still off: finished code nobody uses is inventory.
+Filter by words, stage, label, milestone and epic, group by stage, epic or milestone. The filters are in the address, so a view can be sent to a colleague. Four numbers stand at the top: what waits for a test and since when, what is in production without users, the days from merge to everyone, and how often new versions were shown.
 
 What keeps it honest:
 
-- **Who may decide.** Only a person with write access to the repository can write `/flag ok` or `/flag release`. A comment that an AI agent posts through a GitHub App may only make things safer: `/flag broken` and `/flag off`. An agent that posts with a person's own token looks like that person, so give agents an App.
-- **Nothing is skipped.** Every run looks at all flags and answers every command it has not answered yet, in order. If GitHub drops a run, the next one does its work.
-- **An answer is true.** cd-kit reads each change back from Flagship before it says that it is done. If a change fails, it says so on the issue. The switch of the flag in the Flagship dashboard turns it off for everybody and works without GitHub. That includes a browser that turned it on for itself, so nobody can try a fix until it is on again: to take a feature back from users only, use `/flag off` or set the percentage to 0.
-- **A deploy never changes who has a flag.** It creates a missing one and asks for a test.
-- **Changes in the dashboard are respected.** cd-kit writes a new percentage on the issue, says so if nobody had tested what is live, and counts the two weeks from there. It cannot refuse a release made in the dashboard; only the one on the issue waits for `/flag ok`. If you write rules of your own there, for a country for example, cd-kit leaves them alone and only accepts `/flag off` and `/flag broken`.
+- **Who may decide.** Whoever [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/) lets into the page may release, so let in only your team. Until you have chosen who, the page shows nothing to anybody. Each decision keeps the email of the person, on the page and in the flag. An AI agent has no way in unless you give it one.
+- **A release waits for a test.** The page refuses it until somebody said that the live version works, and asks once more before more users get it.
+- **Taking away wins.** Flagship replaces all rules of a flag at once, so two clicks at the same moment could undo each other. The page looks again after each change, and does it once more if it is gone. A release is never repeated over somebody else's decision.
+- **The page says what is true.** It shows what Flagship answers after the change, and says that it is on its way for the minute it needs. If a change fails, it says so.
+- **A deploy changes no flag**, and neither does a workflow. They only look.
+- **Changes in the dashboard are respected.** The percentage can be moved there too, on the flag's last rule, and the page shows it. Nothing asks there whether somebody tested it. If you write rules of your own there, for a country for example, the page says that it no longer knows who has the feature, and offers only to turn it off. The flag's own switch there turns a feature off for everybody, testers too: to take it back from users only, use **Turn off for users**.
+- **The page is watched.** Each run ends with a visit to it, signed out. If it is down, or open to everybody, the run fails and an issue opens.
 - **It runs none of your code.** It reads `flags.json` from the production branch. The pull request check holds no secret.
 
 To turn it on:
 
 1. In the Cloudflare dashboard, under Compute, Flagship, create one app for the repository. Bind it in every Worker of the repository (`"flagship": [{ "binding": "FLAGS", "app_id": "<app id>" }]` in `wrangler.jsonc`).
-2. [Create a token](https://developers.cloudflare.com/flagship/api-tokens/) for that app only, with Flagship App Read and Flagship App Write: `gh secret set CD_FLAGS_TOKEN --env production`. Without it cd-kit uses `CLOUDFLARE_API_TOKEN`, which then needs the permissions. For the features page create a second one with Flagship App Read alone: `gh secret set CD_FLAGS_READ_TOKEN --env production`. The numbers on the page need one more policy on this second token: the entire account, Account Analytics Read.
+2. [Create a token](https://developers.cloudflare.com/flagship/api-tokens/) for that app only, with Flagship App Read and Edit (some of Cloudflare's pages call it Write), and, for the numbers on the page, Account Analytics Read: `gh secret set CD_FLAGS_TOKEN --env production`.
 3. Run `install.sh --flags`. It writes `cd-flags.yml`, `cd-kit/features.ts`, the guide for AI agents and `cd-notify.yml`, which opens an issue when a run fails, and sets `CD_FLAGS=true`.
 4. `gh variable set CD_FLAGS_APP --body <app id>`.
 5. `gh variable set CD_FLAGS_PANEL --body features.example.com`, an address under the site's domain that nothing uses yet. cd-kit refuses one that is in use.
 6. Commit a `flags.json` with `{}`. From then on the check asks for the `Flag:` line.
-7. Run `gh workflow run cd-flags.yml`. It deploys the features page as the Worker `<repository>-features`, with `CLOUDFLARE_API_TOKEN`, and prints its public key.
-8. In the Cloudflare dashboard, under Workers & Pages, open that Worker, then Access, and [choose who may sign in](https://developers.cloudflare.com/workers/configuration/cloudflare-access/). Until then the page shows nothing to anybody.
-9. Put the public key into the application as a constant (it is not a secret), and read each flag with `cd-kit/features.ts`.
+7. Run `gh workflow run cd-flags.yml`. It deploys the features page as the Worker `<repository>-features`, with `CLOUDFLARE_API_TOKEN`.
+8. In the Cloudflare dashboard, under Workers & Pages, open that Worker, then Access, and [choose who may sign in](https://developers.cloudflare.com/workers/configuration/cloudflare-access/).
 
 | Input | Default | Purpose |
 |---|---|---|
 | `runs-on` | `"ubuntu-latest"` | JSON runner spec |
 | `app` | | ID of the Flagship app (`CD_FLAGS_APP`) |
-| `testers` | | optional list of user IDs that get every flag before users do (`CD_FLAGS_TESTERS`). The application then passes `userId` to Flagship |
-| `panel` | | address of the features page, such as `features.example.com` (`CD_FLAGS_PANEL`). Empty: no page |
+| `panel` | | address of the features page, such as `features.example.com` (`CD_FLAGS_PANEL`). Empty: no page, and then flags are changed in the Cloudflare dashboard |
 | `production-branch` | `main` | the branch that deploys |
 | `environment` | `production` | GitHub environment with the Cloudflare token |
+| `testers` | | no longer used |
 
 | Secret | Required | Purpose |
 |---|---|---|
-| `CLOUDFLARE_API_TOKEN` | for the features page, or without `CD_FLAGS_TOKEN` | the deploy's token. Without `CD_FLAGS_TOKEN` it needs Flagship App Read and Write |
-| `CD_FLAGS_TOKEN` | no | a token for the flags alone |
-| `CD_FLAGS_READ_TOKEN` | for the features page | the page's own token: Flagship App Read, and Account Analytics Read for its numbers. The page keeps it as a secret of its Worker, so give it nothing more |
+| `CD_FLAGS_TOKEN` | for the features page | reads and changes the flags of this one app. The page keeps it as a secret of its Worker, so give it nothing more |
+| `CLOUDFLARE_API_TOKEN` | for the features page | the deploy's token, which also deploys the page. Without a page it can take the place of `CD_FLAGS_TOKEN` and then needs Flagship App Read |
 | `CLOUDFLARE_ACCOUNT_ID` | no | falls back to the repository variable of that name |
+| `CD_FLAGS_READ_TOKEN` | no | no longer used |
 
 What it does not do yet:
 
-- **Flagship is a public beta, and Cloudflare has not announced its price** (December 2026). Only `scripts/flagship.mjs` knows Flagship here, and one small function in [`app/features.ts`](app/features.ts), which is the source of `cd-kit/features.ts`. Flagship also supports [OpenFeature](https://openfeature.dev/), the open standard for asking a flag service.
+- **Flagship is a public beta, and Cloudflare has not announced its price** (December 2026). The application is not tied to it: `withFeatures` takes the Flagship binding or any client of [OpenFeature](https://openfeature.dev/), the open standard for asking a flag service, so another service is one changed line there. In cd-kit, `scripts/flagship.mjs` is the only file that talks to it.
+- **For up to a minute after a change** a visitor may get the old and the new version in turn, because Cloudflare's servers don't learn of it at the same moment. The page waits this out before it says that a change has arrived.
 - **The features page needs a domain of the site's own.** Browsers share no cookie between two `workers.dev` addresses.
-- **Update** on the features page asks Flagship, not GitHub: the page holds no GitHub token. A change of an issue shows there after the run it starts, usually within two minutes. GitHub starts no run for a new "blocked by" link, a sub-issue, a project board or a pull request that is not merged yet; they show after the next run, a day later at most, and `gh workflow run cd-flags.yml` starts one now.
-- Each time the page is opened it asks Cloudflare's API at least once, and an account may ask 1,200 times in five minutes. The page reuses an answer for ten seconds, so a small team stays far below that.
-- **The check for strangers reads what the server sends.** It cannot see a feature that a script draws in the browser, or an answer of an API; it says so on the issue when the feature is on for everyone and `shows` still isn't found. It tries many spellings of an address, not every one, and knows only the paths of `try` and `files`.
+- **Update** on the features page asks Flagship, not GitHub: the page holds no GitHub token. A change of an issue shows there after the run it starts, usually within two minutes. GitHub starts no run for a new "blocked by" link, a sub-issue, a project board or a pull request that is not merged yet; they show after the next run, a day later at most, and `gh workflow run cd-flags.yml` starts one now. What people decide on the page is not written on the issue.
+- An account may ask Cloudflare's API 1,200 times in five minutes. Opening the page asks at least once, and a click a handful of times. The page reuses an answer for ten seconds, so a small team stays far below that.
+- **The check for strangers reads what the server sends.** It cannot see a feature that a script draws in the browser, or an answer of an API; it warns when the feature is on for everyone and `shows` still isn't found. It tries many spellings of an address, not every one, and knows only the paths of `try` and `files`.
 - **Code that the browser downloads is public**, also the code of a feature that is off. Hide data and actions on the server, where the API asks for the flag itself.
 - A site that answers cd-kit's visits with a bot check can't be looked at. The run then warns, and does not fail.
-- A feature leaves the page, with its history, when its flag leaves `flags.json`. Its issue keeps the comments. Numbers count how often a flag was asked for, not people, and Cloudflare estimates them from a sample when there are many.
-- A choice is about one browser, and it does not reach a Worker that is called without the cookie, such as a queue or a scheduled job.
+- A feature leaves the page, with its history, when it leaves `flags.json`. While its flag still exists in Flagship, the page reminds you of it. Numbers count how often a flag was asked for, not people, and Cloudflare estimates them from a sample when there are many.
+- **Turn on for me** is about one browser: a phone needs its own click. A flag remembers the last 200 browsers. It does not reach a Worker that is called without the cookie, such as a queue or a scheduled job.
 - CI does not run the tests with a flag on and off, and the smoke test does not turn features on.
-- The steps of a release are a person's comments. Nothing widens it by the clock, and nothing stops it by itself when errors rise.
+- A person chooses each step of a release. Nothing widens it by the clock, and nothing stops it by itself when errors rise.
+- One person can test and release alone.
 - A test in production uses production's data. Use a test account, and keep it out of your reports.
 
-**Experimental.** It becomes part of the default install only after a repository has taken three features from the first pull request to the removed flag with it, with at least one `/flag broken` and its fix on the way, and no user has seen a feature before its release.
+**Experimental.** It becomes part of the default install only after a repository has taken three features from the first pull request to the removed flag with it, with at least one **It is broken** and its fix on the way, and no user has seen a feature before its release.
 
 ### `pick-runner.yml`
 

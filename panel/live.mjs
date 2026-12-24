@@ -2,7 +2,7 @@
 // users get "off" is worse than none. scripts/flags.mjs saves with the deploy only what cannot be wrong later:
 // the context from GitHub, with its time, and what happened to each flag up to its last change then.
 
-import { stageOf } from "../scripts/flag-rules.mjs";
+import { stageOf, untouched, verdictOf } from "../scripts/flag-rules.mjs";
 import { events, shares } from "../scripts/panel-data.mjs";
 import { message } from "../scripts/retry.mjs";
 
@@ -17,6 +17,8 @@ const USE_DAYS = 30;
 const HISTORIES = 40;
 
 const date = (at) => new Date(at).toISOString().slice(0, 10);
+/** When the code of a feature last changed: a verdict from before that was about another version. */
+const changedAt = (prs = []) => prs.filter((pr) => pr.flagged && pr.at).map((pr) => pr.at).sort().at(-1) ?? "";
 
 async function use(engine, memo, { now, fresh, from }) {
 	if (!fresh && memo.use && now - memo.use.at < USE_FRESH) return memo.use;
@@ -45,11 +47,13 @@ export async function live(data, engine, memo, { now, fresh = false }) {
 	const features = await Promise.all(data.features.map(async (saved) => {
 		if (saved.planned) return saved;
 		const feature = { ...saved, ...(used.flags && { usage: used.flags[saved.name] ?? [] }) };
-		const flag = found.flags?.get(saved.name);
-		if (!flag) return { ...feature, failed: found.down ? "Flagship did not answer, so nobody knows here who has it." : "Flagship has no flag of this name yet. The next deploy makes it." };
-		const { users, disabled, marked, meta } = flag;
-		Object.assign(feature, { users, disabled, marked, since: meta.since, stage: stageOf(flag, today) });
-		if (flag.changed === saved.changed) return feature;
+		if (found.down) return { ...feature, failed: "Flagship did not answer, so nobody knows here who has it." };
+		// Nobody has touched it yet: whoever asks for it gets "off". The first action on this page creates it.
+		const flag = found.flags.get(saved.name) ?? untouched(saved.name);
+		const { users, disabled, testers, meta, changed } = flag;
+		const built = changedAt(saved.prs);
+		Object.assign(feature, { users, disabled, testers, changed, built, note: meta.note, verdict: verdictOf(flag, built), by: meta.by, stage: stageOf(flag, today, built) });
+		if (!changed || changed === saved.changed) return feature;
 		try {
 			if (++histories > HISTORIES) throw new Error("too many flags changed since the last deploy");
 			const history = await engine.history(saved.name);
@@ -59,7 +63,10 @@ export async function live(data, engine, memo, { now, fresh = false }) {
 			return feature;
 		}
 	}));
-	const page = { ...data, features, missing, today, from, read: now, down: found.down ?? "" };
+	const names = new Set(data.features.map((feature) => feature.name));
+	/** Flags of this page whose feature has left the code. An older version may still ask for them. */
+	const left = [...(found.flags?.values() ?? [])].filter((flag) => flag.meta.issue && !names.has(flag.key)).map((flag) => ({ name: flag.key, issue: flag.meta.issue }));
+	const page = { ...data, features, left, missing, today, from, read: now, down: found.down ?? "" };
 	memo.page = page.down ? null : page; // the next view asks again, and does not go back to an older answer
 	return page;
 }

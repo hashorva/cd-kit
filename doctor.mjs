@@ -19,13 +19,13 @@ import { fileURLToPath } from "node:url";
 const KIT = "hashorva/cd-kit";
 const ACTIONS_APP = 15368; // GitHub Actions, so that only a workflow can report "gate"
 const DEPLOY_SECRETS = ["CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"];
-const ENVIRONMENT_SECRETS = [...DEPLOY_SECRETS, "CD_DEPLOY_SECRETS", "CD_FLAGS_READ_TOKEN", "CD_FLAGS_TOKEN", "CD_MIGRATE_SECRETS"];
+const ENVIRONMENT_SECRETS = [...DEPLOY_SECRETS, "CD_DEPLOY_SECRETS", "CD_FLAGS_TOKEN", "CD_MIGRATE_SECRETS"];
 const REVIEW_KEYS = ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"];
 const KIT_SECRETS = [...ENVIRONMENT_SECRETS, "CD_APP_PRIVATE_KEY", "CD_FIXER_SECRETS", ...REVIEW_KEYS];
 /** Every CD_* variable cd-kit reads (tests/doctor.test.mjs compares this with the workflows). */
 export const KIT_VARIABLES = [
   "CD_APP_CLIENT_ID", "CD_BUILD_OUTPUT", "CD_DEPLOY_ENABLED", "CD_FIXER", "CD_FIXER_COMMAND",
-  "CD_FIXER_MAX_TRIES", "CD_FIXER_MODEL", "CD_FLAGS", "CD_FLAGS_APP", "CD_FLAGS_PANEL", "CD_FLAGS_TESTERS", "CD_MIGRATE", "CD_MIGRATE_COMMAND",
+  "CD_FIXER_MAX_TRIES", "CD_FIXER_MODEL", "CD_FLAGS", "CD_FLAGS_APP", "CD_FLAGS_PANEL", "CD_MIGRATE", "CD_MIGRATE_COMMAND",
   "CD_MIGRATIONS_ALLOW", "CD_MIGRATIONS_PATHS", "CD_NODE_VERSION_FILE", "CD_REVIEW", "CD_REVIEW_AUTO_MERGE",
   "CD_REVIEW_CRITICAL_MODEL", "CD_REVIEW_MAX_LINES", "CD_REVIEW_MAX_ROUNDS", "CD_REVIEW_MERGE_METHOD",
   "CD_REVIEW_MODEL", "CD_REVIEW_RISKY_PATHS", "CD_REVIEW_SKIP_AUTHORS", "CD_RUNS_ON", "CD_SMOKE_PATHS",
@@ -408,19 +408,19 @@ export function diagnose(s, { runsOn = null, now = Date.now() } = {}) {
     using("whether the AI fixer is on", s.variables, () => advice("cd-fixer.yml is installed but CD_FIXER is not true, so it does nothing", setVariable("CD_FIXER", "true")));
   }
   if (value("CD_FLAGS") === "true") {
-    if (!s.files["cd-flags.yml"]) problem("CD_FLAGS is on but cd-flags.yml is not installed, so no flag is created or changed", "Install with --flags (README, flags.yml)");
+    if (!s.files["cd-flags.yml"]) problem("CD_FLAGS is on but cd-flags.yml is not installed, so nothing checks that hidden features are hidden, and there is no features page", "Install with --flags (README, flags.yml)");
     if (!value("CD_FLAGS_APP")) problem("CD_FLAGS is on without CD_FLAGS_APP, so every run of cd-flags fails", setVariable("CD_FLAGS_APP", "<id of the Flagship app>"));
     if (value("CD_FLAGS_PANEL")) {
       using("the features page's token", s.environmentSecrets, (secrets) => {
-        if (has(secrets, "CD_FLAGS_READ_TOKEN")) ok("the features page has a token that can only read");
-        else problem("CD_FLAGS_PANEL is set without CD_FLAGS_READ_TOKEN, so the features page is not deployed", [`gh secret set CD_FLAGS_READ_TOKEN --env production -R ${s.repo}`, "A token for the Flagship app with Flagship App Read alone, and Account Analytics Read for its numbers"]);
+        if (has(secrets, "CD_FLAGS_TOKEN")) ok("the features page has a token of its own");
+        else problem("CD_FLAGS_PANEL is set without CD_FLAGS_TOKEN, so the features page is not deployed", [`gh secret set CD_FLAGS_TOKEN --env production -R ${s.repo}`, "A token for this Flagship app alone, with Flagship App Read and Edit, and Account Analytics Read for the page's numbers"]);
       });
     }
     if (s.files["cd-flags.yml"] && !s.files["cd-notify.yml"]?.match(/^ {4}workflows:[\s\S]*?(?=\n {4}types:)/m)?.[0].includes("cd-flags")) advice("nobody is told when a run of cd-flags fails, for example because strangers can see a hidden feature", "Install with --notify, and list cd-flags in cd-notify.yml (README, notify-failure.yml)");
     using("the last run of the feature flags", s.flagRuns, ({ workflow_runs: all }) => {
       const last = all.find((r) => r.event !== "pull_request" && r.status === "completed" && !["skipped", "cancelled"].includes(r.conclusion));
       if (last?.conclusion === "success") ok("the feature flags reach Flagship");
-      else if (last) problem(`the last run of cd-flags ended as ${last.conclusion}`, [last.html_url, "Its log says why: a hidden feature that strangers can see, a missing setting, or a token without Flagship App Read and Flagship App Write"]);
+      else if (last) problem(`the last run of cd-flags ended as ${last.conclusion}`, [last.html_url, "Its log says why: a hidden feature that strangers can see, a missing setting, or a token that may not read the Flagship app"]);
     });
   } else if (s.files["cd-flags.yml"]) {
     using("whether the feature flags are on", s.variables, () => advice("cd-flags.yml is installed but CD_FLAGS is not true, so it does nothing", setVariable("CD_FLAGS", "true")));

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Changed (experimental): the features page now has the buttons. A person turns a feature on for their own browser, says "It works" or "It is broken", releases it to 5, 10, 25 or 50% of users or to everyone, and turns it off again, all in one place. Each button is one change of the flag through Cloudflare's API, and the page says when it has reached every visitor. A release waits for "It works" on the version that is live, asks once more, and keeps who decided.
+- Changed (experimental): the `/flag` comments, the `flag:` labels and the reminders on issues are gone, and no workflow changes a flag any more. `cd-flags.yml` asks for read permissions only and no longer starts on a comment.
+- Changed (experimental): one token instead of two. The features page works with `CD_FLAGS_TOKEN`, which needs Flagship App Read and Edit for the one app, and Account Analytics Read for its numbers. The secret `CD_FLAGS_READ_TOKEN` and the input `testers` are accepted and no longer used.
+- Changed (experimental): `withFeatures` of `cd-kit/features.ts` needs no public key. "Turn on for me" is a random ID in a cookie, which the flag itself lists, so the application decides nothing about testers. It takes the Flagship binding or any OpenFeature client.
+- Changed (experimental): a flag is created by the first click on the features page, not by a deploy. Until then the application gets "off".
+
 ## v0.19.0 (2026-12-24)
 
 - Added (experimental): the features page (`CD_FLAGS_PANEL`, input `panel`). A small Worker behind Cloudflare Access lists the features behind a flag, and a person turns one on for their own browser and tries it on the production site. Who has a feature is asked from Flagship each time the page is opened, with a token that can only read (`CD_FLAGS_READ_TOKEN`); the page says when, has a button to ask again, and shows no older state when Flagship doesn't answer. Each feature also shows its labels, milestone, epic, pull requests, history, what it waits for, and how often its new version was shown (the last needs Account Analytics Read on the page's token). There are filters, a timeline and a map.

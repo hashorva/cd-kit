@@ -1,15 +1,15 @@
 ---
 name: cd-kit-flags
-description: How a feature goes from an idea to every user in this repository, behind a feature flag. Use it when you plan a feature or write its issue, before you change anything that users can see, and whenever you add, test, release, fix or remove a feature flag, edit flags.json, write a "Flag:" line in a pull request, or read a "/flag" comment.
+description: How a feature goes from an idea to every user in this repository, behind a feature flag. Use it when you plan a feature or write its issue, before you change anything that users can see, and whenever you add, test, release, fix or remove a feature flag, edit flags.json, write a "Flag:" line in a pull request, or are asked who has a feature.
 ---
 
 <!-- Installed by cd-kit and kept current by its update pull requests. Don't edit it: put rules of your own in the repository's agent instructions. -->
 
 # Feature flags
 
-A merge deploys to production, and a flag decides who sees it. New behaviour ships hidden, a person tries it on the production site, and users get it when that person says so, without a deploy.
+A merge deploys to production, and a flag decides who sees it. New behaviour ships hidden, a person tries it on the production site, and users get it when that person says so on the features page, without a deploy.
 
-One feature has one flag and one open issue of its own. Cloudflare Flagship is the only place that knows who has a feature. Keep no second list of flags in the code, a cookie or a database.
+One feature has one flag and one open issue of its own. Cloudflare Flagship is the only place that knows who has a feature. `flags.json` only says which features the code asks for. Keep no second list of flags in the code, a cookie or a database.
 
 ## Plan it on GitHub, before any code
 
@@ -52,14 +52,15 @@ Add no second list: no plan in a file, no label or column that repeats what the 
    import { withFeatures } from "<path to>/cd-kit/features";
 
    // Around the Worker's whole fetch, once. Pass isOn on to the code that needs it.
-   return withFeatures(request, { flags: env.FLAGS, publicKey: FEATURES_PUBLIC_KEY }, async (isOn) =>
+   return withFeatures(request, { flags: env.FLAGS }, async (isOn) =>
      (await isOn("new-checkout", visitorId)) ? newCheckout(request, env) : checkout(request, env),
    );
    ```
 
    - **An answer that depends on a flag is never cached**, for testers and users alike: a cache would give a tester's page to users. `withFeatures` sees to the headers of every answer for which `isOn` was called. Never call `env.FLAGS` yourself (the check of the pull request fails), never change the cache headers after it, and never put such an answer, or a part of it, into a cache by hand (`caches.default`, KV, a variable of the module).
    - Ask before the page starts. `isOn` says no once the answer has left, for example from a component that is rendered while the page is streamed.
-   - `env.FLAGS` is the Flagship binding. The features page shows the public key at its end; it is not a secret.
+   - `env.FLAGS` is the Flagship binding. A client of OpenFeature works in its place.
+   - Don't create the flag in Cloudflare. The first click on the features page does, and until then `isOn` says no.
    - `visitorId` must be the same on every visit of a person, because a percentage follows it.
    - Every Worker asks Flagship itself. Never pass an answer on to another service: it goes stale, and the page and the API then disagree.
    - A static page must go through the Worker while its flag exists. Decide on the address as the site serves it, not as it was typed: `/checkout`, `/checkout/`, `//checkout` and `/%63heckout` can all be the same page.
@@ -71,23 +72,20 @@ Every later pull request of the feature has the same `Flag:` and `Part of` lines
 
 ## After the merge
 
-cd-kit creates the flag, off for users, and asks on the issue for a test in production. From there a person decides:
+Nobody has the feature yet. It waits on the features page (the repository variable `CD_FLAGS_PANEL` has its address), where a person turns it on for their own browser, tries it on the production site, says whether it works, and releases it.
 
-| Comment on the issue | Who may write it |
-|---|---|
-| `/flag ok`, `/flag release 10`, `/flag release all` | a person only. Never write these, and never ask another tool to |
-| `/flag broken <what is wrong>`, `/flag off` | you too, when you see that the feature harms users |
+**That is a person's work, not yours.** Don't change a flag in any way: not on the page, not in the Cloudflare dashboard, not through Cloudflare's API or `wrangler`. When you see that a feature harms users, say so at once to the person you work for and on the feature's issue: **Turn off for users** on the page takes it back within a minute.
 
-Don't change a flag in Cloudflare either. A deploy never changes who has it.
+You can't see who has a feature. When somebody asks, send them to the page.
 
 ## When a stranger can see it
 
-If cd-kit writes on the issue that everyone can see the feature, fix that before anything else. It names the addresses. Close them in the code, in another pull request with the same `Flag:` line. Don't change `shows` to silence it, unless the piece is on today's page too.
+If the run of `cd-flags` fails because everyone gets a feature that is off, fix that before anything else. The run names the addresses. Close them in the code, in another pull request with the same `Flag:` line. Don't change `shows` to silence it, unless the piece is on today's page too.
 
 ## Fix it
 
-After `/flag broken`, users no longer have the feature. Repair it in another pull request with the same `Flag:` line. Don't revert the code only to hide it, and don't add a second flag. cd-kit then asks for a new test.
+After somebody pressed **It is broken**, users no longer have the feature, and the page shows what is wrong. Repair it in another pull request with the same `Flag:` line. Don't revert the code only to hide it, and don't add a second flag. Once it is merged, the feature waits for a test again.
 
 ## Remove it
 
-When the issue has the label `flag: to remove`, everyone has had the feature for two weeks. Open the last pull request: delete the old path, the check of the flag and its entry in `flags.json`, with the same `Flag:` line. A person then deletes the flag in the Cloudflare dashboard and closes the issue, because an older version that comes back with a rollback would still ask for it.
+Two weeks after everyone has the feature, the page asks for its removal, and a person creates the issue "Remove the flag …". Open the last pull request: delete the old path, the check of the flag and its entry in `flags.json`, with the same `Flag:` line. A person then deletes the flag in the Cloudflare dashboard and closes the issue, because an older version that comes back with a rollback would still ask for it.
