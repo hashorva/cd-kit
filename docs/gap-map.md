@@ -4,17 +4,17 @@ This page checks cd-kit, stage by stage, against Valentina Servile's *Continuous
 
 The book assumes people write and review the code. In repositories that use cd-kit, AI agents write most of it. Where the book has nothing to say about that, the next piece is marked **our addition**.
 
-Status: ✅ covered · 🟡 partly · 🔴 missing · ⚠️ cd-kit contradicts the book.
+Status: ✅ covered · 🟡 partly, or built and not proven yet · 🔴 missing · ⚠️ cd-kit contradicts the book. What repositories really use is in the [README](../README.md#from-issue-to-everyone-where-cd-kit-stands).
 
 | # | Stage | Status | One-line gap |
 |---|---|---|---|
-| 1 | Issue and slicing | 🔴 | No story template, and no deployment plan before coding |
+| 1 | Issue and slicing | 🟡 | Agents have a guide for planning, experimentally; no story template, and no deployment plan before coding |
 | 2 | Coding | 🟡 | The rules are prose in each repository; agents drift from prose |
 | 3 | Pull request and CI | 🟡 | The live-code check on a new schema is only as strong as each repository's database test; no flake check |
 | 4 | Review | 🟡 | Experimental review loop (`ai-review.yml` inside `cd.yml`, required by `gate`); one repository has run it since 2026-12-18 |
 | 5 | Merge | 🟡 | Auto-merge after a passing review is experimental; no merge window, nobody on watch at night |
 | 6 | Deploy | 🟡 | Code is covered. Migrations deploy alone only where the experimental migration-alone check is on, and run only with `CD_MIGRATE=true` |
-| 7 | Test in production | 🟡 | A person tests behind a flag, experimentally; smoke tests never do |
+| 7 | Test in production | 🟡 | A person tests behind a flag, and cd-kit checks that hidden features stay hidden, both experimentally; smoke tests never turn a flag on |
 | 8 | Release | 🟡 | Release by a comment is experimental; nothing widens or stops it by itself |
 | 9 | Cleanup | 🟡 | A reminder is experimental; a person or an agent still writes the removal |
 | 10 | Learn | 🔴 | No measured flow, and incidents do not become checks |
@@ -27,7 +27,7 @@ cd-kit is a library that four repositories call through the moving `@v0` tag. Ea
 2. **Proven.** The pull request that adds the piece states its proof up front: which repository runs it, for how long, and what counts as success (real catches, no false blocks).
 3. **Default.** A separate change turns it on for everyone. If that changes what an existing caller deploys, or blocks something that used to pass, it is a major release and needs the maintainer's OK (AGENTS.md).
 
-## 1. Issue and slicing 🔴
+## 1. Issue and slicing 🟡
 
 **The book**
 - Slice work vertically: each story delivers something a user can see, across every layer it needs, in hours or days rather than weeks (ch. 6, "Horizontal Versus Vertical Slicing", "INVEST", "Small Slices").
@@ -43,7 +43,7 @@ cd-kit is a library that four repositories call through the moving `@v0` tag. Ea
   Every field is either filled in or explicitly marked not relevant.
 - Plan the sequence of deployments before writing code: current state, target state, then the small steps between them (ch. 8, introduction; ch. 9, "Deployment 13").
 
-**cd-kit today:** nothing. Issue templates live in each repository, if they exist at all.
+**cd-kit today (experimental):** the guide for AI agents that `install.sh --flags` writes starts here: search first, one issue of GitHub's type Feature for each feature, its milestone, one sub-issue for each pull request, and "blocked by" for the order. The features page shows such an issue as planned before any code exists. Nothing checks that an agent did this, and the fields above are still each repository's own.
 
 **Next piece (experimental):** an installer option that adds an issue form with these seven fields plus a "deployment plan" field. **Our addition:** the coding agent posts the plan as its first comment before opening a pull request, and the reviewer (stage 4) checks each pull request against that plan.
 

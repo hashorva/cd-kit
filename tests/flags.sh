@@ -20,7 +20,7 @@ panel=$!
 node --test scripts/leaks.test.mjs >"$work/leaks.log" 2>&1 &
 leaks=$!
 
-python3 -I - .github/workflows/flags.yml templates/cd-flags.yml "$work/settings.sh" scripts/flags.mjs scripts/flagship.mjs scripts/panel.mjs "$work/page.sh" templates/cd-notify.yml <<'PY' || fails=$((fails + 1))
+python3 -I - .github/workflows/flags.yml templates/cd-flags.yml "$work/settings.sh" scripts/flags.mjs scripts/flagship.mjs scripts/panel.mjs "$work/page.sh" templates/cd-notify.yml "$work/visit.sh" <<'PY' || fails=$((fails + 1))
 import json, re, sys, yaml
 
 fails = 0
@@ -86,7 +86,7 @@ check("one step holds the token, and has all the script reads", len(env) == 1
 page = run["steps"][-3:-1]
 last = run["steps"][-1]
 check("last it visits the features page, signed out and without a secret, also when nothing was deployed",
-      last["run"] == "node .cd-kit/scripts/panel.mjs visit" and set(last["env"]) == {"PANEL"} and last["if"] == "${{ !cancelled() && inputs.panel != '' }}")
+      last["run"].splitlines()[-1] == "node .cd-kit/scripts/panel.mjs visit" and last["env"] == {k: page[1]["env"][k] for k in ("PANEL", "FEATURES")} and last["if"] == "${{ !cancelled() && inputs.panel != '' }}")
 check("it asks the site whether hidden features are hidden, and twice before it says no", int(env[0]["env"]["LOOK"]) >= 10_000)
 check("the features page is off by default, and does not wait for flags that failed", all(s["if"] == "${{ !cancelled() && inputs.panel != '' }}" for s in page))
 check("wrangler is installed without a secret, and only its deploy has the token",
@@ -97,6 +97,7 @@ check("the page's own token reaches only its deploy, and the token that writes n
 check("its deploy has all the script reads", set(re.findall(r"env\.([A-Z_]+)", open(sys.argv[6]).read())) - {"GITHUB_REPOSITORY", "CLOUDFLARE_API_URL"} <= set(page[1]["env"]))
 open(sys.argv[3], "w").write(env[0]["run"])
 open(sys.argv[7], "w").write(page[1]["run"])
+open(sys.argv[9], "w").write(last["run"])
 sys.exit(1 if fails else 0)
 PY
 
@@ -138,6 +139,22 @@ check "the page is prepared, then deployed with its key" test "$out" = "started 
 wrangler deploy --config out/wrangler.json --secrets-file out/secrets.json"
 if READ=yes page broken CLOUDFLARE_API_TOKEN=t FLAGS_READ_TOKEN=r WRANGLER_FAILS=1 >/dev/null 2>&1; then fail "a deploy that fails is an error"; else pass "a deploy that fails is an error"; fi
 check "the key never stays on the runner" test ! -e "$work/page-full/out" -a ! -e "$work/page-broken/out"
+
+# --- the step that visits it ------------------------------------------------------
+visit() { # name; runs the step in a directory of its own
+  local dir="$work/visit-$1"
+  mkdir -p "$dir/repo" "$dir/bin"
+  printf '#!/bin/sh\necho "started $*"\n' >"$dir/bin/node"
+  chmod +x "$dir/bin/node"
+  [ "${READ:-}" != yes ] || echo '[]' >"$dir/features.json"
+  [ "${REGISTRY:-}" != yes ] || echo '{}' >"$dir/repo/flags.json"
+  (cd "$dir" && env -i PATH="$dir/bin:$PATH" PANEL=features.example.com FEATURES=features.json bash -e "$work/visit.sh")
+}
+out=$(visit nothing 2>&1) && check "a repository without flags has no features page to visit" test "$out" = "No flags yet, so there is no features page to visit."
+out=$(READ=yes visit planned 2>&1) || true
+check "a page that was just deployed is visited, also when it only shows what is planned" test "$out" = "started .cd-kit/scripts/panel.mjs visit"
+out=$(REGISTRY=yes visit unread 2>&1) || true
+check "flags that could not be read do not stop the visit" test "$out" = "started .cd-kit/scripts/panel.mjs visit"
 
 if wait "$panel"; then pass "features page: $(sed -n 's/^# pass //p' "$work/panel.log") tests"; else grep -A20 '^ *not ok' "$work/panel.log" | head -80; fail "features page tests"; fi
 if wait "$leaks"; then pass "leaks.mjs: $(sed -n 's/^# pass //p' "$work/leaks.log") tests"; else grep -A20 '^ *not ok' "$work/leaks.log" | head -80; fail "leaks.mjs tests"; fi

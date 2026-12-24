@@ -27,14 +27,14 @@ The book assumes people write and review the code. In the repositories that use 
 flowchart TD
   subgraph book ["The chain: what the book asks, what cd-kit does today"]
     direction TB
-    s1("🔴 1 · Issue and slicing · ch. 6–8<br/>small vertical slices, a story template,<br/>a deployment plan before the first commit<br/><b>missing:</b> template and plan")
+    s1("🟡 1 · Issue and slicing · ch. 6–8<br/>small vertical slices, a story template,<br/>a deployment plan before the first commit<br/><b>today:</b> a guide: one Feature issue, its milestone,<br/>one sub-issue per pull request (experimental)<br/><b>missing:</b> template and plan")
     s2("🟡 2 · Coding · ch. 3, 4, 7, 8<br/>flag in the first commit, expand and contract,<br/>tests in the same change<br/><b>today:</b> each pull request names its flag (experimental);<br/>the other rules are prose in each repository")
     s3("🟡 3 · Pull request and CI · ch. 1, 3, 4, 9, 10<br/><b>today:</b> ci.yml and gate on every push;<br/>migration alone runs the live code<br/>on the new schema (experimental)<br/><b>missing:</b> flake check, flag-ON tests")
     s4("🟡 4 · Review · ch. 4, 5<br/>reviewed before the merge, never after<br/><b>today:</b> review loop inside gate (experimental);<br/>critical pull requests also need a person")
     s5("🟡 5 · Merge · ch. 1, 2, 5<br/>no manual step after the main branch<br/><b>today:</b> auto-merge after a passing review<br/>for non-critical pull requests (experimental)<br/><b>missing:</b> merge window, someone on watch")
     s6("🟡 6 · Deploy · ch. 1, 4, 8, 10<br/>every merge deploys; a migration deploys alone<br/><b>today:</b> dark deploy, automatic rollback,<br/>migrations before traffic with CD_MIGRATE=true<br/><b>missing:</b> a record linking deploy, issue and review")
-    s7("🟡 7 · Test in production · ch. 11<br/><b>today:</b> smoke paths in the dark deploy, 5xx watch;<br/>a person turns the new feature on for their own browser,<br/>then answers ok or broken on the issue (experimental)<br/><b>missing:</b> flag-ON smoke, scheduled smoke")
-    s8("🟡 8 · Release to everyone · ch. 3, 12<br/>a flag change, not a deploy: ramp from a few percent<br/>to everyone in hours; flagged code is inventory<br/><b>today:</b> a comment sets the percentage,<br/>only after a test in production (experimental)<br/><b>missing:</b> steps by the clock, a stop on errors")
+    s7("🟡 7 · Test in production · ch. 11<br/><b>today:</b> smoke paths in the dark deploy, 5xx watch;<br/>after each deploy and daily, a check that hidden is hidden;<br/>a person turns the new feature on for their own browser,<br/>then answers ok or broken on the issue (experimental)<br/><b>missing:</b> flag-ON smoke, scheduled smoke")
+    s8("🟡 8 · Release to everyone · ch. 3, 12<br/>a flag change, not a deploy: ramp from a few percent<br/>to everyone in hours; flagged code is inventory<br/><b>today:</b> a comment sets the percentage,<br/>only after a test in production; the features page<br/>shows who has what, asked live (experimental)<br/><b>missing:</b> steps by the clock, a stop on errors")
     s9("🟡 9 · Cleanup · ch. 8, 9<br/>remove a flag a week or two after 100%<br/><b>today:</b> a reminder on the issue after 14 days (experimental)<br/><b>missing:</b> the removal itself")
     s10("🔴 10 · Learn · ch. 2, 4<br/>DORA metrics, flow ratio, readiness inventory<br/><b>missing:</b> a scorecard; incidents do not become checks")
     s1 --> s2 --> s3 --> s4 --> s5 --> s6 --> s7 --> s8 --> s9 --> s10
@@ -42,7 +42,7 @@ flowchart TD
 
   subgraph ai ["🤖 AI in the chain: our additions, not in the book"]
     direction TB
-    a1("🤖 planned: the agent posts the deployment plan<br/>before coding; the review checks the pull request against it")
+    a1("🤖 built: agents plan on GitHub, from a guide<br/>that cd-kit installs and keeps current<br/>planned: a deployment plan that the review checks against")
     a2("🤖 in use: coding agents write the code<br/>planned: each written rule becomes a CI check")
     a3("🤖 built: AI fixer repairs red Dependabot pull requests:<br/>lint, typecheck, test and build judge each edit before the push,<br/>at most 3 tries · a person merges")
     a4("🤖 built: AI review loop, required by gate<br/>blocks: back to draft with findings, the agent fixes and pushes<br/>passes: marked ready · 5 blocks in a row: a person decides")
@@ -77,13 +77,23 @@ flowchart TD
   classDef missing fill:#ffe4e6,stroke:#ec003f,color:#8b0836
   classDef aibuilt fill:#ede9fe,stroke:#7c3aed,color:#3b0764
   classDef aiplanned fill:#f5f3ff,stroke:#a78bfa,color:#4c1d95,stroke-dasharray:5 4
-  class s2,s3,s4,s5,s6,s7,s8,s9,k1 partly
-  class s1,s10,k2 missing
-  class a2,a3,a4,a5,k3 aibuilt
-  class a1,a6,a8,a9,a10,k4 aiplanned
+  class s1,s2,s3,s4,s5,s6,s7,s8,s9,k1 partly
+  class s10,k2 missing
+  class a1,a2,a3,a4,a5,k3 aibuilt
+  class a6,a8,a9,a10,k4 aiplanned
 ```
 
-In short: cd-kit ships every merge to production safely, and it has started to put an AI review and a person where the book puts review. It can take a feature from deployed to released with a flag, which no repository has proved yet. It does not yet clean up by itself or measure the flow. The order of the next pieces is at the end of the gap map.
+**Built is not proven.** What a repository really uses today (24 December 2026):
+
+| Stages | In real use |
+|---|---|
+| 3 and 6 · CI, `gate`, deploy | every repository that uses cd-kit, on every merge |
+| 3 · migration alone, 4 · AI review | one repository, on every pull request |
+| 3 · AI fixer | tried on two pull requests; both times it stopped and said why, so it has repaired nothing yet |
+| 1, 2, 7, 8, 9 · from a planned feature to a removed flag | none yet: built and tested, but no feature has gone through |
+| 10 · learning from numbers | not built |
+
+In short: cd-kit ships every merge to production safely, and one repository has the AI review where the book puts review. The second half, from deployed to released, follows the book on paper; it counts once a real feature has gone through it. cd-kit does not yet clean up by itself or measure the flow. The order of the next pieces is at the end of the gap map.
 
 ## The standard
 
@@ -1008,7 +1018,7 @@ flowchart TD
   strangers -- yes --> leak("alarm: the run fails, the issue of the feature<br/>and a ci-red issue name the addresses")
   leak -- "same Flag line" --> fix
   strangers -- "no, and again every day" --> ask("cd-kit comments on the issue:<br/>ready to test in production, at this address")
-  ask --> own("features page, behind Cloudflare Access:<br/>who has it, asked from Flagship each time,<br/>its pull requests, milestone and what it waits for,<br/>and a switch: on for me, in this browser only")
+  ask --> own("features page, behind Cloudflare Access:<br/>who has it, asked from Flagship each time,<br/>its pull requests, milestone and what it waits for,<br/>and a switch: on for me, in this browser only.<br/>Each run checks that it is up, and closed to strangers")
   change(["the type, a label, milestone, person or<br/>the state of the issue changes"]) -. "cd-kit reads it again" .-> own
   own --> try{"a person tries it<br/>on the production site"}
   try -- "/flag broken" --> broken("off for users;<br/>a person can still turn it on for themselves")
@@ -1115,7 +1125,7 @@ The page also shows what each feature belongs to. That part comes from GitHub: c
 
 Filter by words, stage, label, milestone and epic, group by stage, epic or milestone. The filters are in the address, so a view can be sent to a colleague. Four numbers stand at the top: what waits for a test and since when, what is in production without users (inventory, ch. 2, "Lean and Software Development"), the days from merge to everyone, and how often new versions were shown.
 
-The features page is a small Worker that cd-kit deploys. It keeps your choice for seven days in a cookie of the whole domain and signs it, so nobody can make one for themselves. **It is watched too:** each run ends with a visit to the page, signed out. If it is down, or open to everybody, the run fails and an issue opens. It cannot release anything, because its token can only read, and [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/) decides who gets in. The book describes the cookie, and asks that a product owner can do this without a terminal (ch. 11, "Feature Toggle Activation Strategies").
+The features page is a small Worker that cd-kit deploys. It keeps your choice for seven days in a cookie of the whole domain and signs it, so nobody can make one for themselves. **It is watched too:** from the first flag on, each run ends with a visit to the page, signed out. If it is down, or open to everybody, the run fails and an issue opens. It cannot release anything, because its token can only read, and [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/) decides who gets in. The book describes the cookie, and asks that a product owner can do this without a terminal (ch. 11, "Feature Toggle Activation Strategies").
 
 A feature that only shows for signed-in accounts can also be tested with a mark on the account: pass `tester: true` to Flagship for it. Only your team may set that mark, so it does not belong in a profile that users edit.
 
