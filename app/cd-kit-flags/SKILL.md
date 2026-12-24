@@ -65,9 +65,9 @@ Add no second list: no plan in a file, no label or column that repeats what the 
    - A static page must go through the Worker while its flag exists. Decide on the address as the site serves it, not as it was typed: `/checkout`, `/checkout/`, `//checkout` and `/%63heckout` can all be the same page.
    - Browser code asks an endpoint of the Worker. **Everybody can read the JavaScript, the images and the texts that the site sends, also of a feature that is off.** So nothing secret goes there, and an API behind the feature asks for the flag itself.
 4. Test both versions. A stand-in for the binding is enough: `{ getBooleanValue: async () => true }`.
-5. Write in the pull request `Flag: new-checkout` and `Part of #12`. Never `Closes #12`: the issue stays open until the flag is gone.
+5. Write in the pull request `Flag: new-checkout` and `Part of #12`, which links it to the feature, and `Closes #13` for the sub-issue it finishes. Never `Closes #12`: the issue of the feature stays open until the flag is gone.
 
-Every later pull request of the feature has the same two lines and reuses the flag.
+Every later pull request of the feature has the same `Flag:` and `Part of` lines and reuses the flag.
 
 ## After the merge
 
