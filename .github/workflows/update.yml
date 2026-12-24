@@ -87,7 +87,13 @@ jobs:
           GH_TOKEN: ${{ steps.app.outputs.token }}
         run: |
           set -euo pipefail
-          if [ -z "$(git status --porcelain -- .github/workflows)" ]; then
+          # Where install.sh writes. Only these: the update commits nothing else. A repository
+          # may ignore one of them, and git refuses to be asked to add that.
+          paths=(.github/workflows)
+          for path in .agents/skills/cd-kit-flags .claude/skills cd-kit; do
+            if [ -e "$path" ] && ! git check-ignore -q "$path"; then paths+=("$path"); fi
+          done
+          if [ -z "$(git status --porcelain -- "${paths[@]}")" ]; then
             echo "::notice::cd-kit files are up to date"
             echo "changed=false" >> "$GITHUB_OUTPUT"
             exit 0
@@ -97,7 +103,7 @@ jobs:
           git config user.email "${bot_id}+${APP_SLUG}[bot]@users.noreply.github.com"
           pin=$(sed -n 's/^# Installed by cd-kit (.*) at \(.*\)\.$/\1/p' .github/workflows/cd.yml | head -1)
           git switch -c cd-kit/update
-          git add .github/workflows
+          git add -- "${paths[@]}"
           # scripts/trial.mjs finds the merge by this title.
           git commit -q -m "ci: update cd-kit files ($pin)"
           git push -q -f origin cd-kit/update
@@ -139,7 +145,7 @@ jobs:
             const autoMerge = process.env.AUTO_MERGE === 'true';
             const base = (await github.rest.repos.get({ owner, repo })).data.default_branch;
             const body = [
-              `The cd-kit files in \`.github/workflows\` re-rendered from cd-kit ${process.env.VERSION}.`,
+              `The cd-kit files re-rendered from cd-kit ${process.env.VERSION}.`,
               '',
               autoMerge
                 ? 'Opened by the `cd-kit update` workflow. It merges itself once `gate` passes, because the repository variable `CD_UPDATE_AUTO_MERGE` is `true`.'

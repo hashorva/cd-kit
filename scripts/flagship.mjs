@@ -1,5 +1,6 @@
-// Cloudflare Flagship, the flag service behind flags.mjs. This file is the only one that knows it: another
-// service needs another file with the same `read`, `list`, `write`, `remember`, `history` and `usage`.
+// Cloudflare Flagship, the flag service behind flags.mjs and the features page. This file is the only one that
+// knows it: another service needs another file with the same `read`, `list`, `write`, `remember`, `history` and
+// `usage`. The page runs it in a Worker, so it uses nothing of Node.
 // API: https://developers.cloudflare.com/api/resources/flagship
 //
 // A flag cd-kit writes has these rules, in this order, and is off for whoever matches none:
@@ -10,7 +11,7 @@
 //
 // Env: CLOUDFLARE_ACCOUNT_ID, FLAGS_APP, FLAGS_TOKEN, CLOUDFLARE_API_URL (tests).
 
-import { retry } from "./ai-review.mjs";
+import { retry } from "./retry.mjs";
 
 const on = (conditions, more) => ({ conditions, serve_variation: "on", ...more });
 const only = (attribute, operator, value) => [{ attribute, operator, value }];
@@ -30,7 +31,7 @@ export function rulesFor({ testers, users }) {
  * changed them in the dashboard, and guessing could show a feature to people.
  */
 export function readFlag(flag) {
-	const state = { key: flag.key, disabled: flag.enabled === false, marked: false, testers: [], users: 0, meta: flag.metadata ?? {}, raw: flag };
+	const state = { key: flag.key, disabled: flag.enabled === false, marked: false, testers: [], users: 0, meta: flag.metadata ?? {}, changed: flag.updated_at, raw: flag };
 	const rules = [...(flag.rules ?? [])].sort((a, b) => a.priority - b.priority);
 	const known = flag.variations?.on === true && flag.variations?.off === false;
 	// Cloudflare's advice for a finished rollout: no rules, and `on` as the default. Its switch does nothing then.
@@ -49,20 +50,22 @@ export function readFlag(flag) {
 	return state;
 }
 
-export function flagship(env) {
+/** `patience`: how long to wait for each answer (timeoutMs) and how often to ask again, as `retry` takes it. */
+export function flagship(env, { timeoutMs = 30_000, ...patience } = {}) {
+	const ask = (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
 	const api = env.CLOUDFLARE_API_URL || "https://api.cloudflare.com/client/v4";
 	const base = `${api}/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/flagship/apps/${env.FLAGS_APP}/flags`;
 	const request = (method, path, body) => retry(async () => {
-		const response = await fetch(`${base}${path}`, {
+		const response = await ask(`${base}${path}`, {
 			method,
 			headers: { authorization: `Bearer ${env.FLAGS_TOKEN}`, "content-type": "application/json" },
 			body: body && JSON.stringify(body),
 		});
 		if (response.ok) return response.json();
 		const { errors } = await response.json().catch(() => ({}));
-		const hint = [401, 403].includes(response.status) ? " (the token needs Flagship App Read and Flagship App Write)" : "";
+		const hint = [401, 403].includes(response.status) ? ` (the token needs Flagship App Read${method === "GET" ? "" : " and Flagship App Write"})` : "";
 		throw Object.assign(new Error(`Flagship ${method} ${path || "/"}: HTTP ${response.status}${errors?.[0]?.message ? `, ${errors[0].message}` : ""}${hint}`), { status: response.status });
-	});
+	}, patience);
 	const read = async (key) => {
 		try {
 			return readFlag((await request("GET", `/${key}`)).result);
@@ -124,7 +127,7 @@ export function flagship(env) {
 		usage: (from) => retry(async () => {
 			const query = `query ($account: String!, $app: String!, $from: Time, $to: Time) { viewer { accounts(filter: { accountTag: $account }) {
 				flagshipFlagEvaluationsAdaptiveGroups(limit: 10000, filter: { appId: $app, datetime_geq: $from, datetime_leq: $to }) { count dimensions { date flagKey variant } } } } }`;
-			const response = await fetch(`${api}/graphql`, {
+			const response = await ask(`${api}/graphql`, {
 				method: "POST",
 				headers: { authorization: `Bearer ${env.FLAGS_TOKEN}`, "content-type": "application/json" },
 				body: JSON.stringify({ query, variables: { account: env.CLOUDFLARE_ACCOUNT_ID, app: env.FLAGS_APP, from: `${from}T00:00:00Z`, to: new Date().toISOString() } }),
@@ -132,7 +135,7 @@ export function flagship(env) {
 			const { data, errors } = await response.json().catch(() => ({}));
 			if (!data?.viewer?.accounts?.[0] || errors?.length) {
 				// The status is kept so that a refusal is not asked again.
-				throw Object.assign(new Error(`${errors?.[0]?.message ?? `HTTP ${response.status}`}. The token of the flags needs Account Analytics Read for it`), { status: response.ok ? 403 : response.status });
+				throw Object.assign(new Error(`${errors?.[0]?.message ?? `HTTP ${response.status}`}. The token of this page needs Account Analytics Read for it`), { status: response.ok ? 403 : response.status });
 			}
 			const flags = {};
 			for (const { count, dimensions: { date, flagKey, variant } } of data.viewer.accounts[0].flagshipFlagEvaluationsAdaptiveGroups) {
@@ -140,6 +143,6 @@ export function flagship(env) {
 				day[variant === "on" ? "on" : variant === "off" ? "off" : "failed"] += count;
 			}
 			return Object.fromEntries(Object.entries(flags).map(([key, days]) => [key, Object.values(days).sort((a, b) => a.date.localeCompare(b.date))]));
-		}),
+		}, patience),
 	};
 }

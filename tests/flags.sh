@@ -39,14 +39,17 @@ on = caller.get("on", caller.get(True))
 read, run = jobs["check"], jobs["run"]
 
 check("no pull_request_target", "pull_request_target" not in text + caller_text)
-check("it looks at a pull request, after cd, at a comment, daily and by hand",
-      set(on) == {"pull_request", "workflow_run", "issue_comment", "schedule", "workflow_dispatch"} and on["workflow_run"]["workflows"] == ["cd"]
+check("it looks at a pull request, after cd, at a comment, at a change of an issue, daily and by hand",
+      set(on) == {"pull_request", "workflow_run", "issue_comment", "issues", "schedule", "workflow_dispatch"} and on["workflow_run"]["workflows"] == ["cd"]
       and "edited" in on["pull_request"]["types"] and on["issue_comment"]["types"] == ["created"])
 cond = " ".join(call["if"].split())
 check("it is off by default", cond.startswith("vars.CD_FLAGS == 'true' && "))
 check("a comment starts it only as a command, on an issue, from someone of the repository", all(c in cond for c in (
     "!github.event.issue.pull_request", "startsWith(github.event.comment.body, '/flag')",
     """contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)""")))
+check("an issue starts it only when it has a flag, and for all that the features page shows of it",
+      "(github.event_name != 'issues' || contains(join(github.event.issue.labels.*.name, '|'), 'flag: '))" in cond
+      and set(on["issues"]["types"]) == {"edited", "closed", "reopened", "labeled", "unlabeled", "milestoned", "demilestoned", "assigned", "unassigned"})
 check("only a green cd of a merge starts it", "workflow_run.conclusion == 'success'" in cond and "workflow_run.event == 'push'" in cond)
 check("the caller is pinned to the release", call["uses"] == "hashorva/cd-kit/.github/workflows/flags.yml@__CD_KIT_REF__")
 check("every input and secret it passes exists", set(call["with"]) <= set(inputs["inputs"]) and set(call["secrets"]) == set(inputs["secrets"]))
@@ -82,6 +85,8 @@ check("the features page is off by default, and does not wait for flags that fai
 check("wrangler is installed without a secret, and only its deploy has the token",
       "secrets." not in json.dumps(page[0]) and [s["name"] for s in run["steps"] if "CLOUDFLARE_API_TOKEN" in s.get("env", {})] == [page[1]["name"]])
 check("the page reads what the flags step wrote", page[1]["env"]["FEATURES"] == env[0]["env"]["FEATURES"] and page[1]["env"]["PANEL"] == env[0]["env"]["PANEL"] == "${{ inputs.panel }}")
+check("the page's own token reaches only its deploy, and the token that writes never does",
+      [s["name"] for s in run["steps"] if "CD_FLAGS_READ_TOKEN" in json.dumps(s)] == [page[1]["name"]] and "CD_FLAGS_TOKEN" not in json.dumps(page[1]))
 check("its deploy has all the script reads", set(re.findall(r"env\.([A-Z_]+)", open(sys.argv[6]).read())) - {"GITHUB_REPOSITORY", "CLOUDFLARE_API_URL"} <= set(page[1]["env"]))
 open(sys.argv[3], "w").write(env[0]["run"])
 open(sys.argv[7], "w").write(page[1]["run"])
@@ -119,11 +124,12 @@ page() { # name, environment...
   (cd "$dir" && env -i PATH="$dir/bin:$PATH" TOOLS=tools OUT=out FEATURES=features.json "$@" bash -e "$work/page.sh")
 }
 out=$(page unread CLOUDFLARE_API_TOKEN=t 2>&1) && check "flags that were not read leave the page as it is" test "$out" = "The flags were not read: the features page stays as it is."
-if out=$(READ=yes page token 2>&1); then fail "the page needs the deploy's token"; else check "the page says which token is missing" grep -qF 'the secret CLOUDFLARE_API_TOKEN' <<<"$out"; fi
-out=$(READ=yes page full CLOUDFLARE_API_TOKEN=t 2>&1) || true
+if out=$(READ=yes page token 2>&1); then fail "the page needs the tokens"; else check "the page says which tokens are missing" grep -qF 'Not set: the secret CLOUDFLARE_API_TOKEN, which deploys it, and the secret CD_FLAGS_READ_TOKEN' <<<"$out"; fi
+if out=$(READ=yes page reads CLOUDFLARE_API_TOKEN=t 2>&1); then fail "the page needs a token to read with"; else check "it takes no other token in its place" grep -qF 'Not set: the secret CD_FLAGS_READ_TOKEN' <<<"$out"; fi
+out=$(READ=yes page full CLOUDFLARE_API_TOKEN=t FLAGS_READ_TOKEN=r 2>&1) || true
 check "the page is prepared, then deployed with its key" test "$out" = "started .cd-kit/scripts/panel.mjs
 wrangler deploy --config out/wrangler.json --secrets-file out/secrets.json"
-if READ=yes page broken CLOUDFLARE_API_TOKEN=t WRANGLER_FAILS=1 >/dev/null 2>&1; then fail "a deploy that fails is an error"; else pass "a deploy that fails is an error"; fi
+if READ=yes page broken CLOUDFLARE_API_TOKEN=t FLAGS_READ_TOKEN=r WRANGLER_FAILS=1 >/dev/null 2>&1; then fail "a deploy that fails is an error"; else pass "a deploy that fails is an error"; fi
 check "the key never stays on the runner" test ! -e "$work/page-full/out" -a ! -e "$work/page-broken/out"
 
 if wait "$panel"; then pass "features page: $(sed -n 's/^# pass //p' "$work/panel.log") tests"; else grep -A20 '^ *not ok' "$work/panel.log" | head -80; fail "features page tests"; fi

@@ -1,12 +1,13 @@
 #!/usr/bin/env node
-// Prepares the features page (panel/worker.mjs) for wrangler, in flags.yml (experimental). The page has the
-// state of the flags inside it, as flags.mjs just read it, so it needs no token of its own.
+// Prepares the features page (panel/worker.mjs) for wrangler, in flags.yml (experimental). The page gets what
+// flags.mjs read from GitHub, and a token that can only read the flags: who has a feature is asked when somebody
+// opens the page.
 //
 // Its private key is made here once, when the Worker has none, and goes to Cloudflare as a secret with the
 // deploy. It is kept nowhere else: delete the Worker, and the next run makes a new one.
 //
 // Env: PANEL (its address), FEATURES (the file flags.mjs wrote), OUT (a directory), GITHUB_REPOSITORY,
-//      CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN, CLOUDFLARE_API_URL (tests).
+//      CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN, FLAGS_APP, FLAGS_READ_TOKEN, CLOUDFLARE_API_URL (tests).
 
 import { createHash } from "node:crypto";
 import { lookup } from "node:dns/promises";
@@ -93,9 +94,10 @@ export default { fetch: (request, env, ctx) => handle(request, env, ctx, data, a
 		workers_dev: false,
 		preview_urls: false,
 		routes: [{ pattern: place.host, custom_domain: true }],
+		vars: { FLAGS_APP: env.FLAGS_APP, CLOUDFLARE_ACCOUNT_ID: env.CLOUDFLARE_ACCOUNT_ID },
 	}, null, 2));
 
-	const secrets = {};
+	const secrets = { FLAGS_TOKEN: env.FLAGS_READ_TOKEN };
 	if (!kept) {
 		const { privateKey } = await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"]);
 		const { kty, crv, x, d } = await crypto.subtle.exportKey("jwk", privateKey);

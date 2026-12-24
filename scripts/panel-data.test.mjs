@@ -50,8 +50,8 @@ test("an issue is asked only for what it has, and an epic once", async () => {
 	};
 	const read = async (path) => (calls.push(path.replace("/repos/o/r", "")), answers[path.replace("/repos/o/r", "")] ?? assert.fail(path));
 	const gh = { request: (method, path) => (assert.equal(method, "GET"), read(path)), list: read };
-	const engine = { history: async () => ({ states: [], whole: true }), usage: async (from) => (calls.push(from), {}) };
-	const page = await context([{ name: "a", issue: 12 }, { name: "b", issue: 13 }], { gh, engine, repository: REPO, today: "2026-12-24", flagsOf: () => [] });
+	const engine = { history: async () => ({ states: [], whole: true }) };
+	const page = await context([{ name: "a", issue: 12 }, { name: "b", issue: 13 }], { gh, engine, repository: REPO, flagsOf: () => [] });
 	assert.deepEqual(page.missing, []);
 	const [a, b] = page.features;
 	assert.deepEqual([a.title, a.labels.map((l) => l.name), a.people, a.closed], ["Checkout", ["shop"], ["zam"], false]);
@@ -60,6 +60,4 @@ test("an issue is asked only for what it has, and an epic once", async () => {
 	assert.deepEqual([a.steps[0].done, a.blockedBy[0].number, a.blocks[0].number, b.steps, b.blockedBy, b.milestone], [true, 13, 14, [], [], null]);
 	assert.equal(calls.filter((c) => c === "/issues/50").length, 1);
 	assert.equal(calls.filter((c) => c.startsWith("/issues/13/")).length, 1, "only its timeline");
-	assert.ok(calls.includes("2026-11-25"), "30 days, today included");
-	assert.deepEqual([a.usage, page.from], [[], "2026-11-25"], "asked, and never shown");
 });

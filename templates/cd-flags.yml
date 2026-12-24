@@ -23,6 +23,18 @@ on:
     branches: [__BRANCH__]
   issue_comment:
     types: [created]
+  # What the features page shows of an issue: its labels, milestone, people and state.
+  issues:
+    types:
+      - edited
+      - closed
+      - reopened
+      - labeled
+      - unlabeled
+      - milestoned
+      - demilestoned
+      - assigned
+      - unassigned
   schedule:
     - cron: "23 6 * * *"
   workflow_dispatch:
@@ -33,12 +45,15 @@ permissions:
 jobs:
   flags:
     # Comments start a run only when they are a command, on an issue, from someone
-    # of the repository; the script then checks that they may write to it.
+    # of the repository; the script then checks that they may write to it. A change
+    # of an issue starts one only when the issue has a flag, which its label says.
     if: >-
       vars.CD_FLAGS == 'true' &&
       (github.event_name != 'workflow_run' ||
        (github.event.workflow_run.conclusion == 'success' &&
         github.event.workflow_run.event == 'push')) &&
+      (github.event_name != 'issues' ||
+       contains(join(github.event.issue.labels.*.name, '|'), 'flag: ')) &&
       (github.event_name != 'issue_comment' ||
        (!github.event.issue.pull_request &&
         startsWith(github.event.comment.body, '/flag') &&
@@ -60,5 +75,6 @@ jobs:
     # reusable workflow.
     secrets:
       CD_FLAGS_TOKEN: ${{ secrets.CD_FLAGS_TOKEN }}
+      CD_FLAGS_READ_TOKEN: ${{ secrets.CD_FLAGS_READ_TOKEN }}
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

@@ -212,6 +212,25 @@ check "--flags sets CD_FLAGS=true" grep -qxF '# repository variable CD_FLAGS=tru
 out=$(bash "$installer" --update --target "$flags_repo" --dry-run 2>&1)
 check "--update keeps the flags" grep -qF 'cd-flags.yml ---' <<<"$out"
 check "--update does not switch the flags on again" not grep -q 'CD_FLAGS=true' <<<"$out"
+skill=".agents/skills/cd-kit-flags/SKILL.md"
+check "the flags bring their code, byte for byte" cmp "$root/app/features.ts" "$flags_repo/cd-kit/features.ts"
+check "and the guide for agents, byte for byte" cmp "$root/app/cd-kit-flags/SKILL.md" "$flags_repo/$skill"
+check "no Claude Code, no .claude folder" test ! -e "$flags_repo/.claude"
+expect_err "code that is there is not overwritten without --force" bash "$installer" --ref v0 --target "$flags_repo" --flags
+echo changed >"$flags_repo/cd-kit/features.ts"; rm -r "$flags_repo/.agents"; echo rules >"$flags_repo/CLAUDE.md"
+expect_ok "--update brings both back" bash "$installer" --update --target "$flags_repo"
+check "the code is current again" cmp "$root/app/features.ts" "$flags_repo/cd-kit/features.ts"
+check "Claude Code finds the guide through a link" test "$(readlink "$flags_repo/.claude/skills/cd-kit-flags")/SKILL.md" = "../../$skill" -a -f "$flags_repo/.claude/skills/cd-kit-flags/SKILL.md"
+expect_ok "and a second update leaves the link" bash "$installer" --update --target "$flags_repo"
+rm -r "$flags_repo/.claude"; mkdir "$flags_repo/.claude"; ln -s ../.agents/skills "$flags_repo/.claude/skills"
+expect_ok "a .claude/skills that is itself a link" bash "$installer" --update --target "$flags_repo"
+check "gets no link inside" test ! -L "$flags_repo/.agents/skills/cd-kit-flags/cd-kit-flags" -a ! -L "$flags_repo/.agents/skills/cd-kit-flags"
+rm "$flags_repo/.claude/skills"; mkdir "$flags_repo/own"; ln -s ../own "$flags_repo/.claude/skills"
+expect_ok "a .claude/skills that links to another folder" bash "$installer" --update --target "$flags_repo"
+check "is left alone" test -z "$(ls -A "$flags_repo/own")"
+plain="$repo-plain"; mkdir -p "$plain"; echo rules >"$plain/CLAUDE.md"
+expect_ok "an install without flags" bash "$installer" --ref v0 --target "$plain"
+check "writes only workflows" test "$(cd "$plain" && find . -type f -o -type l | grep -v '^./.github/workflows/' | sort)" = "./CLAUDE.md"
 repo=$(new_repo)
 out=$(bash "$installer" --ref v0 --target "$repo" --ai-review --dry-run 2>&1)
 check "--ai-review sets CD_REVIEW=true" grep -qxF '# repository variable CD_REVIEW=true' <<<"$out"

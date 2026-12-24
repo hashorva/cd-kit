@@ -2,6 +2,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { live } from "./live.mjs";
 import { address, beside, commands, facets, groups, layout, links, matches, numbers, readView, scale, spans, stageOf, steps, timeline, usage } from "./model.mjs";
 import { document, html, one, view } from "./views.mjs";
 
@@ -34,6 +35,79 @@ const ALL = [CHECKOUT, HERO, LEGAL];
 const VIEW = readView(new URLSearchParams());
 const names = (list) => list.map((f) => f.name);
 const filtered = (change, chosen = new Set()) => names(ALL.filter((f) => matches(f, { ...VIEW, ...change }, chosen)));
+
+// --- live -------------------------------------------------------------------------------
+
+const flag = (key, change) => ({ key, users: 0, disabled: false, marked: true, testers: [], meta: { verdict: "test", since: "2026-12-20" }, changed: "2026-12-20T09:00:00Z", ...change });
+/** Flagship, as the page asks it. A list, a history or numbers that are an Error are refused. */
+function engine({ list = [flag("checkout"), flag("hero")], history = { states: [], whole: true }, usage = {} } = {}) {
+	const asked = [];
+	const give = (what, value) => async (name) => {
+		asked.push(name ? `${what} ${name}` : what);
+		if (value instanceof Error) throw value;
+		return value;
+	};
+	return { asked, list: give("list", list), history: give("history", history), usage: give("usage", usage) };
+}
+const SAVED = { repository: "o/r", domain: "example.com", at: NOW - 3_600_000, missing: [], features: ["checkout", "hero"].map((name) => ({ name, issue: 1, what: "", try: "https://example.com/", changed: "2026-12-20T09:00:00Z", events: [{ at: "2026-12-20T09:00:00Z", kind: "created" }], shares: [] })) };
+
+test("who has a feature is what Flagship says now, and only a flag that changed is asked for its history", async () => {
+	const changed = "2026-12-24T09:59:59Z";
+	const now = engine({
+		list: [flag("checkout", { users: 100, meta: { verdict: "ok", live_since: "2026-12-24" }, changed }), flag("hero"), flag("elsewhere")],
+		history: { whole: true, states: [{ at: "2026-12-20T09:00:00Z", users: 0, disabled: false, meta: { verdict: "ok" } }, { at: changed, users: 100, disabled: false, meta: { verdict: "ok" } }] },
+		usage: { hero: [{ date: "2026-12-24", on: 1, off: 2, failed: 0 }] },
+	});
+	const page = await live(SAVED, now, {}, { now: NOW });
+	assert.deepEqual(now.asked.toSorted(), ["history checkout", "list", "usage 2026-11-25"]);
+	const [checkout, hero] = page.features;
+	assert.deepEqual([page.features.length, page.read, page.at, page.down, page.today], [2, NOW, SAVED.at, "", "2026-12-24"]);
+	assert.deepEqual([checkout.users, checkout.stage, checkout.events.map((e) => e.kind), checkout.usage], [100, "live", ["created", "release"], []]);
+	assert.deepEqual([hero.users, hero.stage, hero.since, hero.events.map((e) => e.kind), hero.usage[0].on], [0, "test", "2026-12-20", ["created"], 1]);
+	assert.equal(SAVED.features[0].users, undefined, "what was saved stays as it was");
+});
+
+test("when Flagship is silent the page says so, shows no older state, and asks again the next time", async () => {
+	const memo = {};
+	const down = await live(SAVED, engine({ list: new Error("HTTP 503") }), memo, { now: NOW });
+	assert.equal(down.down, "HTTP 503");
+	for (const f of down.features) assert.deepEqual([f.failed, f.users, stageOf(f)], ["Flagship did not answer, so nobody knows here who has it.", undefined, "other"]);
+	assert.deepEqual(down.features[0].events, SAVED.features[0].events, "what happened stays true");
+	const back = engine();
+	assert.equal((await live(SAVED, back, memo, { now: NOW + 1 })).down, "");
+	assert.ok(back.asked.includes("list"));
+	const silent = engine({ list: new Error("HTTP 503") });
+	assert.equal((await live(SAVED, silent, memo, { now: NOW + 2, fresh: true })).down, "HTTP 503");
+	assert.equal((await live(SAVED, silent, memo, { now: NOW + 3 })).down, "HTTP 503", "and does not go back to the answer before");
+	const [, hero] = (await live(SAVED, engine({ list: [flag("checkout")] }), {}, { now: NOW })).features;
+	assert.match(hero.failed, /no flag of this name yet/);
+});
+
+test("filters share one answer for some seconds; Update asks again", async () => {
+	const memo = {};
+	const now = engine();
+	const at = async (seconds, fresh) => (await live(SAVED, now, memo, { now: NOW + seconds * 1000, fresh })).read - NOW;
+	assert.deepEqual([await at(0), await at(9), await at(9, true), await at(18), await at(19)], [0, 0, 9000, 9000, 19_000]);
+	assert.deepEqual(now.asked.map((a) => a.split(" ")[0]), ["list", "usage", "list", "usage", "list"], "the numbers of a day are kept longer");
+	await at(400);
+	assert.equal(now.asked.filter((a) => a.startsWith("usage")).length, 3);
+	assert.equal(await at(-60), -60_000, "a clock that went back keeps nothing");
+});
+
+test("numbers or a history that cannot be read are named, and the rest is there", async () => {
+	const list = [flag("checkout", { changed: "later" }), flag("hero", { changed: "later" })];
+	await live(SAVED, engine({ usage: new Error("not allowed") }), {}, { now: NOW });
+	const { features, missing, down } = await live({ ...SAVED, missing: [{ part: "Issues", why: "x" }] }, engine({ list, history: new Error("HTTP 429"), usage: new Error("not allowed") }), {}, { now: NOW });
+	assert.deepEqual(missing, [{ part: "Issues", why: "x" }, { part: "How often each version was shown", why: "not allowed" }, { part: "The newest history of the flags", why: "HTTP 429" }]);
+	assert.deepEqual([down, features[0].stage, features[0].usage, features[0].events.length], ["", "test", undefined, 1]);
+	assert.deepEqual(SAVED.missing, [], "the saved data serves the next view too");
+	const many = Array.from({ length: 45 }, (_, i) => `f${i}`);
+	const busy = engine({ list: many.map((name) => flag(name, { changed: "later" })) });
+	const page = await live({ ...SAVED, features: many.map((name) => ({ name, events: [] })) }, busy, {}, { now: NOW });
+	assert.equal(busy.asked.length, 42, "a Worker may not ask without end");
+	assert.deepEqual(page.missing.map((m) => m.part), ["The newest history of the flags"]);
+	assert.ok(page.features.every((f) => f.stage === "test"));
+});
 
 // --- filters ----------------------------------------------------------------------------
 
@@ -173,8 +247,8 @@ test("what to write next fits the stage, and never releases what was not tested"
 // --- the page -----------------------------------------------------------------------------
 
 const page = (change = {}) => {
-	const { features = ALL, missing = [], ...rest } = change;
-	return { data: { repository: "o/r", domain: "example.com", today: "2026-12-24", from: "2026-11-25", at: NOW, missing, features }, now: NOW, publicKey: "KEY", chosen: new Set(), until: NOW + 7 * 86_400_000, path: "/", here: "/", view: VIEW, ...rest };
+	const { features = ALL, missing = [], down = "", read = NOW, ...rest } = change;
+	return { data: { repository: "o/r", domain: "example.com", today: "2026-12-24", from: "2026-11-25", at: NOW - 3_600_000, read, down, missing, features }, now: NOW, publicKey: "KEY", chosen: new Set(), until: NOW + 7 * 86_400_000, path: "/", here: "/", view: VIEW, ...rest };
 };
 const text = (change) => String(document("t", view(page(change)), { style: "", script: "", version: "v" }, page(change)));
 const detail = (f, change) => String(one(f, page(change)));
@@ -199,9 +273,9 @@ test("one feature shows everything it is linked to", () => {
 	for (const part of ["Title of checkout", "A better shop", "2 of 8 done", "1 of 4 done", "due 31 January", "https://github.com/zam", "Issue 21", "Issue 70", "#31, merged 1 Dec", "#32, draft", "Was released to 10% of users", "/flag release 50", "2 questions failed", "Some users: 10%", 'href="/f/hero"', "Issue #90, open"]) assert.ok(markup.includes(part), part);
 	assert.match(markup, /aria-label="New version shown 15 times and old version 135 times in 30 days/);
 	assert.match(markup, /<td>23 Dec<\/td><td>10<\/td><td>90<\/td><td>0<\/td>/);
-	const bare = detail(feature("bare", 1, { failed: true, stage: undefined, users: undefined, title: undefined, labels: undefined, milestone: undefined, epic: undefined, prs: undefined, steps: undefined, people: undefined, blockedBy: undefined, blocks: undefined, mentions: undefined, events: undefined, shares: undefined, usage: undefined }));
-	assert.match(bare, /could not be read from Flagship/);
-	assert.match(bare, /needs the permission Account Analytics Read/);
+	const bare = detail(feature("bare", 1, { failed: "Flagship did not answer.", stage: undefined, users: undefined, title: undefined, labels: undefined, milestone: undefined, epic: undefined, prs: undefined, steps: undefined, people: undefined, blockedBy: undefined, blocks: undefined, mentions: undefined, events: undefined, shares: undefined, usage: undefined }));
+	assert.match(bare, /Flagship did not answer/);
+	assert.match(bare, /Could not be read: the end of the page says why/);
 	assert.doesNotMatch(bare, /undefined|NaN|\[object/);
 });
 
@@ -218,6 +292,21 @@ test("a number nobody measured is not shown as zero, and what is missing is said
 	assert.match(text({ features: silent }), /New versions shown<\/p><p class="value">–<\/p>/);
 	assert.match(text({ features: [HERO] }), /From merge to everyone<\/p><p class="value">–<\/p>/);
 	assert.match(text({ missing: [{ part: "History of the flags", why: "HTTP 403" }] }), /<b>History of the flags<\/b> could not be read: HTTP 403/);
+});
+
+test("the page says how old each part is, and does not count what it does not know", () => {
+	const all = text({ here: "/?stage=test" });
+	assert.match(all, /Updated <time datetime="2026-12-24T10:00:00\.000Z" data-ago>10:00 UTC<\/time>/);
+	assert.match(all, /<a id="update" class="button" data-swap data-fresh href="\/\?stage=test">/, "and without the script it loads the same view again");
+	assert.match(all, /last read <time datetime="2026-12-24T09:00:00\.000Z" data-ago>09:00 UTC<\/time>/);
+	assert.match(all, /<div data-part="silent"><\/div>/);
+	const silent = ALL.map((f) => ({ ...f, failed: "Flagship did not answer.", users: undefined, stage: undefined }));
+	const down = text({ features: silent, down: "HTTP 503 <b>" });
+	assert.match(down, /role="alert">[\s\S]*<b>Flagship did not answer<\/b>[\s\S]*HTTP 503 &#60;b&#62;/);
+	assert.match(down, /Tried <time/);
+	assert.doesNotMatch(down, /class="tiles"|role="switch"|% of users|undefined|NaN/);
+	const old = text({ read: NOW - 2 * 86_400_000 });
+	assert.match(old, /Updated <time[^>]*>22 Dec, 10:00 UTC/);
 });
 
 test("nothing that somebody wrote becomes markup or a script address", () => {

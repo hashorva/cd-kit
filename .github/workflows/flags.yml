@@ -8,7 +8,8 @@
 #          and is read by the code, and the description names the flag it works
 #          on. It reads the pull request's files, runs none of them, and holds no
 #          secret.
-#   run    After a deploy, on a comment and once a day: creates new flags, answers
+#   run    After a deploy, on a comment, when the issue of a flag changes and once a
+#          day: creates new flags, answers
 #          `/flag ok`, `/flag broken`, `/flag release` and `/flag off`, says on
 #          the issue when there is something to test, and reminds when a flag
 #          should be released or removed. It takes flags.json from the production
@@ -17,7 +18,8 @@
 # With `panel` set, `run` also deploys the features page to that address: a small
 # Worker behind Cloudflare Access, where a person turns a feature on for their own
 # browser and then tries it on the real site (panel/, read by
-# app/features.ts in the application). It has no token and releases nothing.
+# app/features.ts in the application). It asks Flagship who has a feature each time
+# it is opened, with CD_FLAGS_READ_TOKEN, which can only read, and releases nothing.
 #
 # The token comes from the GitHub environment, like the deploy's: FLAGS_TOKEN, or
 # else CLOUDFLARE_API_TOKEN. It needs Flagship App Read and Flagship App Write for
@@ -56,6 +58,9 @@ on:
     secrets:
       CD_FLAGS_TOKEN:
         description: Cloudflare API token with Flagship App Read and Write. Empty means CLOUDFLARE_API_TOKEN.
+        required: false
+      CD_FLAGS_READ_TOKEN:
+        description: The features page's own token, with Flagship App Read only, and Account Analytics Read for its numbers. Needed with `panel`.
         required: false
       CLOUDFLARE_API_TOKEN:
         description: The deploy's token. It deploys the features page, and changes the flags when CD_FLAGS_TOKEN is empty.
@@ -175,7 +180,7 @@ jobs:
           TOOLS: ${{ runner.temp }}/cd-kit-wrangler
         run: npm install --prefix "$TOOLS" --ignore-scripts --no-audit --no-fund wrangler@4.173.1
 
-      # Also when a flag failed: the page then says which one could not be read.
+      # Also when a flag failed: the page asks Flagship itself.
       - name: Deploy the features page
         if: ${{ !cancelled() && inputs.panel != '' }}
         env:
@@ -183,6 +188,8 @@ jobs:
           FEATURES: ${{ runner.temp }}/features.json
           OUT: ${{ runner.temp }}/cd-kit-panel
           TOOLS: ${{ runner.temp }}/cd-kit-wrangler
+          FLAGS_APP: ${{ inputs.app }}
+          FLAGS_READ_TOKEN: ${{ secrets.CD_FLAGS_READ_TOKEN }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
           WRANGLER_SEND_METRICS: "false"
@@ -191,10 +198,13 @@ jobs:
             echo "The flags were not read: the features page stays as it is."
             exit 0
           fi
-          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
-            echo "::error title=Features page::Not set: the secret CLOUDFLARE_API_TOKEN, which deploys it (README, flags.yml)"
+          missing=""
+          [ -n "$CLOUDFLARE_API_TOKEN" ] || missing="the secret CLOUDFLARE_API_TOKEN, which deploys it"
+          [ -n "$FLAGS_READ_TOKEN" ] || missing="${missing:+$missing, and }the secret CD_FLAGS_READ_TOKEN, with which it reads the flags and can change none"
+          if [ -n "$missing" ]; then
+            echo "::error title=Features page::Not set: $missing (README, flags.yml)"
             exit 1
           fi
-          trap 'rm -rf "$OUT"' EXIT # it may hold the new key
+          trap 'rm -rf "$OUT"' EXIT # it holds secrets
           node .cd-kit/scripts/panel.mjs
           "$TOOLS/node_modules/.bin/wrangler" deploy --config "$OUT/wrangler.json" --secrets-file "$OUT/secrets.json"

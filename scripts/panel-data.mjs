@@ -1,11 +1,12 @@
-// What the features page knows about each feature besides its flag: its issue on GitHub (labels, milestone,
-// epic, what it waits for, the pull requests that mention it), its history and its use. All of it is there to
-// be read, so nothing here stops a run: what could not be read is named on the page.
+// What the features page knows about each feature besides the state of its flag: its issue on GitHub (labels,
+// milestone, epic, what it waits for, the pull requests that mention it) and what happened to the flag. All of
+// it is there to be read, so nothing here stops a run: what could not be read is named on the page.
+//
+// The page itself uses `events` and `shares` for a flag that changed since the run, so this file uses nothing
+// of Node.
 
-import { message, retry } from "./ai-review.mjs";
+import { message, retry } from "./retry.mjs";
 
-/** Cloudflare keeps 32 days. */
-const USAGE_DAYS = 30;
 const AT_ONCE = 5;
 
 const asIssue = (issue) => ({ number: issue.number, title: issue.title, done: issue.state === "closed", url: issue.html_url });
@@ -59,7 +60,7 @@ export function mentions(timeline, { repository, name, flagsOf }) {
 	return { prs: all.filter((i) => i.pr).map(({ pr, done, ...rest }) => rest), issues: all.filter((i) => !i.pr) };
 }
 
-export async function context(features, { gh, engine, repository, today, flagsOf }) {
+export async function context(features, { gh, engine, repository, flagsOf }) {
 	const missing = [];
 	/** One reason for each part is enough. */
 	const attempt = async (part, read, otherwise) => {
@@ -112,8 +113,6 @@ export async function context(features, { gh, engine, repository, today, flagsOf
 		};
 	};
 
-	const from = new Date(Date.parse(today) - (USAGE_DAYS - 1) * 86_400_000).toISOString().slice(0, 10);
-	const usage = await attempt("How often each version was shown", () => engine.usage(from), null);
 	const full = [];
 	for (let i = 0; i < features.length; i += AT_ONCE) {
 		full.push(...await Promise.all(features.slice(i, i + AT_ONCE).map(async (feature) => {
@@ -121,8 +120,8 @@ export async function context(features, { gh, engine, repository, today, flagsOf
 				attempt("Issues and pull requests", () => fromGitHub(feature), {}),
 				attempt("History of the flags", () => engine.history(feature.name), { states: [] }),
 			]);
-			return { ...feature, ...github, events: events(history), shares: shares(history), ...(usage && { usage: usage[feature.name] ?? [] }) };
+			return { ...feature, ...github, events: events(history), shares: shares(history) };
 		})));
 	}
-	return { repository, today, at: Date.now(), from, features: full, missing };
+	return { repository, at: Date.now(), features: full, missing };
 }

@@ -1,5 +1,11 @@
-// Feature flags in the application (cd-kit, flags.yml, experimental). Copy this file into it: every Worker
-// that reads a flag uses it, so that a page and its API agree.
+// biome-ignore-all lint: installed by cd-kit
+// biome-ignore-all format: installed by cd-kit
+// biome-ignore-all assist: installed by cd-kit
+/* eslint-disable */
+// Installed by cd-kit and kept current by its update pull requests. Don't edit it: import from it.
+//
+// Feature flags in the application (cd-kit, flags.yml, experimental). Every Worker that reads a flag uses this
+// file, so that a page and its API agree. How to add, test and remove a flag: .agents/skills/cd-kit-flags.
 //
 // A person turns an unreleased feature on for their own browser on the features page. The page keeps the
 // choice in a cookie for the whole domain and signs it with a key that only it has. Whoever has the public key

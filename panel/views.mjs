@@ -32,6 +32,7 @@ const ICONS = new Html(`<svg width="0" height="0" aria-hidden="true" class="spri
 <symbol id="i-merged" viewBox="0 0 16 16"><circle cx="4" cy="3.5" r="1.75"/><circle cx="4" cy="12.5" r="1.75"/><circle cx="12" cy="8.5" r="1.75"/><path d="M4 5.25v5.5m0-5.5c0 2.25 2 3.25 6.25 3.25"/></symbol>
 <symbol id="i-out" viewBox="0 0 16 16"><path d="M6 3.5H3.5v9h9V10M9 2.75h4.25V7M13 3 7.5 8.5"/></symbol>
 <symbol id="i-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3.25 3.25"/></symbol>
+<symbol id="i-update" viewBox="0 0 16 16"><path d="M13.25 8a5.25 5.25 0 1 1-1.5-3.7M12.5 1.75v3h-3"/></symbol>
 <symbol id="i-wait" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.25"/><path d="M8 4.5V8l2.25 1.5"/></symbol>
 </defs></svg>`);
 
@@ -88,6 +89,7 @@ ${group.title && html`<header><h2>${group.stage ? stageBadge(group.stage) : grou
 // --- numbers ------------------------------------------------------------------------------
 
 function tiles({ data, now }) {
+	if (data.down) return ""; // a zero here would be wrong
 	const { waiting, hidden, toEveryone } = numbers(data.features, now);
 	const days = usage(data.features, data);
 	const asked = data.features.some((f) => f.usage);
@@ -100,12 +102,12 @@ ${tile("In production, no users", hidden.count, "", hidden.days === null ? "fini
 ${tile("From merge to everyone", toEveryone.days === null ? "–" : count(Math.round(toEveryone.days)), toEveryone.days !== null && (Math.round(toEveryone.days) === 1 ? "day" : "days"), toEveryone.of > 0 ? `median of ${plural(toEveryone.of, "feature")}` : "no feature here has reached everyone")}
 ${asked
 		? tile("New versions shown", compact(week), "", "times in the last 7 days", html`<svg class="spark" viewBox="0 0 120 28" preserveAspectRatio="none" aria-hidden="true"><polyline points="${days.map((d, i) => `${((i / (days.length - 1)) * 120).toFixed(1)},${(26 - (d.on / top) * 24).toFixed(1)}`).join(" ")}"/></svg>`)
-		: tile("New versions shown", "–", "", "needs the permission Account Analytics Read")}
+		: tile("New versions shown", "–", "", "could not be read: see the end of the page")}
 </section>`;
 }
 
 function chart(feature, data) {
-	if (!feature.usage) return html`<p class="soft">Not available: the token of the flags needs the permission Account Analytics Read.</p>`;
+	if (!feature.usage) return html`<p class="soft">Could not be read: the end of the page says why.</p>`;
 	const days = usage([feature], data);
 	const total = (part) => days.reduce((sum, d) => sum + d[part], 0);
 	if (total("on") + total("off") + total("failed") === 0) return html`<p class="soft">Nobody has reached this feature in the last ${days.length} days, or the code does not ask for the flag yet.</p>`;
@@ -267,10 +269,17 @@ export function message(title, body, back) {
 }
 
 function mine({ data, chosen, until, here }) {
-	const names = data.features.filter((f) => !locked(f) && chosen.has(f.name));
+	const names = data.features.filter((f) => chosen.has(f.name));
 	if (names.length === 0) return html`<div class="mine-bar" data-part="mine" role="status"><p>You see <b>the public version</b> of ${data.domain}.</p></div>`;
 	return html`<div class="mine-bar changed" data-part="mine" role="status"><p><b>On in this browser only:</b> ${names.map((f, i) => html`${i > 0 && ", "}<a data-swap href="${detail(f)}">${f.name}</a>`)}. <span>Until ${day(until, long)}.</span></p><form method="post" action="/" data-swap><input type="hidden" name="back" value="${here}"><button name="public" value="yes">Show me the public version</button></form></div>`;
 }
+
+/** A time for people. The script turns it into "3 min ago", and into the clock of the person who looks. */
+const clock = (at, now) => html`<time datetime="${new Date(at).toISOString()}" data-ago>${day(at) !== day(now) && `${day(at)}, `}${new Date(at).toISOString().slice(11, 16)} UTC</time>`;
+
+const updated = ({ data, now, here }) => html`<p class="updated" data-part="updated"><span class="soft">${data.down ? "Tried" : "Updated"} ${clock(data.read, now)}</span><a id="update" class="button" data-swap data-fresh href="${here}">${icon("update")}Update</a></p>`;
+
+const silent = ({ data }) => html`<div data-part="silent">${data.down && html`<p class="alert" role="alert">${icon("broken")}<span><b>Flagship did not answer</b>, so this page does not know who has which feature. It shows nothing older instead. The site keeps working: a flag that cannot be read is off. ${data.down}</span></p>`}</div>`;
 
 export const TABS = { "/": "Features", "/timeline": "Timeline", "/map": "Map" };
 
@@ -286,9 +295,9 @@ export function document(title, body, assets, page) {
 <style>${new Html(assets.style)}</style>
 ${data && html`<script src="/page.js?${assets.version}" defer></script>`}
 </head>
-<body>${data && ICONS}${data && html`<div class="top"><a class="brand" data-swap href="/">${data.domain} <span>features</span></a><nav data-part="tabs" aria-label="Views">${Object.entries(TABS).map(([path, name]) => html`<a data-swap href="${address(path, page.view, { by: "" })}" ${path === page.path ? new Html('aria-current="page"') : ""}>${name}</a>`)}</nav></div>${mine(page)}`}
+<body>${data && ICONS}${data && html`<div class="top"><a class="brand" data-swap href="/">${data.domain} <span>features</span></a><nav data-part="tabs" aria-label="Views">${Object.entries(TABS).map(([path, name]) => html`<a data-swap href="${address(path, page.view, { by: "" })}" ${path === page.path ? new Html('aria-current="page"') : ""}>${name}</a>`)}</nav>${updated(page)}</div>${mine(page)}${silent(page)}`}
 <main ${data && new Html('data-part="main"')}>${body}</main>
-${data && html`<footer><p>State of ${day(data.at, { ...long, year: "numeric" })}, ${new Date(data.at).toISOString().slice(11, 16)} UTC. It is renewed after every deploy, every /flag command and once a day. <a href="https://github.com/${data.repository}/actions/workflows/cd-flags.yml">Renew it now</a> with Run workflow. Labels, milestones and links come from the issues on GitHub.</p>
+${data && html`<footer><p>Who has a feature, its history and its numbers come from Cloudflare Flagship, each time this page is opened or updated. Issues, labels, milestones, links and pull requests come from GitHub, last read ${clock(data.at, page.now)}: after a deploy, after a comment or a change on the issue of a feature, and once a day. To read them now, choose Run workflow <a href="https://github.com/${data.repository}/actions/workflows/cd-flags.yml">on GitHub</a>.</p>
 ${data.missing.length > 0 && html`<ul>${data.missing.map((m) => html`<li><b>${m.part}</b> could not be read: ${m.why}</li>`)}</ul>`}
 <p>Public key for the application: <code>${page.publicKey}</code></p></footer>`}
 </body>

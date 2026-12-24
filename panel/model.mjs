@@ -1,5 +1,5 @@
-// What the features page works out from its data, without any markup. A feature is what scripts/flags.mjs and
-// scripts/panel-data.mjs wrote.
+// What the features page works out from its data, without any markup. A feature is what scripts/panel-data.mjs
+// saved about it, with the state that live.mjs read. `failed` says why there is none.
 
 const DAY = 86_400_000;
 
@@ -18,7 +18,7 @@ export const stageOf = (feature) => (!feature.failed && Object.hasOwn(STAGES, fe
 
 /** Why a feature cannot be turned on for one browser, or "". */
 export function locked(feature) {
-	if (feature.failed) return "Its state could not be read from Flagship.";
+	if (feature.failed) return feature.failed;
 	if (feature.away) return "Its address is on another domain, where this page cannot turn it on.";
 	if (feature.disabled) return "It is switched off for everybody in the Flagship dashboard.";
 	if (feature.users === 100) return "Everyone has it.";

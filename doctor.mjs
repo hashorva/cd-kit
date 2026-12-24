@@ -19,7 +19,7 @@ import { fileURLToPath } from "node:url";
 const KIT = "hashorva/cd-kit";
 const ACTIONS_APP = 15368; // GitHub Actions, so that only a workflow can report "gate"
 const DEPLOY_SECRETS = ["CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"];
-const ENVIRONMENT_SECRETS = [...DEPLOY_SECRETS, "CD_DEPLOY_SECRETS", "CD_FLAGS_TOKEN", "CD_MIGRATE_SECRETS"];
+const ENVIRONMENT_SECRETS = [...DEPLOY_SECRETS, "CD_DEPLOY_SECRETS", "CD_FLAGS_READ_TOKEN", "CD_FLAGS_TOKEN", "CD_MIGRATE_SECRETS"];
 const REVIEW_KEYS = ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"];
 const KIT_SECRETS = [...ENVIRONMENT_SECRETS, "CD_APP_PRIVATE_KEY", "CD_FIXER_SECRETS", ...REVIEW_KEYS];
 /** Every CD_* variable cd-kit reads (tests/doctor.test.mjs compares this with the workflows). */
@@ -34,6 +34,8 @@ export const KIT_VARIABLES = [
 /** Files install.sh writes, and files copied by hand from templates/. */
 const INSTALLED = ["cd.yml", "cd-kit-update.yml", "cd-catch-up.yml", "cd-notify.yml", "cd-keep-prs-current.yml", "cd-fixer.yml", "cd-flags.yml"];
 const COPIED = ["dependabot-auto-merge.yml", "cd-catch-up-event.yml"];
+/** What install.sh writes beside cd-flags.yml, and the file of cd-kit it comes from. */
+const FLAG_FILES = { "cd-kit/features.ts": "app/features.ts", ".agents/skills/cd-kit-flags/SKILL.md": "app/cd-kit-flags/SKILL.md" };
 
 // --- GitHub ------------------------------------------------------------------
 
@@ -118,7 +120,7 @@ export async function read(api, name) {
   const folderOfApp = (variables.ok && variables.data.find((v) => v.name === "CD_WORKING_DIRECTORY")?.value) || ".";
   const at = encodeURIComponent(branch);
 
-  const [secrets, environments, environmentSecrets, policies, rules, runners, orgSecrets, orgVariables, workflows, runs, flagRuns, checks, updates, pkg, templates] =
+  const [secrets, environments, environmentSecrets, policies, rules, runners, orgSecrets, orgVariables, workflows, runs, flagRuns, checks, updates, pkg, templates, flagFiles] =
     await Promise.all([
       api.list(`${R}/actions/secrets`, "secrets"),
       api.list(`${R}/environments`, "environments"),
@@ -135,10 +137,14 @@ export async function read(api, name) {
       api.get(`${R}/pulls?state=open&head=${owner}:cd-kit/update`),
       api.get(`${R}/contents/${folderOfApp === "." ? "" : `${folderOfApp}/`}package.json`, { raw: true }),
       Promise.all(INSTALLED.filter((n) => files[n] || n === "cd-kit-update.yml").map(async (n) => [n, await api.get(`/repos/${KIT}/contents/templates/${n}?ref=${ref}`, { raw: true })])),
+      Promise.all(Object.entries(files["cd-flags.yml"] ? FLAG_FILES : {}).map(async ([path, source]) => {
+        const [mine, kit] = await Promise.all([api.get(`${R}/contents/${path}`, { raw: true }), api.get(`/repos/${KIT}/contents/${source}?ref=${ref}`, { raw: true })]);
+        return { path, mine, kit };
+      })),
     ]);
   return {
     repo, owner, org, branch, ref, files, variables, secrets, environments, environmentSecrets, policies, rules, runners,
-    orgSecrets, orgVariables, workflows, runs, flagRuns, checks, updates, pkg, templates: Object.fromEntries(templates),
+    orgSecrets, orgVariables, workflows, runs, flagRuns, checks, updates, pkg, templates: Object.fromEntries(templates), flagFiles,
     visibility: meta.data.visibility, autoMerge: meta.data.allow_auto_merge,
   };
 }
@@ -192,6 +198,11 @@ export function diagnose(s, { runsOn = null, now = Date.now() } = {}) {
       const text = s.files[name];
       if (!template.ok) unknown.push(name);
       else if (!text || pinned(text) !== ref || render(name, template.data, ref, s.branch, text).trimEnd() !== text.trimEnd()) stale.push(name);
+    }
+    for (const { path, mine, kit } of s.flagFiles) {
+      if (kit.status === 404) continue; // a version of cd-kit from before this file
+      if (!kit.ok || (!mine.ok && mine.status !== 404)) unknown.push(path);
+      else if (mine.data?.trimEnd?.() !== kit.data.trimEnd()) stale.push(path);
     }
     if (unknown.length > 0) add("unknown", `whether ${unknown.join(", ")} match cd-kit ${ref}`, "cannot read cd-kit's templates");
     if (stale.length > 0) {
@@ -399,6 +410,12 @@ export function diagnose(s, { runsOn = null, now = Date.now() } = {}) {
   if (value("CD_FLAGS") === "true") {
     if (!s.files["cd-flags.yml"]) problem("CD_FLAGS is on but cd-flags.yml is not installed, so no flag is created or changed", "Install with --flags (README, flags.yml)");
     if (!value("CD_FLAGS_APP")) problem("CD_FLAGS is on without CD_FLAGS_APP, so every run of cd-flags fails", setVariable("CD_FLAGS_APP", "<id of the Flagship app>"));
+    if (value("CD_FLAGS_PANEL")) {
+      using("the features page's token", s.environmentSecrets, (secrets) => {
+        if (has(secrets, "CD_FLAGS_READ_TOKEN")) ok("the features page has a token that can only read");
+        else problem("CD_FLAGS_PANEL is set without CD_FLAGS_READ_TOKEN, so the features page is not deployed", [`gh secret set CD_FLAGS_READ_TOKEN --env production -R ${s.repo}`, "A token for the Flagship app with Flagship App Read alone, and Account Analytics Read for its numbers"]);
+      });
+    }
     using("the last run of the feature flags", s.flagRuns, ({ workflow_runs: all }) => {
       const last = all.find((r) => r.event !== "pull_request" && r.status === "completed" && !["skipped", "cancelled"].includes(r.conclusion));
       if (last?.conclusion === "success") ok("the feature flags reach Flagship");

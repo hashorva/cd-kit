@@ -23,23 +23,24 @@
 // Env (both): GH_TOKEN, GITHUB_REPOSITORY, BRANCH, REPO_DIR.
 //   check:  PR
 //   run:    TESTERS, ISSUE (looked at first), PANEL (address of the features page), FEATURES (where to
-//           write what the page shows), and flagship.mjs's
+//           write what the page knows from GitHub), and flagship.mjs's
 
 import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { github, message, retry } from "./ai-review.mjs";
+import { days, REMOVE_AFTER, settle, shown, stageOf } from "./flag-rules.mjs";
 import { flagship } from "./flagship.mjs";
 import { address } from "./panel.mjs";
 import { context } from "./panel-data.mjs";
 import { DEPLOY_STEPS, didStep } from "./trial.mjs";
 
+export { REMOVE_AFTER, settle, stageOf };
+
 export const FILE = "flags.json";
 /** The comments that count as cd-kit's own. Anyone can write the marker; only this login posts it. */
 const SELF = "github-actions[bot]";
-/** Days at 100% before the flag should leave the code (Continuous Deployment, ch. 8, "Toggle cleanup"). */
-export const REMOVE_AFTER = 14;
 /** Days off before a reminder: code nobody uses is inventory (ch. 3, "Hiding Work in Progress"). */
 export const WAITING_AFTER = 30;
 const RECENT_DAYS = 14;
@@ -54,7 +55,6 @@ export const STAGES = {
 	remove: ["flag: to remove", "c5def5", "On for everyone for two weeks: remove it from the code"],
 };
 
-const days = (from, to) => Math.floor((Date.parse(to) - Date.parse(from)) / 86_400_000);
 
 // --- what people write ----------------------------------------------------------------
 
@@ -112,22 +112,6 @@ export function parseCommand(body) {
 }
 
 // --- the rules ------------------------------------------------------------------------
-
-/** Who has the flag, as cd-kit remembers it, to notice a change made in the dashboard. */
-const shown = (state) => (state.disabled ? "disabled" : String(state.users));
-
-/** What to remember with a change: who has the flag now, and since when everyone does. */
-export const settle = (meta, state, today) => ({ ...meta, shown: shown(state), live_since: shown(state) === "100" ? meta.live_since || today : "" });
-
-export function stageOf(state, today) {
-	if (state.users === null) return null;
-	if (state.disabled) return "broken";
-	const { verdict, live_since: since } = state.meta;
-	if (state.users === 100) return since && days(since, today) >= REMOVE_AFTER ? "remove" : "live";
-	if (verdict === "broken") return "broken";
-	if (verdict !== "ok") return "test";
-	return state.users > 0 ? "releasing" : "ok";
-}
 
 export function whoHasIt(state) {
 	if (state.disabled) return "nobody: it is switched off in the Flagship dashboard";
@@ -399,7 +383,7 @@ async function runAll(env) {
 
 		const stage = stageOf(state, today);
 		if (stage) await setLabel(flag.issue, stage);
-		return { users: state.users, disabled: state.disabled, marked: state.marked, since: state.meta.since, stage, who: whoHasIt(state) };
+		return { stage, who: whoHasIt(state), changed: state.changed };
 	};
 
 	const rows = [];
@@ -409,10 +393,9 @@ async function runAll(env) {
 		try {
 			const now = await one(name, flag);
 			rows.push(`| \`${name}\` | #${flag.issue} | ${now.who} | ${now.stage ? STAGES[now.stage][0].slice(6) : "changed by hand"} |`);
-			const { users, disabled, marked, since, stage } = now;
-			features.push({ name, ...flag, users, disabled, marked, since, stage });
+			features.push({ name, ...flag, changed: now.changed });
 		} catch (error) {
-			features.push({ name, ...flag, failed: true });
+			features.push({ name, ...flag });
 			failures.push(`flag ${name}: ${message(error)}`);
 		}
 	}
@@ -427,7 +410,7 @@ async function runAll(env) {
 	}
 
 	if (panel && env.FEATURES) {
-		const page = await context(features.sort((a, b) => a.name.localeCompare(b.name)), { gh, engine, repository: env.GITHUB_REPOSITORY, today, flagsOf: (body) => readFlagLine(body).names });
+		const page = await context(features.sort((a, b) => a.name.localeCompare(b.name)), { gh, engine, repository: env.GITHUB_REPOSITORY, flagsOf: (body) => readFlagLine(body).names });
 		for (const { part, why } of page.missing) console.log(`::warning title=Features page::${part}: ${why}`);
 		writeFileSync(env.FEATURES, JSON.stringify(page));
 	}
