@@ -120,7 +120,7 @@ export async function visit(env, { get = fetch, attempts = 8, delayMs = 15_000 }
 			if (response.status === 401) return `${url} is up, and asks who you are`;
 			if (response.status === 403) {
 				if (!/only behind Cloudflare Access/.test(await response.text())) return `${url} is up, and refuses strangers`;
-				console.log(`::warning title=Features page::Nobody can open ${url} yet: Cloudflare Access is not in front of it. In the Cloudflare dashboard, open Workers & Pages, ${workerName(env.GITHUB_REPOSITORY)}, then Access, and choose who may sign in`);
+				console.log(`::warning title=Features page::Nobody can open ${url} yet: Cloudflare Access is not in front of it. In the Cloudflare dashboard, open Zero Trust, Access controls, Applications, create a self-hosted application for this address, and choose who may sign in`);
 				return `${url} is up, and closed to everybody`;
 			}
 			if (response.status === 200) throw Object.assign(new Error(`${url} is open to everybody: it answers without a sign-in. Put Cloudflare Access in front of it`), { final: true });

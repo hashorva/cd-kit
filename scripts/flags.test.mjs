@@ -572,7 +572,9 @@ test("the check, on a real checkout", async () => {
 	writeFileSync(join(repo, "app.ts"), 'if (await isOn("checkout", visitor)) {}');
 	writeFileSync(join(repo, "app.test.ts"), "const flags = { getBooleanValue: mock.fn(async () => true) }; flags.getBooleanValue.mock.callCount();");
 	git("add", ".");
-	assert.deepEqual(await run(), inOrder, "the installed code asks Flagship, and a test may stand in for it");
+	writeFileSync(join(repo, "worker-configuration.d.ts"), " * const enabled = await env.FLAGS.getBooleanValue('my-feature', false);");
+	git("add", ".");
+	assert.deepEqual(await run(), inOrder, "the installed code asks Flagship, a test may stand in for it, and the types of wrangler show how");
 	for (const call of ['env.FLAGS.getBooleanValue("checkout", false, who)', "client.getObjectDetails<Checkout>(name, {})", "env.FLAGS\n\t.getStringValue ('checkout', '')"]) {
 		writeFileSync(join(repo, "app.ts"), `/* checkout */ await ${call};`);
 		const { code, out } = await run();
