@@ -1168,9 +1168,9 @@ To turn it on:
 3. Run `install.sh --flags`. It writes `cd-flags.yml`, `cd-kit/features.ts`, the guide for AI agents and `cd-notify.yml`, which opens an issue when a run fails, and sets `CD_FLAGS=true`.
 4. `gh variable set CD_FLAGS_APP --body <app id>`.
 5. `gh variable set CD_FLAGS_PANEL --body features.example.com`, an address under the site's domain that nothing uses yet. cd-kit refuses one that is in use.
-6. Commit a `flags.json` with `{}`. From then on the check asks for the `Flag:` line.
-7. Run `gh workflow run cd-flags.yml`. It deploys the features page as the Worker `<repository>-features`, with `CLOUDFLARE_API_TOKEN`.
-8. In the Cloudflare dashboard, under Workers & Pages, open that Worker, then Access, and [choose who may sign in](https://developers.cloudflare.com/workers/configuration/cloudflare-access/).
+6. Choose who may open the page, before it exists: whoever can open it can release to everyone. In the Cloudflare dashboard, under Zero Trust, Access controls, [create a policy](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/policy-management/) with the action Allow and a rule that includes the **Emails** of the team, then [a self-hosted application](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/) for the page's address with that policy. For people who are not members of the Cloudflare account, add [One-time PIN](https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/one-time-pin/) as a login method: they get a code by email. To add or remove somebody later, change the policy.
+7. Commit a `flags.json` with `{}`. From then on the check asks for the `Flag:` line.
+8. Run `gh workflow run cd-flags.yml`. It deploys the features page as the Worker `<repository>-features`, with `CLOUDFLARE_API_TOKEN`. Without step 6 the page answers everybody that it is not open yet.
 
 | Input | Default | Purpose |
 |---|---|---|

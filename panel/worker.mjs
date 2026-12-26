@@ -48,7 +48,7 @@ function answer(body, status, headers = {}) {
 export async function handle(request, env, ctx, saved, assets, { now = Date.now(), engine = flagship(env, PATIENCE), memo = MEMO, get, change } = {}) {
 	const say = (status, title, text, back) => answer(document(title, message(title, text, back), assets), status);
 	// Closed until Cloudflare Access stands in front of it.
-	if (!ctx.access) return say(403, "This page is not open yet", "It works only behind Cloudflare Access. In the Cloudflare dashboard, open Workers & Pages, this Worker, then Access, and choose who may sign in.");
+	if (!ctx.access) return say(403, "This page is not open yet", "It works only behind Cloudflare Access. In the Cloudflare dashboard, open Zero Trust, Access controls, Applications, create a self-hosted application for this address, and choose who may sign in.");
 
 	const url = new URL(request.url);
 	if (!["GET", "HEAD", "POST"].includes(request.method)) return answer(null, 405, { allow: "GET, HEAD, POST" });
