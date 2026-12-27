@@ -116,9 +116,11 @@ expect "refuses when the self-test does not finish in time" 1 "has not finished"
 if out=$(node --test "$root/scripts/trial.test.mjs" 2>&1); then pass "trial.mjs unit tests ($(grep -E '^. tests ' <<<"$out" | grep -oE '[0-9]+'))"; else fail "trial.mjs unit tests: $out"; fi
 
 # --- rollback.sh and the trial's tag steps -----------------------------------
-git clone -q --bare "$root" "$tmp/remote.git" 2>/dev/null
+# --no-local: a plain copy of .git also copies the lock file of git's own maintenance, and fails when that is
+# gone a moment later.
+git clone -q --no-local --bare "$root" "$tmp/remote.git" 2>/dev/null
 git -C "$tmp/remote.git" fetch -q "$root" '+refs/tags/*:refs/tags/*'
-git clone -q "$tmp/remote.git" "$tmp/kit"
+git clone -q --no-local "$tmp/remote.git" "$tmp/kit"
 cp "$root"/scripts/* "$tmp/kit/scripts/"
 back() { bash "$tmp/kit/scripts/rollback.sh" "$@"; }
 at() { git -C "$tmp/remote.git" rev-parse "refs/tags/$1^{commit}"; }

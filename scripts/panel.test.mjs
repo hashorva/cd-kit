@@ -80,6 +80,30 @@ test("the application tells Flagship who asks, and no answer means off", async (
 	}
 });
 
+test("a flag service that hangs means off after a second, once for the whole page", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const said = t.mock.method(console, "error", () => {});
+	const tick = async (ms) => { for (let i = 0; i < 10; i++) await null; t.mock.timers.tick(ms); };
+	const asked = [];
+	const page = app(["fast", "checkout", "hero"], { flags: { getBooleanValue: (name) => (asked.push(name), name === "fast" ? Promise.resolve(true) : new Promise(() => {})) } });
+	let done = false;
+	page.then(() => (done = true));
+	await tick(999);
+	await tick(0);
+	assert.equal(done, false, "it still waits");
+	await tick(1);
+	const { text, cache } = await page;
+	assert.deepEqual([text, asked, cache], ["fast", ["fast", "checkout"], NEVER], "what came in time counts, and nothing else is asked");
+	assert.match(said.mock.calls[0].arguments[0], /did not answer for "checkout" within 1000 ms/);
+	await tick(5000);
+	assert.equal(said.mock.callCount(), 1, "no clock is left running");
+	const both = withFeatures(ask(""), { flags: { getBooleanValue: () => new Promise((_, reject) => setTimeout(() => reject(new Error("late")), 3000)) } }, async (isOn) => new Response((await Promise.all([isOn("a", "v"), isOn("b", "v")])).join()));
+	await tick(1000);
+	assert.equal(await (await both).text(), "false,false");
+	assert.equal(said.mock.callCount(), 2, "two at once are said once");
+	await tick(5000); // an answer that comes too late and fails must not end the process
+});
+
 test("a page that depends on a flag is never cached, whoever it is for", async () => {
 	const everyone = { getBooleanValue: async () => true };
 	const nobody = { getBooleanValue: async () => false };

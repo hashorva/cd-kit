@@ -1103,7 +1103,7 @@ While a flag exists, its pages cost a run of the Worker for each visit. That end
 
 **AI agents** find all of this in `.agents/skills/cd-kit-flags/SKILL.md`, a short guide that `install.sh --flags` writes: when a change needs a flag, how to add, fix and remove it, and that releasing is not theirs. Codex and Cursor read skills from there, and Claude Code through a link in `.claude/skills`. Update pull requests keep the guide and `cd-kit/features.ts` current, so nobody copies either by hand. Don't edit them: rules of your own belong in the repository's agent instructions.
 
-`visitorId` is the same on every request, because a percentage follows it. Without an answer from Flagship everybody gets the old behaviour. **Every Worker asks Flagship itself**, with the same app, the same cookie and the same visitor, so that they agree. Never hand an answer to another service: it goes stale, and the page and the API then disagree.
+`visitorId` is the same on every request, because a percentage follows it. Without an answer from Flagship within a second everybody gets the old behaviour, so a page never fails or hangs because of its flags. **Every Worker asks Flagship itself**, with the same app, the same cookie and the same visitor, so that they agree. Never hand an answer to another service: it goes stale, and the page and the API then disagree.
 
 - **A flag covers a feature, not a page.** Pages are content: publish them where you edit them. A page with a draft status and a flag has two locks, and opening one shows nothing.
 - **A page that Cloudflare serves as a static file** asks nobody. Route it through the Worker while its flag exists.

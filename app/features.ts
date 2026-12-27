@@ -32,6 +32,12 @@ export function testerId(request: Request): string {
 /** Whether this visitor gets the feature. `visitorId` must be the same on every visit: a percentage follows it. */
 export type IsOn = (name: string, visitorId: string) => Promise<boolean>;
 
+/**
+ * How long a visitor may wait for Flagship, in ms. Normally it answers in a few. Its documentation promises an
+ * answer when an evaluation fails, and no time limit, and a page must not hang because its flags do.
+ */
+const PATIENCE = 1000;
+
 /** Each of these wins over the two headers below, in Cloudflare's cache or in another one in front of the Worker. */
 const STRONGER = ["cloudflare-cdn-cache-control", "surrogate-control"];
 
@@ -51,22 +57,37 @@ function neverCache(response: Response): Response {
  * users, or answer without asking the flag at all. So an answer for which `isOn` was called leaves here with
  * `no-store`, and every other one keeps the cache headers it has.
  *
- * Without an answer from Flagship everybody gets the old behaviour. So does whoever asks for the first time when
- * the answer has already left, from a part of the page that is still being streamed: it may be in a cache by then.
+ * Without an answer from Flagship, or without one in time, everybody gets the old behaviour. After one that took
+ * too long this request asks no more, so that a page with five flags does not wait five times.
+ *
+ * Whoever asks for the first time when the answer has already left, from a part of the page that is still being
+ * streamed, also gets the old behaviour: the page may be in a cache by then.
  */
 export async function withFeatures(request: Request, { flags }: { flags: Flags }, answer: (isOn: IsOn) => Response | Promise<Response>): Promise<Response> {
 	let asked = false;
 	let gone = false;
+	let late = false;
 	const isOn: IsOn = async (name, visitorId) => {
 		if (gone && !asked) {
 			console.error(`cd-kit: "${name}" was asked for after the answer had left, so it is off. Ask before the page starts.`);
 			return false;
 		}
 		asked = true;
+		if (late) return false;
+		let clock: ReturnType<typeof setTimeout> | undefined;
+		const patience = new Promise<boolean>((resolve) => {
+			clock = setTimeout(() => {
+				if (!late) console.error(`cd-kit: Flagship did not answer for "${name}" within ${PATIENCE} ms, so the features of this page are off.`);
+				late = true;
+				resolve(false);
+			}, PATIENCE);
+		});
 		try {
-			return await flags.getBooleanValue(name, false, { tester: testerId(request), targetingKey: visitorId });
+			return await Promise.race([flags.getBooleanValue(name, false, { tester: testerId(request), targetingKey: visitorId }), patience]);
 		} catch {
 			return false;
+		} finally {
+			clearTimeout(clock);
 		}
 	};
 	const response = await answer(isOn);
