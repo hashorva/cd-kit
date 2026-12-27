@@ -155,6 +155,8 @@ test("the numbers at the top, and none where there is nothing to count", () => {
 	const merged = (day) => ({ state: "merged", flagged: true, at: `2026-12-${day}T08:00:00Z` });
 	const fixed = feature("fixed", 9, { built: merged(22).at, prs: [merged(22), merged("05")] });
 	assert.deepEqual([numbers([fixed], NOW).waiting.oldest.days, numbers([fixed], NOW).hidden.days], [2, 19], "nobody touched its flag: from its pull requests, and to be tried again since the last");
+	const before = feature("before", 8, { prs: [{ state: "merged", at: "2026-11-24T08:00:00Z" }, { state: "draft" }], events: [{ at: "2026-12-23T08:00:00Z", kind: "tester" }] });
+	assert.deepEqual([numbers([before], NOW).waiting.oldest.days, numbers([before], NOW).hidden.days], [30, 30], "a feature from before cd-kit: its pull request does not name the flag");
 	const four = [2, 4, 10, 40].map((days, i) => feature(`f${i}`, i, { events: [{ at: new Date(NOW - days * 86_400_000).toISOString(), kind: "created" }] }));
 	assert.equal(numbers(four, NOW).hidden.days, 7, "between the two in the middle");
 });

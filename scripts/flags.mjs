@@ -118,8 +118,9 @@ async function runCheck(env) {
 		const found = await retry(() => gh.request("GET", `${repo}/issues/${issue}`)).catch(missing);
 		if (found && !found.pull_request) issues.set(issue, found.state);
 	}
+	// A *.d.ts runs nothing. The one that `wrangler types` writes shows the calls as examples.
 	const grep = (...args) => {
-		const { status, stdout, stderr } = spawnSync("git", ["grep", ...args, "--", ".", `:!${FILE}`, ":!*.md", `:!${CODE}`], { cwd: env.REPO_DIR, encoding: "utf8" });
+		const { status, stdout, stderr } = spawnSync("git", ["grep", ...args, "--", ".", `:!${FILE}`, ":!*.md", ":!*.d.ts", `:!${CODE}`], { cwd: env.REPO_DIR, encoding: "utf8" });
 		if (status !== 0 && status !== 1) throw new Error(`git grep: ${stderr?.trim()}`);
 		return stdout.split("\0").filter(Boolean);
 	};

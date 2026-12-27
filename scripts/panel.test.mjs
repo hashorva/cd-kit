@@ -397,7 +397,7 @@ test("after every run: is the page up, and closed to strangers?", async () => {
 	assert.match((await ask(new Error("no address yet"), page(522), signIn)).said, /is up/, "a new address needs a moment");
 	const closed = await ask(page(403, "It works only behind Cloudflare Access."));
 	assert.match(closed.said, /closed to everybody/);
-	assert.match(closed.log, /::warning title=Features page::Nobody can open .*shop-features, then Access/);
+	assert.match(closed.log, /::warning title=Features page::Nobody can open https:\/\/features\.example\.com\/ yet: .*Zero Trust, Access controls, Applications/);
 	assert.match((await ask(page(403, "Forbidden"))).said, /refuses strangers/);
 	assert.match((await ask(page(401))).said, /asks who you are/);
 	const open = await ask(page(200, "hello"));

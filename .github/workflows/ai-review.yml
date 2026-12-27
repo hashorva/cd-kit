@@ -217,7 +217,7 @@ jobs:
           prompt: ${{ steps.context.outputs.prompt }}
           claude_args: |
             --model ${{ needs.scope.outputs.model }}
-            --max-turns 30
+            --max-turns 80
             --permission-mode default
             --setting-sources user
             --strict-mcp-config

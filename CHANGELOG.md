@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Fixed (experimental): the pull request check of the flags no longer reports the file that `wrangler types` writes. It runs nothing, and shows the calls of Flagship only as examples.
+- Fixed (experimental): the features page counts the days of a feature from before cd-kit from its first merged pull request. It said 0 days.
+- Fixed (experimental): the guide to the features page, and the page itself while it is closed, say how to let in a list of email addresses, and to do it before the page exists.
+- Fixed: the AI review may take 80 steps instead of 30. A very large pull request needed 34, and its review ended without a result.
+
 ## v0.20.0 (2026-12-24)
 
 - Changed (experimental): the features page now has the buttons. A person turns a feature on for their own browser, says "It works" or "It is broken", releases it to 5, 10, 25 or 50% of users or to everyone, and turns it off again, all in one place. Each button is one change of the flag through Cloudflare's API, and the page says when it has reached every visitor. A release waits for "It works" on the version that is live, asks once more, and keeps who decided.

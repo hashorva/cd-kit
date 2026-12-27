@@ -38,8 +38,15 @@ export function locked(feature) {
 	return "";
 }
 
-/** Since when its code is in production: its first pull request, or the first change of its flag. */
-export const inProduction = (feature) => [...(feature.prs ?? []).filter((pr) => pr.flagged && pr.at), ...(feature.events ?? [])].map(({ at }) => at).sort()[0] ?? null;
+/**
+ * Since when its code is in production: its first pull request, or the first change of its flag. A feature from
+ * before cd-kit has no pull request that names its flag. Then every merged one of its issue counts.
+ */
+export function inProduction({ prs = [], events = [] }) {
+	const merged = prs.filter((pr) => pr.at);
+	const flagged = merged.filter((pr) => pr.flagged);
+	return [...(flagged.length > 0 ? flagged : merged), ...events].map(({ at }) => at).sort()[0] ?? null;
+}
 
 /** Who has it without doing anything. */
 export function audience({ users, disabled, planned }) {
@@ -189,7 +196,7 @@ export function steps(feature) {
 	const stage = stageOf(feature);
 	const done = { test: 1, broken: 1, ok: 2, releasing: 3, live: 4, remove: 4 }[stage] ?? 0;
 	const dates = [
-		inProduction(feature) ?? first((e) => e.kind === "merged"),
+		inProduction(feature),
 		last((e) => e.kind === "ok"),
 		first((e) => e.kind === "release" && e.users < 100),
 		last((e) => e.kind === "release" && e.users === 100),
