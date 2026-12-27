@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.20.1 (2026-12-27)
+
 - Fixed (experimental): the pull request check of the flags no longer reports the file that `wrangler types` writes. It runs nothing, and shows the calls of Flagship only as examples.
 - Fixed (experimental): the features page counts the days of a feature from before cd-kit from its first merged pull request. It said 0 days.
 - Fixed (experimental): the guide to the features page, and the page itself while it is closed, say how to let in a list of email addresses, and to do it before the page exists.
