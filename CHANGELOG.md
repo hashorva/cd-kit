@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.20.2 (2026-12-27)
+
 - Fixed (experimental): `withFeatures` waits at most one second for Flagship. Without an answer by then everybody gets the old behaviour, and the request asks no more. Before, an error of Flagship meant "off", but a page hung as long as Flagship did.
 
 ## v0.20.1 (2026-12-27)
