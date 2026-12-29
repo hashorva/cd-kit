@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed: a connection that fails is reported with its reason, such as a name that does not resolve or a certificate that has expired. The visit to the features page, and the other scripts, only said "fetch failed".
+
 ## v0.20.2 (2026-12-27)
 
 - Fixed (experimental): `withFeatures` waits at most one second for Flagship. Without an answer by then everybody gets the old behaviour, and the request asks no more. Before, an error of Flagship meant "off", but a page hung as long as Flagship did.
