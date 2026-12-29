@@ -1284,6 +1284,13 @@ Pick a repository with a [dark deploy](#dark-deploy): a version that fails its s
    ```sh
    curl -fsSL https://raw.githubusercontent.com/hashorva/cd-kit/v0-next/install.sh | bash -s -- --update --ref v0-next
    ```
+
+   If Dependabot updates GitHub Actions there, keep it away from cd-kit in the same pull request. It reads `v0-next` as older than any version and would pin an old one, and then a trial fails because it did not use the new release. In `.github/dependabot.yml`, under `package-ecosystem: github-actions`:
+
+   ```yaml
+   ignore:
+     - dependency-name: "hashorva/cd-kit/*"
+   ```
 2. Install cd-kit's notify App on it, and give it the App of its own update workflow (see Updates).
 3. Let its update pull requests merge themselves: allow auto-merge in its settings, and set the variable. `doctor.mjs` checks both.
 
