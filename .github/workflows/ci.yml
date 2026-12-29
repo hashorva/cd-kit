@@ -276,6 +276,72 @@ jobs:
         env: { PM: "${{ steps.pm.outputs.name }}", SCRIPT: "${{ matrix.script }}" }
         run: '"$PM" run "$SCRIPT"'
 
+  # Experimental: every other test runs with each feature flag off, as users have it. These two jobs
+  # test the feature that the pull request names in its "Flag:" line with its flag on, and see that the
+  # same tests fail with it off (scripts/flag-tests.mjs). The first job reads that line; the second runs
+  # only for a flag that the repository has a test:flag script for.
+  which-flag:
+    if: >-
+      ${{ github.event_name == 'pull_request' && !inputs.build-only
+      && github.event.pull_request.user.type != 'Bot' && contains(github.event.pull_request.body, 'flag') }}
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 5
+    outputs:
+      flags: ${{ steps.which.outputs.flags }}
+    steps:
+      - *checkout
+
+      - &kit
+        name: Check out cd-kit's scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .cd-kit
+          sparse-checkout: scripts
+          persist-credentials: false
+
+      - &node24
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+
+      - name: Which feature does this pull request work on?
+        id: which
+        env:
+          REPO_DIR: .
+          APP_DIR: ${{ inputs.working-directory }}
+        run: node .cd-kit/scripts/flag-tests.mjs which
+
+  flag:
+    needs: which-flag
+    if: ${{ needs.which-flag.outputs.flags != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        flag: ${{ fromJSON(needs.which-flag.outputs.flags) }}
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - *checkout
+      - *detect
+      - *node
+      - *corepack
+      - *bun
+      - *install
+      - *variables
+      - *kit
+      # cd-kit's folder leaves the repository first, so that no test runner finds cd-kit's own tests.
+      - name: Test the feature with its flag on, and off
+        env: { PM: "${{ steps.pm.outputs.name }}", FLAG: "${{ matrix.flag }}" }
+        run: |
+          mv "$GITHUB_WORKSPACE/.cd-kit" "$RUNNER_TEMP/cd-kit"
+          node "$RUNNER_TEMP/cd-kit/scripts/flag-tests.mjs" run
+
   # Experimental: a migration ships alone (Servile, Continuous Deployment, ch. 10,
   # "Simultaneous Change"). Then the pull request's code is the code that is live, so
   # every test in this run checks the live code against the new schema.
@@ -291,18 +357,9 @@ jobs:
           persist-credentials: false
           fetch-depth: 2
 
-      - name: Check out cd-kit's scripts
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          path: .cd-kit
-          sparse-checkout: scripts
-          persist-credentials: false
+      - *kit
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "24"
+      - *node24
 
       - name: A migration ships alone
         env:

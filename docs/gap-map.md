@@ -10,7 +10,7 @@ Status: ✅ covered · 🟡 partly, or built and not proven yet · 🔴 missing 
 |---|---|---|---|
 | 1 | Issue and slicing | 🟡 | Agents have a guide for planning, experimentally; no story template, and no deployment plan before coding |
 | 2 | Coding | 🟡 | The rules are prose in each repository; agents drift from prose |
-| 3 | Pull request and CI | 🟡 | The live-code check on a new schema is only as strong as each repository's database test; no flake check |
+| 3 | Pull request and CI | 🟡 | The live-code check on a new schema is only as strong as each repository's database test; a feature's tests with its flag on and off are experimental; no flake check |
 | 4 | Review | 🟡 | Experimental review loop (`ai-review.yml` inside `cd.yml`, required by `gate`); it has run on real pull requests since 2026-12-18 |
 | 5 | Merge | 🟡 | Auto-merge after a passing review is experimental; no merge window, nobody on watch at night |
 | 6 | Deploy | 🟡 | Code is covered. Migrations deploy alone only where the experimental migration-alone check is on, and run only with `CD_MIGRATE=true` |
@@ -75,12 +75,13 @@ cd-kit is a library that several repositories call through the moving `@v0` tag.
 **Gaps**
 - A pull request's migrations are checked against the code that is serving, version N, only through the repository's own database test (see below), and only where migration alone is on.
 - A new test can pass once in CI and then fail every few runs on `main`.
-- Nothing exercises the flag-ON paths.
+- The flag-ON paths are tested only in a repository that has a `test:flag` script (experimental, below).
 - A bot's pull request that breaks CI has no author to fix it. It stays red, and the update waits for a person.
 
 **Next pieces (experimental)**
 - **Schema compatibility check (comes with migration alone).** The plan was a separate job that fetches the commit being replaced and runs its code against the pull request's migrated throwaway database. Once a pull request that adds a migration may change nothing else, its code *is* the code being replaced: GitHub's merge commit holds the base branch's code plus the migration. So every test in that pull request's CI already runs version N against the new schema, and a second job would repeat it. What decides the check's strength is the repository's database test: it has to start the application on the migrated database and exercise the paths that read and write it, not only a health check.
 - **AI fixer (built, experimental). Our addition:** [`ai-fixer.yml`](../README.md#ai-fixeryml-experimental) gives a red Dependabot pull request an author. The repository's own `lint`, `typecheck`, `test` and `build` judge each edit of the AI and tell it what is still wrong, before anything is pushed; then CI and the AI review judge it, and after three tries a person takes over. When formatting alone is the fix, no AI starts. A fixed script, not the AI, decides what may be pushed, and a person merges. Which AI is a setting; Claude is the first. It is proven once a repository has merged real fixes unchanged, none of them hid a problem, and the cost of each is known.
+- **A feature with its flag on, and off (built, experimental).** The book asks for both states, and says that this duplicates some tests (ch. 3, "Feature toggles"). [CI runs only the feature that the pull request names](../README.md#flag-tests). **Our addition:** the same tests must fail with the flag off. Agents write most tests, and one that is always green looks like proof. This way a test has to show that it notices the feature, and a feature that is not behind its flag is found before the merge.
 - **Repeat new tests.** A workflow input runs new or changed test files several times in parallel.
 
 ## 4. Review 🟡
@@ -234,6 +235,6 @@ The book's point that only a person can judge requirement fit stays true, which 
 2. **Migration alone, which brings the schema compatibility check with it (built, experimental).** This resolves v0.9.0's conflict with chapter 10. Each repository then makes its database test exercise the application's database paths.
 3. **Scorecard (built, experimental).** Every later step then shows up as a number that moves.
 4. **Feature flags (built, experimental): test in production, release and removal from one page.** Built ahead of the scorecard: without it, deployed features do not reach users.
-5. **Tests with a flag on and off, smoke with a flag on, scheduled smoke.**
+5. **Tests with a flag on and off (built, experimental), smoke with a flag on, scheduled smoke.**
 6. **Story template and deployment plan.**
 7. **Release steps by the clock, with a stop on errors.** Only where there are enough visitors to judge a step.

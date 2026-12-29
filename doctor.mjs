@@ -394,6 +394,7 @@ export function diagnose(s, { runsOn = null, now = Date.now() } = {}) {
       const missing = ["D1_DATABASE_ID", "EMDASH_TARGET_FINGERPRINT"].filter((n) => !value(n));
       if (missing.length > 0) advice(`it depends on EmDash without ${missing.join(" and ")}, so EmDash migrates on the first request, not in the deploy`, "README, EmDash sites");
     }
+    if (value("CD_FLAGS") === "true" && !pkg.scripts?.["test:flag"]) advice("package.json has no test:flag script, so no test runs with a feature turned on: whoever turns it on first in production finds what is broken", "Write one (README, ci.yml: A feature, with its flag on)");
     if (!value("CD_SMOKE_URL") && !pkg.scripts?.["deploy:ci"]) advice("no dark deploy: a broken version gets traffic before anything tests it", setVariable("CD_SMOKE_URL", "https://<production host>"));
   } else if (!s.pkg.ok) add("unknown", "the settings that depend on package.json", "cannot read package.json in CD_WORKING_DIRECTORY");
   if (value("CD_DEPLOY_ENABLED") === "false") advice("deploys are held (CD_DEPLOY_ENABLED is false)", `gh variable delete CD_DEPLOY_ENABLED -R ${s.repo}`);

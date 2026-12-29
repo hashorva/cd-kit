@@ -80,7 +80,12 @@ Add no second list: no plan in a file, no label or column that repeats what the 
    - Every Worker asks Flagship itself. Never pass an answer on to another service: it goes stale, and the page and the API then disagree.
    - A static page must go through the Worker while its flag exists. Decide on the address as the site serves it, not as it was typed: `/checkout`, `/checkout/`, `//checkout` and `/%63heckout` can all be the same page.
    - Browser code asks an endpoint of the Worker. **Everybody can read the JavaScript, the images and the texts that the site sends, also of a feature that is off.** So nothing secret goes there, and an API behind the feature asks for the flag itself.
-4. Test both versions. A stand-in for the binding is enough: `{ getBooleanValue: async () => true }`.
+4. Test both versions. Every test of the repository runs with the flag off, as users have it. **Add tests of the new version**, where the repository's `test:flag` script looks for them:
+   - CI runs that script for the flag in your `Flag:` line, twice: `CD_TEST_FLAG=new-checkout CD_TEST_FLAG_STATE=on` must pass, and the same with `off` must fail. Run both before you push.
+   - Ask for what a person would use, on the page as the server sends it, in every language and place where the feature shows. That the code contains the flag's name proves nothing.
+   - If the tests also pass with the flag off, don't change the script. Either users would see the feature already, or the tests don't ask for anything new.
+   - Without a `test:flag` script in `package.json` CI tests nothing with the flag on. Say so to the person you work for, and offer to write one: it starts the site as the repository's other tests do, with this flag on in Cloudflare's local store, `npx wrangler flagship flags create <app id> "$CD_TEST_FLAG" --default-variation on --local --persist-to <state folder>`. **Never run that command without `--local` and `--persist-to`: it would change the real flag.**
+   - Small parts can have a stand-in for the binding: `{ getBooleanValue: async () => true }`.
 5. Write in the pull request `Flag: new-checkout` and `Part of #12`, which links it to the feature, and `Closes #13` for the sub-issue it finishes. Never `Closes #12`: the issue of the feature stays open until the flag is gone.
 
 Every later pull request of the feature has the same `Flag:` and `Part of` lines and reuses the flag.
@@ -99,8 +104,8 @@ If the run of `cd-flags` fails because everyone gets a feature that is off, fix 
 
 ## Fix it
 
-After somebody pressed **It is broken**, users no longer have the feature, and the page shows what is wrong. Repair it in another pull request with the same `Flag:` line. Don't revert the code only to hide it, and don't add a second flag. Once it is merged, the feature waits for a test again.
+After somebody pressed **It is broken**, users no longer have the feature, and the page shows what is wrong. Repair it in another pull request with the same `Flag:` line, and with a test that fails without the repair. Don't revert the code only to hide it, and don't add a second flag. Once it is merged, the feature waits for a test again.
 
 ## Remove it
 
-Two weeks after everyone has the feature, the page asks for its removal, and a person creates the issue "Remove the flag …". Open the last pull request: delete the old path, the check of the flag and its entry in `flags.json`, with the same `Flag:` line. A person then deletes the flag in the Cloudflare dashboard and closes the issue, because an older version that comes back with a rollback would still ask for it.
+Two weeks after everyone has the feature, the page asks for its removal, and a person creates the issue "Remove the flag …". Open the last pull request: delete the old path, the check of the flag and its entry in `flags.json`, with the same `Flag:` line, and move its tests to the ones that always run. A person then deletes the flag in the Cloudflare dashboard and closes the issue, because an older version that comes back with a rollback would still ask for it.
