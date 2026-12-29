@@ -7,6 +7,7 @@
 - Fixed (experimental): the first deploy of the features page says what is missing when `CLOUDFLARE_API_TOKEN` may not create a Worker, and the setup steps name it: the role Admin for Workers, for that one run. They also say to give each page a Cloudflare Access application of its own.
 - Fixed (experimental): the visit to the features page after its deploy waits up to five minutes instead of two. A new address was not ready by then, and the run failed although the page worked.
 - Fixed: a connection that fails is reported with its reason, such as a name that does not resolve or a certificate that has expired. The visit to the features page, and the other scripts, only said "fetch failed".
+- Fixed: the setup of a trial repository says to keep Dependabot away from cd-kit's pins. It took `v0-next` for an old version, pinned a fixed one, and the next trial could not have passed.
 
 ## v0.20.2 (2026-12-27)
 
