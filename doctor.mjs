@@ -17,7 +17,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 const KIT = "hashorva/cd-kit";
-const ACTIONS_APP = 15368; // GitHub Actions, so that only a workflow can report "gate"
+const ACTIONS_APP = 15368; // GitHub Actions, so that only a workflow can report a required check
+const FLAG_CHECK = "flags / check"; // the job `flags` of cd-flags.yml, which calls the job `check` of flags.yml
 const DEPLOY_SECRETS = ["CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"];
 const ENVIRONMENT_SECRETS = [...DEPLOY_SECRETS, "CD_DEPLOY_SECRETS", "CD_FLAGS_TOKEN", "CD_MIGRATE_SECRETS"];
 const REVIEW_KEYS = ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"];
@@ -233,33 +234,38 @@ export function diagnose(s, { runsOn = null, now = Date.now() } = {}) {
   }
 
   // 2. Everything it needs moves with it.
+  const requiring = (rules, check) => rules.filter((r) => r.type === "required_status_checks" && r.parameters.required_status_checks.some((c) => c.context === check));
+  const createRuleset = (check, more = []) => (api) => must(api.call("POST", `${R}/rulesets`, {
+    body: {
+      name: `${s.branch}: require ${check}`, target: "branch", enforcement: "active", bypass_actors: [],
+      conditions: { ref_name: { include: [`refs/heads/${s.branch}`], exclude: [] } },
+      rules: [...more, { type: "required_status_checks", parameters: { strict_required_status_checks_policy: false, do_not_enforce_on_create: false, required_status_checks: [{ context: check, integration_id: ACTIONS_APP }] } }],
+    },
+  }));
+  /** Says whether a ruleset of the repository requires `check`, and what to do if none does. */
+  const requires = (rules, check, { why, how, fix }) => {
+    const all = requiring(rules, check);
+    const inRepository = all.filter((r) => r.ruleset_source_type !== "Organization");
+    if (all.length === 0) problem(`${s.branch} does not require ${check}: ${why}`, how, fix);
+    else if (inRepository.length === 0) problem(`${check} is required by an organization ruleset, which does not move with a transfer`, how, fix);
+    else {
+      ok(`${s.branch} requires ${check}`);
+      const anyone = inRepository.every((r) => r.parameters.required_status_checks.some((c) => c.context === check && !c.integration_id));
+      if (anyone) advice(`any app or token can report ${check}`, `In the ruleset, set the source of the check ${check} to GitHub Actions`);
+    }
+    return inRepository.length > 0;
+  };
   using(`whether ${s.branch} requires gate`, s.rules, (rules) => {
-    const requiring = rules.filter((r) => r.type === "required_status_checks" && r.parameters.required_status_checks.some((c) => c.context === "gate"));
-    const inRepository = requiring.filter((r) => r.ruleset_source_type !== "Organization");
-    const create = {
-      label: `created a ruleset: ${s.branch} requires gate, and cannot be deleted or force-pushed`,
-      run: (api) => must(api.call("POST", `${R}/rulesets`, {
-        body: {
-          name: `${s.branch}: require gate`, target: "branch", enforcement: "active", bypass_actors: [],
-          conditions: { ref_name: { include: [`refs/heads/${s.branch}`], exclude: [] } },
-          rules: [
-            { type: "deletion" },
-            { type: "non_fast_forward" },
-            { type: "required_status_checks", parameters: { strict_required_status_checks_policy: false, do_not_enforce_on_create: false, required_status_checks: [{ context: "gate", integration_id: ACTIONS_APP }] } },
-          ],
-        },
-      })),
-    };
     // Requiring a check that no workflow reports would block every merge.
-    if (requiring.length === 0) {
-      problem(`${s.branch} does not require gate: a pull request can merge, and deploy, with CI red`,
-        ref ? "A repository ruleset that requires the check gate" : "Install cd-kit first, then a repository ruleset that requires gate", ref ? create : null);
-    } else if (inRepository.length === 0) {
-      problem("gate is required by an organization ruleset, which does not move with a transfer", "A repository ruleset that requires the check gate", ref ? create : null);
-    } else {
-      ok(`${s.branch} requires gate`);
-      const anyone = inRepository.every((r) => r.parameters.required_status_checks.some((c) => c.context === "gate" && !c.integration_id));
-      if (anyone) advice("any app or token can report gate", "In the ruleset, set the source of the check gate to GitHub Actions");
+    const required = requires(rules, "gate", {
+      why: "a pull request can merge, and deploy, with CI red",
+      how: ref ? "A repository ruleset that requires the check gate" : "Install cd-kit first, then a repository ruleset that requires gate",
+      fix: ref ? {
+        label: `created a ruleset: ${s.branch} requires gate, and cannot be deleted or force-pushed`,
+        run: createRuleset("gate", [{ type: "deletion" }, { type: "non_fast_forward" }]),
+      } : null,
+    });
+    if (required) {
       const missing = [["deletion", "deleted"], ["non_fast_forward", "force-pushed"]].filter(([type]) => !rules.some((r) => r.type === type)).map(([, word]) => word);
       if (missing.length > 0) advice(`${s.branch} can be ${missing.join(" and ")}`, "In the ruleset, block deletions and force pushes");
     }
@@ -406,6 +412,15 @@ export function diagnose(s, { runsOn = null, now = Date.now() } = {}) {
     });
   } else if (s.files["cd-fixer.yml"]) {
     using("whether the AI fixer is on", s.variables, () => advice("cd-fixer.yml is installed but CD_FIXER is not true, so it does nothing", setVariable("CD_FIXER", "true")));
+  }
+  if (value("CD_FLAGS") === "true" && s.files["cd-flags.yml"]) {
+    using(`whether ${s.branch} requires ${FLAG_CHECK}`, s.rules, (rules) => requires(rules, FLAG_CHECK, {
+      why: "a pull request can merge although it names no flag, or its flag is wrong",
+      how: [`A repository ruleset that requires the check ${FLAG_CHECK}`, "A pull request that was open before the flags were on has no result yet: edit its description once, or push to it"],
+      fix: { label: `created a ruleset: ${s.branch} requires ${FLAG_CHECK}. Edit the description of a pull request that has no result yet`, run: createRuleset(FLAG_CHECK) },
+    }));
+  } else if (s.variables.ok && s.rules.ok && requiring(s.rules.data, FLAG_CHECK).length > 0) {
+    problem(`${s.branch} requires ${FLAG_CHECK}, which never runs while the feature flags are off: no pull request can merge`, `Take ${FLAG_CHECK} out of the ruleset, or turn the flags on (README, flags.yml)`);
   }
   if (value("CD_FLAGS") === "true") {
     if (!s.files["cd-flags.yml"]) problem("CD_FLAGS is on but cd-flags.yml is not installed, so nothing checks that hidden features are hidden, and there is no features page", "Install with --flags (README, flags.yml)");

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added (experimental): with the feature flags on, `doctor.mjs` asks that the production branch requires `flags / check`, and `--fix` creates the ruleset. Until now a pull request could merge while that check was red. It also says when the check is required although the flags are off, because then nothing can merge.
+- Added (experimental): the agents' guide has the exact commands for GitHub's own sub-issues and "blocked by" links.
 - Fixed: the README and the installer say how to add an option to a repository that already has cd-kit: `--update` with that option, such as `--update --scorecard`. The option alone stops at the existing `cd.yml`.
 
 ## v0.21.0 (2026-12-29)

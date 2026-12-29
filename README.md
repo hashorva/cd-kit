@@ -13,7 +13,7 @@ Deploying hurts when it is rare and big. Done for every small change, it becomes
 - **One small change per pull request, ideally one commit.** A small change is quick to review, quick to test and cheap to roll back.
 - **Every merge to the production branch deploys to production**, with no manual step, so that branch is always deployable.
 - **Deploying is not releasing.** Unfinished work ships hidden behind a feature flag and is switched on separately ([`flags.yml`](#flagsyml-experimental)).
-- **The pipeline is the only way to production, and it is fast.** CI runs on every push, and `gate` is the one required check.
+- **The pipeline is the only way to production, and it is fast.** CI runs on every push, and `gate` is the one required check. With the feature flags on there is a second, `flags / check`.
 - **Roll back by deploying an older tag.** Database changes expand first and contract later, so a rollback never breaks the data.
 
 ## From issue to everyone: where cd-kit stands
@@ -108,7 +108,7 @@ cd-kit is a standard, not a menu. Every repository that uses it is built, checke
 2. **Everything it needs moves with it.** A transfer keeps a repository's files, repository variables, environments with their secrets, and rulesets. Use nothing else:
    - Deploy secrets (`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, and `CD_DEPLOY_SECRETS` for the repository's own deploy scripts, and `CD_MIGRATE_SECRETS` for its `migrate:ci` script alone, such as its database URL, and `CD_FLAGS_TOKEN` for the feature flags and their page) on the `production` environment (and `preview`, if the repository has one), never as repository secrets. Only the production branch and `v*.*.*` tags can use the `production` environment. The account ID is no credential, so it may be a repository variable instead.
    - Settings in repository variables: `CD_RUNS_ON`, `CD_WORKING_DIRECTORY`, `CD_NODE_VERSION_FILE`, `CD_TEST_SCRIPTS`, `CD_BUILD_OUTPUT`, `CD_SMOKE_URL`, `CD_DEPLOY_ENABLED`, `CD_MIGRATE` (a `migrate:ci` script writes to the database only with `true`), `CD_MIGRATE_COMMAND`, `CD_MIGRATIONS_PATHS` and `CD_MIGRATIONS_ALLOW`, `CD_APP_CLIENT_ID`, `CD_REVIEW` with the `CD_REVIEW_*` settings of the AI review, `CD_FIXER` with the `CD_FIXER_*` settings of the AI fixer, and `CD_FLAGS`, `CD_FLAGS_APP`, `CD_FLAGS_PANEL` and `CD_FLAGS_TESTERS` of the feature flags; the App key in the repository secret `CD_APP_PRIVATE_KEY`, the key of the AI review and of the fixer in `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`, and the keys of another fixer AI in `CD_FIXER_SECRETS`.
-   - Branch rules as repository rulesets: the production branch requires the `gate` check. With the AI review on, `gate` also requires it, so the ruleset stays the same.
+   - Branch rules as repository rulesets: the production branch requires the `gate` check. With the AI review on, `gate` also requires it, so the ruleset stays the same. With the feature flags on, the branch requires `flags / check` too.
    - No organization-level secrets or variables, no personal access tokens and no runners registered on the repository. None of them move with a transfer.
 3. **Runners by label only.** Private repositories run on the owner's self-hosted labels, served by an ephemeral pool that registers one runner per job. Any owner can connect the same pool, so no runner is tied to one repository. Public repositories run on GitHub-hosted runners. Deploys use the owner's included hosted minutes first and then the self-hosted labels: `cd.yml` asks `pick-runner.yml`, in parallel with CI.
 4. **Cloudflare by token.** Deploys go through `deploy-cloudflare.yml` with a Cloudflare account API token, one per repository and environment, named `<repository>-<environment>`. No Cloudflare Git connection: it is installed per GitHub owner and breaks on a transfer.
@@ -523,7 +523,7 @@ Then:
 
   The first command creates the environment if it is missing. If yours already has required reviewers or a wait timer, set the rule in Settings → Environments instead: GitHub does not document whether this call keeps them. On a private repository, environments need GitHub Pro, Team or Enterprise.
 - Add `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` as secrets on that environment only, so pull-request jobs never see them. Callers that still keep them as repository secrets can pass them with `secrets:` as before.
-- Require the status check `gate` in the branch ruleset. A skipped reusable-workflow job reports as `ci`, not `ci / ci`, so requiring `ci` can block every pull request; `gate` always runs and fails unless CI succeeded.
+- Require the status check `gate` in the branch ruleset. A skipped reusable-workflow job reports as `ci`, not `ci / ci`, so requiring `ci` can block every pull request; `gate` always runs and fails unless CI succeeded. With the feature flags on, require `flags / check` as well (see [`flags.yml`](#flagsyml-experimental)).
 - Do not set "Require deployments to succeed" on the branch ruleset: it blocks the merge that triggers the deploy.
 - Create release tags in the GitHub Releases UI. A tag pushed with `GITHUB_TOKEN` does not start the deploy. Pushing an older tag is a rollback.
 - Set `keep_vars: true` in the wrangler config (`keep_vars = true` in TOML) so a deploy does not wipe variables set in the dashboard.
@@ -1060,7 +1060,7 @@ flowchart TD
     direction TB
     issue(["an issue of type Feature,<br/>with its milestone and sub-issues"]) --> pr("a pull request: the new version behind its flag,<br/>one entry in flags.json,<br/>the line “Flag: new-checkout”")
     pr --> check{"check, on each pull request:<br/>is the flag known, read through<br/>cd-kit/features.ts, and its issue open?"}
-    check -- no --> pr
+    check -- "no: it cannot merge" --> pr
     check -- "yes, then CI and review" --> deploy("merge and deploy to the real site.<br/>Nobody has the feature")
     deploy --> strangers{"after each deploy and once a day<br/>cd-kit asks the site, signed out:<br/>does anybody get it?"}
     strangers -- yes --> leak("alarm: the run fails, an issue opens,<br/>the features page says it at its top")
@@ -1151,7 +1151,7 @@ While a flag exists, its pages cost a run of the Worker for each visit. That end
 - **Code in the browser** has no binding. Give it an endpoint of your Worker that answers with the flags it needs. A request to an API on another address of the domain carries the choice only with `credentials: "include"`.
 - **A percentage of visitors who are not signed in** needs an ID that stays the same between visits, usually a cookie. Check that your cookie policy covers it. Without one, use 0% and 100% only: Flagship would draw again on every request.
 
-**2. Every pull request says which flag it works on**, with a line in its description: `Flag: new-checkout`, or `Flag: none, <why users may see this at once>` for a fix or a refactoring. It says `Part of #12`, not `Closes #12`: the issue stays open until the flag is out of the code. The check tells the author when one of these is missing. It is not part of `gate`, so it does not block yet.
+**2. Every pull request says which flag it works on**, with a line in its description: `Flag: new-checkout`, or `Flag: none, <why users may see this at once>` for a fix or a refactoring. It says `Part of #12`, not `Closes #12`: the issue stays open until the flag is out of the code. The check, `flags / check`, tells the author when one of these is missing, and the ruleset requires it (step 9 below), so that nothing merges while it is red. It is not part of `gate`, because it runs again when only the description changes, without a new CI run. It asks pull requests of bots, such as Dependabot, for no `Flag:` line.
 
 **3. Hidden means hidden.** A flag is only as good as the code around it: a page that is closed at `/checkout` may be open at `//checkout`, or stand in the sitemap. So after each deploy, and once a day, cd-kit visits the site as a stranger, signed out, and asks for every feature that users don't have: its page under about 45 spellings (extra slashes, encoded letters, other languages, with and without `index.html`), its `files`, the sitemap, the feed and `llms.txt`. Those lists may not name a page that strangers don't get, either. If one of these shows the feature, and still does a minute later, then
 
@@ -1212,6 +1212,9 @@ To turn it on:
 6. Choose who may open the page, before it exists: whoever can open it can release to everyone. In the Cloudflare dashboard, under Zero Trust, Access controls, [create a policy](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/policy-management/) with the action Allow and a rule that includes the **Emails** of the team, then [a self-hosted application](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/) for the page's address with that policy. Give each page an application of its own, with this one address: after a sign-in Cloudflare [sends the browser through every address](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/#multi-domain-applications) of an application, and it gets stuck at one that has no page. For people who are not members of the Cloudflare account, add [One-time PIN](https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/one-time-pin/) as a login method: they get a code by email. To add or remove somebody later, change the policy.
 7. Commit a `flags.json` with `{}`. From then on the check asks for the `Flag:` line.
 8. Run `gh workflow run cd-flags.yml`. It deploys the features page as the Worker `<repository>-features`, with `CLOUDFLARE_API_TOKEN`. The first run creates that Worker, and only a token with the role Admin for Workers [may create one](https://developers.cloudflare.com/workers/authorization/workers/): give it that role for this run, then set it back to Editor, which is enough for every later run. Its value stays the same. Without step 6 the page answers everybody that it is not open yet.
+9. Once `cd-flags.yml` is on the production branch, require the check `flags / check` there, next to `gate`. [`doctor.mjs --fix`](#check-a-repository) creates that ruleset. A pull request that was already open has no result yet, and can't merge without one: edit its description once, or push to it.
+
+To turn it off, first take `flags / check` out of the ruleset. While `CD_FLAGS` is not `true` the check never reports, and GitHub then lets nothing merge.
 
 | Input | Default | Purpose |
 |---|---|---|
@@ -1244,6 +1247,7 @@ What it does not do yet:
 - CI does not run the tests with a flag on and off, and the smoke test does not turn features on.
 - A person chooses each step of a release. Nothing widens it by the clock, and nothing stops it by itself when errors rise.
 - One person can test and release alone.
+- A mistake in `flags.json` on the production branch, or a flag's issue that somebody closed, makes `flags / check` red on every pull request, also on one that has nothing to do with it. The run says what to repair. Then run the check again.
 - A test in production uses production's data. Use a test account, and keep it out of your reports.
 
 **Experimental.** It becomes part of the default install only after a repository has taken three features from the first pull request to the removed flag with it, with at least one **It is broken** and its fix on the way, and no user has seen a feature before its release.

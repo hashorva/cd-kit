@@ -19,6 +19,14 @@ const withFlags = (s) => {
 };
 const installed = (name, { ref = "v0", branch = "main" } = {}) => render(name, template(name), ref, branch, "");
 const HOUR = 3_600_000;
+const requireCheck = (s, context = "flags / check", rule = { context, integration_id: 15368 }) => s.rulesets.push({ source: "Repository", rules: [{ type: "required_status_checks", parameters: { required_status_checks: [rule] } }] });
+/** Feature flags that are installed, on and set up. */
+const flagsOn = (s) => {
+  withFlags(s);
+  s.files["cd-notify.yml"] = installed("cd-notify.yml");
+  Object.assign(s.variables, { CD_FLAGS: "true", CD_FLAGS_APP: "a" });
+  s.flagRuns = [{ event: "schedule", status: "completed", conclusion: "success" }];
+};
 
 /** A repository that meets the standard. Each test breaks one thing. */
 function healthy() {
@@ -180,16 +188,20 @@ const PROBLEMS = [
   ["a fixer without its workflow", (s) => { s.variables.CD_FIXER = "true"; s.secrets.push("CLAUDE_CODE_OAUTH_TOKEN"); }, /✗ CD_FIXER is on but cd-fixer\.yml is not installed/],
   ["a fixer without an AI", (s) => { s.variables.CD_FIXER = "true"; s.files["cd-fixer.yml"] = installed("cd-fixer.yml"); }, /✗ CD_FIXER is on without an AI/],
   ["flags without their workflow", (s) => Object.assign(s.variables, { CD_FLAGS: "true", CD_FLAGS_APP: "a" }), /✗ CD_FLAGS is on but cd-flags\.yml is not installed/],
-  ["flags without an app", (s) => { s.variables.CD_FLAGS = "true"; withFlags(s); }, /✗ CD_FLAGS is on without CD_FLAGS_APP/],
+  ["flags without an app", (s) => { s.variables.CD_FLAGS = "true"; withFlags(s); requireCheck(s); }, /✗ CD_FLAGS is on without CD_FLAGS_APP/],
   ["flags without their code and guide", (s) => { withFlags(s); s.others = {}; }, /✗ cd-kit\/features\.ts and \.agents\/skills\/cd-kit-flags\/SKILL\.md differ from cd-kit v0/],
   ["flag code that was edited", (s) => { withFlags(s); s.others["cd-kit/features.ts"] += "// mine\n"; }, /✗ cd-kit\/features\.ts differs from cd-kit v0/],
-  ["a features page without its token", (s) => { withFlags(s); Object.assign(s.variables, { CD_FLAGS: "true", CD_FLAGS_APP: "a", CD_FLAGS_PANEL: "features.example.com" }); }, /✗ CD_FLAGS_PANEL is set without CD_FLAGS_TOKEN/],
+  ["a features page without its token", (s) => { withFlags(s); requireCheck(s); Object.assign(s.variables, { CD_FLAGS: "true", CD_FLAGS_APP: "a", CD_FLAGS_PANEL: "features.example.com" }); }, /✗ CD_FLAGS_PANEL is set without CD_FLAGS_TOKEN/],
   ["flags that do not reach Flagship", (s) => {
     Object.assign(s.variables, { CD_FLAGS: "true", CD_FLAGS_APP: "a" });
     withFlags(s);
+    requireCheck(s);
     const run = (event, conclusion) => ({ event, status: "completed", conclusion, html_url: "https://run/3" });
     s.flagRuns = [run("pull_request", "success"), run("issues", "skipped"), run("schedule", "failure"), run("schedule", "success")];
   }, /✗ the last run of cd-flags ended as failure/],
+  ["flags whose check nobody has to pass", flagsOn, /✗ main does not require flags \/ check: a pull request can merge although it names no flag/],
+  ["a flags check that only the organization requires", (s) => { flagsOn(s); requireCheck(s); s.rulesets[1].source = "Organization"; }, /✗ flags \/ check is required by an organization ruleset/],
+  ["a required flags check with the flags off", (s) => { withFlags(s); requireCheck(s); }, /✗ main requires flags \/ check, which never runs while the feature flags are off: no pull request can merge/],
   ["the flags' token outside the environment", (s) => s.secrets.push("CD_FLAGS_TOKEN"), /✗ .*CD_FLAGS_TOKEN/],
   ["auto-merge not allowed", (s) => { s.meta.allow_auto_merge = false; s.variables.CD_REVIEW_AUTO_MERGE = "true"; }, /✗ CD_REVIEW_AUTO_MERGE needs auto-merge/],
   ["auto-merge not allowed for updates", (s) => { s.meta.allow_auto_merge = false; s.variables.CD_UPDATE_AUTO_MERGE = "true"; }, /✗ CD_UPDATE_AUTO_MERGE needs auto-merge/],
@@ -215,6 +227,7 @@ const ADVICE = [
   ["pull_request_target", (s) => (s.files["own.yml"] = "on:\n  pull_request_target:\nx: ${{ github.event.pull_request.head.sha }}\n"), /! own\.yml uses the pull request's commit on pull_request_target/],
   ["its own AI review", (s) => (s.files["own.yml"] = "- uses: anthropics/claude-code-action@x\n"), /! own\.yml is an AI review of its own/],
   ["a branch that can be force-pushed", (s) => s.rulesets[0].rules.splice(1, 1), /! main can be force-pushed/],
+  ["a flags check from anyone", (s) => { flagsOn(s); requireCheck(s, "", { context: "flags / check" }); }, /! any app or token can report flags \/ check/],
   ["gate from anyone", (s) => delete s.rulesets[0].rules[2].parameters.required_status_checks[0].integration_id, /! any app or token can report gate/],
   ["no tag rule", (s) => s.environments.production.policies.pop(), /! the production environment refuses tags/],
   ["another branch on production", (s) => s.environments.production.policies.push({ name: "beta", type: "branch" }), /! the production secrets are also open to beta/],
@@ -225,7 +238,7 @@ const ADVICE = [
   ["EmDash without its settings", (s) => (s.pkg.dependencies = { emdash: "1" }), /! it depends on EmDash without D1_DATABASE_ID and EMDASH_TARGET_FINGERPRINT/],
   ["a fixer that is switched off", (s) => (s.files["cd-fixer.yml"] = installed("cd-fixer.yml")), /! cd-fixer\.yml is installed but CD_FIXER is not true/],
   ["flags that are switched off", withFlags, /! cd-flags\.yml is installed but CD_FLAGS is not true/],
-  ["flags whose red run nobody hears of", (s) => { withFlags(s); s.files["cd-notify.yml"] = installed("cd-notify.yml").replace(', "cd-flags"', ""); Object.assign(s.variables, { CD_FLAGS: "true", CD_FLAGS_APP: "a" }); s.flagRuns = [{ event: "schedule", status: "completed", conclusion: "success" }]; }, /! nobody is told when a run of cd-flags fails/],
+  ["flags whose red run nobody hears of", (s) => { withFlags(s); requireCheck(s); s.files["cd-notify.yml"] = installed("cd-notify.yml").replace(', "cd-flags"', ""); Object.assign(s.variables, { CD_FLAGS: "true", CD_FLAGS_APP: "a" }); s.flagRuns = [{ event: "schedule", status: "completed", conclusion: "success" }]; }, /! nobody is told when a run of cd-flags fails/],
   ["no run yet", (s) => (s.runs = []), /! cd has not finished a run on main yet/],
 ];
 for (const [what, change, finding] of ADVICE) {
@@ -296,6 +309,7 @@ test("the workflows cd-notify.yml watches are the repository's own", async () =>
 // --- --fix -------------------------------------------------------------------
 
 const FIXES = [
+  ["the required flags check", flagsOn, {}, ["POST /rulesets"]],
   ["the ruleset", (s) => (s.rulesets = []), {}, ["POST /rulesets"]],
   ["an open environment", (s) => Object.assign(s.environments.production, { custom: false, policies: [] }), {}, ["PUT /environments/production", "POST /environments/production/deployment-branch-policies", "POST /environments/production/deployment-branch-policies"]],
   ["a missing branch rule only", (s) => s.environments.production.policies.shift(), {}, ["POST /environments/production/deployment-branch-policies"]],
@@ -316,6 +330,32 @@ test("the ruleset it creates accepts gate only from GitHub Actions, with nobody 
   const { state } = await doctor((s) => (s.rulesets = []), { fix: true });
   const checks = state.rulesets[0].rules.find((r) => r.type === "required_status_checks");
   assert.deepEqual(checks.parameters.required_status_checks, [{ context: "gate", integration_id: 15368 }]);
+  assert.deepEqual(state.rulesets[0].rules.map((r) => r.type), ["deletion", "non_fast_forward", "required_status_checks"]);
+});
+
+test("the ruleset for the flags check is one of its own, and leaves the one for gate alone", async () => {
+  const { state } = await doctor(flagsOn, { fix: true });
+  assert.equal(state.rulesets.length, 2);
+  assert.deepEqual(state.rulesets[1].rules.map((r) => [r.type, r.parameters.required_status_checks]), [["required_status_checks", [{ context: "flags / check", integration_id: 15368 }]]]);
+});
+
+test("feature flags that are on and required meet the standard", async () => {
+  const { passed, text, writes } = await doctor((s) => { flagsOn(s); requireCheck(s); }, { fix: true });
+  assert.equal(passed, true, text);
+  assert.match(text, /meets the standard/);
+  assert.deepEqual(writes, []);
+});
+
+test("a required flags check is a problem too when its workflow is missing, and --fix requires no check that cannot run", async () => {
+  const on = (s) => Object.assign(s.variables, { CD_FLAGS: "true", CD_FLAGS_APP: "a" });
+  assert.match((await doctor((s) => { on(s); requireCheck(s); })).text, /✗ main requires flags \/ check, which never runs/);
+  assert.deepEqual((await doctor(on, { fix: true })).writes, []);
+  assert.deepEqual((await doctor(withFlags, { fix: true })).writes, []);
+});
+
+test("the check it requires is the one the workflows report", () => {
+  assert.match(template("cd-flags.yml"), /^  flags:\n[\s\S]*uses: hashorva\/cd-kit\/\.github\/workflows\/flags\.yml@/m);
+  assert.match(kitFile(".github/workflows/flags.yml"), /^  check:\n    if: github\.event_name == 'pull_request'\n    runs-on:/m);
 });
 
 test("--fix starts the update workflow for old files, or points to the open pull request", async () => {

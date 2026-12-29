@@ -114,8 +114,9 @@ Options:
                            (cd-kit/features.ts) and a guide for AI agents
                            (.agents/skills/cd-kit-flags), and cd-notify.yml, which
                            opens an issue when strangers can see a hidden feature.
-                           Needs a Cloudflare Flagship app (CD_FLAGS_APP) and a token
-                           for it (README, flags.yml). Off by default.
+                           Needs a Cloudflare Flagship app (CD_FLAGS_APP), a token for
+                           it, and the required check "flags / check" (README,
+                           flags.yml). Off by default.
   --scorecard              Experimental. Also write cd-scorecard.yml: every Monday it
                            rewrites one pinned issue with the numbers of the last weeks
                            (deploys, lead time, failures, CI time, what needed a person)
@@ -584,6 +585,8 @@ EOF
         The first run puts the features page there. It stays closed until you choose who may
         open it, and so who may release: Workers & Pages, the Worker <repository>-features,
         Access.
+     Once it is on $branch, require the check "flags / check" in its ruleset, next to gate, so
+     that nothing merges while it is red: doctor.mjs --fix does it (README, Check a repository).
      Then features go in flags.json, and every Worker asks with cd-kit/features.ts. The
      guide in .agents/skills/cd-kit-flags tells an AI agent how (README, flags.yml).
 EOF

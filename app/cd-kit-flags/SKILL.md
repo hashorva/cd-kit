@@ -18,7 +18,22 @@ The features page and the project board read GitHub, so a feature that is not an
 1. Search the open and closed issues first. If the feature is there, continue it.
 2. One feature is one issue of the type **Feature**: `gh api -X PATCH repos/{owner}/{repo}/issues/<number> -f type=Feature`. Its title says what a user can then do. The features page shows it as planned from that moment.
 3. Give it the milestone of the goal it belongs to. A feature of several features is too big: make each one an issue, under one parent issue.
-4. Split it into sub-issues, one for each pull request, and mark what must come first with "blocked by".
+4. Split it into sub-issues, one for each pull request, and mark what must come first with "blocked by". Use GitHub's own links, not a list or a "blocked by #12" in the text:
+
+   ```sh
+   # Issue <sub-issue> is a part of <parent>
+   gh api -X POST repos/{owner}/{repo}/issues/<parent>/sub_issues -F sub_issue_id="$(gh api repos/{owner}/{repo}/issues/<sub-issue> --jq .id)"
+
+   # Issue <issue> can't start before <blocker> is closed
+   gh api -X POST repos/{owner}/{repo}/issues/<issue>/dependencies/blocked_by -F issue_id="$(gh api repos/{owner}/{repo}/issues/<blocker> --jq .id)"
+   ```
+
+   Write the number that GitHub shows, such as 12, in each `<…>`. Never send that number itself: the calls want the ID behind it, which the inner call looks up, and GitHub takes a small number for the ID of a stranger's issue and links that one. `-F` sends the ID as a number, as GitHub asks. Then read the links back, and see that each one is in this repository:
+
+   ```sh
+   gh api repos/{owner}/{repo}/issues/<parent>/sub_issues --jq '.[].html_url'
+   gh api repos/{owner}/{repo}/issues/<issue>/dependencies/blocked_by --jq '.[].html_url'
+   ```
 
 Add no second list: no plan in a file, no label or column that repeats what the flag says.
 
