@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fixed (experimental): the first deploy of the features page says what is missing when `CLOUDFLARE_API_TOKEN` may not create a Worker, and the setup steps name it: the role Admin for Workers, for that one run. They also say to give each page a Cloudflare Access application of its own.
+- Fixed (experimental): the visit to the features page after its deploy waits up to five minutes instead of two. A new address was not ready by then, and the run failed although the page worked.
+
 ## v0.20.2 (2026-12-27)
 
 - Fixed (experimental): `withFeatures` waits at most one second for Flagship. Without an answer by then everybody gets the old behaviour, and the request asks no more. Before, an error of Flagship meant "off", but a page hung as long as Flagship did.

@@ -206,7 +206,12 @@ jobs:
           fi
           trap 'rm -rf "$OUT"' EXIT # it holds the token
           node .cd-kit/scripts/panel.mjs build
-          "$TOOLS/node_modules/.bin/wrangler" deploy --config "$OUT/wrangler.json" --secrets-file "$OUT/secrets.json"
+          if ! "$TOOLS/node_modules/.bin/wrangler" deploy --config "$OUT/wrangler.json" --secrets-file "$OUT/secrets.json"; then
+            if [ -e "$OUT/new" ]; then
+              echo "::error title=Features page::The Worker $(cat "$OUT/new") does not exist yet, and this deploy could not create it. If Cloudflare says 'No access' above: only a token with the role Admin for Workers may create one. Give CLOUDFLARE_API_TOKEN that role, run this workflow again, then set it back to Editor (README, flags.yml)"
+            fi
+            exit 1
+          fi
 
       # After every run, so at least once a day, and also when this one deployed nothing. Only a
       # repository without flags and without their settings never had a page.

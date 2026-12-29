@@ -1168,9 +1168,9 @@ To turn it on:
 3. Run `install.sh --flags`. It writes `cd-flags.yml`, `cd-kit/features.ts`, the guide for AI agents and `cd-notify.yml`, which opens an issue when a run fails, and sets `CD_FLAGS=true`.
 4. `gh variable set CD_FLAGS_APP --body <app id>`.
 5. `gh variable set CD_FLAGS_PANEL --body features.example.com`, an address under the site's domain that nothing uses yet. cd-kit refuses one that is in use.
-6. Choose who may open the page, before it exists: whoever can open it can release to everyone. In the Cloudflare dashboard, under Zero Trust, Access controls, [create a policy](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/policy-management/) with the action Allow and a rule that includes the **Emails** of the team, then [a self-hosted application](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/) for the page's address with that policy. For people who are not members of the Cloudflare account, add [One-time PIN](https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/one-time-pin/) as a login method: they get a code by email. To add or remove somebody later, change the policy.
+6. Choose who may open the page, before it exists: whoever can open it can release to everyone. In the Cloudflare dashboard, under Zero Trust, Access controls, [create a policy](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/policy-management/) with the action Allow and a rule that includes the **Emails** of the team, then [a self-hosted application](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/) for the page's address with that policy. Give each page an application of its own, with this one address: after a sign-in Cloudflare [sends the browser through every address](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/#multi-domain-applications) of an application, and it gets stuck at one that has no page. For people who are not members of the Cloudflare account, add [One-time PIN](https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/one-time-pin/) as a login method: they get a code by email. To add or remove somebody later, change the policy.
 7. Commit a `flags.json` with `{}`. From then on the check asks for the `Flag:` line.
-8. Run `gh workflow run cd-flags.yml`. It deploys the features page as the Worker `<repository>-features`, with `CLOUDFLARE_API_TOKEN`. Without step 6 the page answers everybody that it is not open yet.
+8. Run `gh workflow run cd-flags.yml`. It deploys the features page as the Worker `<repository>-features`, with `CLOUDFLARE_API_TOKEN`. The first run creates that Worker, and only a token with the role Admin for Workers [may create one](https://developers.cloudflare.com/workers/authorization/workers/): give it that role for this run, then set it back to Editor, which is enough for every later run. Its value stays the same. Without step 6 the page answers everybody that it is not open yet.
 
 | Input | Default | Purpose |
 |---|---|---|
@@ -1184,7 +1184,7 @@ To turn it on:
 | Secret | Required | Purpose |
 |---|---|---|
 | `CD_FLAGS_TOKEN` | for the features page | reads and changes the flags of this one app. The page keeps it as a secret of its Worker, so give it nothing more |
-| `CLOUDFLARE_API_TOKEN` | for the features page | the deploy's token, which also deploys the page. Without a page it can take the place of `CD_FLAGS_TOKEN` and then needs Flagship App Read |
+| `CLOUDFLARE_API_TOKEN` | for the features page | the deploy's token, which also deploys the page. It needs the role Admin for Workers once, to create the page (step 8), and Workers Routes on the domain. Without a page it can take the place of `CD_FLAGS_TOKEN` and then needs Flagship App Read |
 | `CLOUDFLARE_ACCOUNT_ID` | no | falls back to the repository variable of that name |
 | `CD_FLAGS_READ_TOKEN` | no | no longer used |
 

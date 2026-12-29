@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -477,14 +477,16 @@ test("what is deployed: the page, its address, and its token only as a secret", 
 	assert.equal(assets.script, readFileSync(new URL("../panel/page.js", import.meta.url), "utf8"));
 	assert.match(assets.style, /\.row/);
 	assert.match(assets.version, /^[0-9a-f]{12}$/);
+	assert.equal(readFileSync(join(dir, "out", "new"), "utf8"), "shop-features", "the workflow learns that this deploy creates the Worker");
 });
 
 const OURS = { hostname: "features.example.com", service: "shop-features" };
 
 test("a later deploy keeps the address", async () => {
-	const { error, read } = await prepare({ worker: ["FLAGS_TOKEN"], domains: [OURS], find: async () => assert.fail("nothing to look up") });
+	const { error, read, dir } = await prepare({ worker: ["FLAGS_TOKEN"], domains: [OURS], find: async () => assert.fail("nothing to look up") });
 	assert.equal(error, "");
 	assert.deepEqual(read("secrets.json"), { FLAGS_TOKEN: "changes-flags" }, "a new token arrives with the next run");
+	assert.equal(existsSync(join(dir, "out", "new")), false, "the Worker is there already");
 });
 
 test("an address or a Worker that is something else is never taken over", async () => {
