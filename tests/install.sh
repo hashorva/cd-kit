@@ -256,6 +256,14 @@ expect_err "refuses self-hosted catch-up on public repo" \
   bash "$installer" --ref v0 --runner self-hosted --visibility public --catch-up --target "$(new_repo)"
 
 repo=$(new_repo)
+bash "$installer" --ref v0-next --target "$repo" --branch release >/dev/null 2>&1
+check "an option alone stops, and names --update" \
+  grep -qF -- '--update' <<<"$(bash "$installer" --ref v0 --target "$repo" --scorecard 2>&1)"
+expect_ok "--update adds an option to a repository that has cd-kit" bash "$installer" --update --target "$repo" --scorecard
+check "the added option keeps the pin and the branch" \
+  test "$(grep -c -E 'scorecard.yml@v0-next$|production-branch: release$' "$repo/.github/workflows/cd-scorecard.yml")" -eq 2
+
+repo=$(new_repo)
 expect_ok "--scorecard writes cd-scorecard.yml" bash "$installer" --ref v0 --target "$repo" --scorecard --branch release
 sc="$repo/.github/workflows/cd-scorecard.yml"
 check "the scorecard calls scorecard.yml pinned to the ref" \

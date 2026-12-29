@@ -125,7 +125,8 @@ Options:
   --update                 Re-render the installed cd-kit files from this release:
                            reads the pinned ref, the production branch and the
                            optional files from them, implies --force, and sets no
-                           variables. Used by the cd-kit update workflow.
+                           variables. Used by the cd-kit update workflow. With an
+                           option such as --scorecard, it also adds its files.
   --dry-run                Print the files and variables instead of writing them
   -h, --help               Show this help
 EOF
@@ -413,7 +414,7 @@ for file in $files; do
     continue
   fi
   if [ -e "$dest" ] && [ "$force" -ne 1 ]; then
-    die "$dest exists; re-run with --force to overwrite"
+    die "$dest exists. To add an option to this repository, run it again with --update, which keeps its settings; --force overwrites them"
   fi
   mkdir -p "$(dirname "$dest")"
   printf '%s\n' "$content" > "$dest"
