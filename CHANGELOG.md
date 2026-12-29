@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.21.0 (2026-12-29)
+
 - Added (experimental): a weekly scorecard, `scorecard.yml`, installed with `install.sh --scorecard`. Every Monday it rewrites one pinned issue with the last four weeks: the four DORA metrics, deploys per commit, the time CI, the AI review and the wait for a runner take, pull requests merged without a green `gate`, what the AI fixer repaired and what a person got instead, the steps that failed most often, and the age of flags. Each week is also kept as JSON in a comment, because GitHub deletes workflow runs after 90 days. It needs no token.
 - Added: `deploy-cloudflare.yml` has a step that runs only when a dark deploy took a version back from users. Until now, that looked the same on GitHub as a version that never got any.
 
