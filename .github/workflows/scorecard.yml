@@ -1,0 +1,73 @@
+# Reusable weekly scorecard (experimental): how far a repository is with continuous
+# deployment, in numbers. Reads the runs, pull requests and labels of the last four
+# complete weeks and keeps one issue: a table in its text, and one comment per week
+# with the week as JSON, because GitHub deletes workflow runs after 90 days.
+# The logic is in scripts/scorecard.mjs, tested by tests/scorecard.sh.
+#
+# Uses GITHUB_TOKEN only; the caller must grant the permissions below. Call it once a
+# week (see templates/cd-scorecard.yml).
+#
+#   uses: hashorva/cd-kit/.github/workflows/scorecard.yml@v0
+name: scorecard
+
+on:
+  workflow_call:
+    inputs:
+      production-branch:
+        description: Branch that deploys to production.
+        type: string
+        default: main
+      workflow:
+        description: File name of the workflow that runs CI and the deploy.
+        type: string
+        default: cd.yml
+      panel:
+        description: Host name of the features page, for a link next to the flags. Empty shows none.
+        type: string
+        default: ""
+      dry-run:
+        description: Measure the last week only, and write nothing but the summary of the run.
+        type: boolean
+        default: false
+      runs-on:
+        description: >-
+          JSON runner label(s). Public repos must keep the GitHub-hosted
+          default. Private repos may pass e.g. '["self-hosted","linux"]'.
+        type: string
+        default: '"ubuntu-latest"'
+
+permissions:
+  contents: read
+
+jobs:
+  scorecard:
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+      pull-requests: read
+    steps:
+      - name: Check out cd-kit's script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .cd-kit
+          sparse-checkout: scripts
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Measure the weeks and update the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRODUCTION_BRANCH: ${{ inputs.production-branch }}
+          WORKFLOW: ${{ inputs.workflow }}
+          PANEL: ${{ inputs.panel }}
+          SCORECARD_DRY_RUN: ${{ inputs.dry-run && '1' || '' }}
+          WEEKS: ${{ inputs.dry-run && '1' || '4' }}
+        run: node .cd-kit/scripts/scorecard.mjs

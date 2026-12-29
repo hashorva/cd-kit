@@ -28,6 +28,7 @@ build_output_given=0
 force=0
 dry_run=0
 catch_up=0
+scorecard=0
 notify=0
 keep_prs=0
 ai_review=0
@@ -115,6 +116,11 @@ Options:
                            opens an issue when strangers can see a hidden feature.
                            Needs a Cloudflare Flagship app (CD_FLAGS_APP) and a token
                            for it (README, flags.yml). Off by default.
+  --scorecard              Experimental. Also write cd-scorecard.yml: every Monday it
+                           rewrites one pinned issue with the numbers of the last weeks
+                           (deploys, lead time, failures, CI time, what needed a person)
+                           and keeps each week as JSON in a comment. Needs no token.
+                           Off by default.
   --force                  Overwrite existing cd-kit files
   --update                 Re-render the installed cd-kit files from this release:
                            reads the pinned ref, the production branch and the
@@ -144,6 +150,7 @@ while [ $# -gt 0 ]; do
     --app-client-id) need_arg "$@"; app_client_id="$2"; shift 2 ;;
     --app-key-file) need_arg "$@"; app_key_file="$2"; shift 2 ;;
     --catch-up) catch_up=1; shift ;;
+    --scorecard) scorecard=1; shift ;;
     --notify) notify=1; shift ;;
     --keep-prs-current) keep_prs=1; shift ;;
     --ai-review) ai_review=1; shift ;;
@@ -181,6 +188,7 @@ if [ "$update" -eq 1 ]; then
   [ ! -f "$target/.github/workflows/cd-keep-prs-current.yml" ] || keep_prs=1
   [ ! -f "$target/.github/workflows/cd-fixer.yml" ] || fixer=1
   [ ! -f "$target/.github/workflows/cd-flags.yml" ] || flags=1
+  [ ! -f "$target/.github/workflows/cd-scorecard.yml" ] || scorecard=1
   force=1
 fi
 
@@ -387,6 +395,7 @@ templates="$TEMPLATES"
 [ "$keep_prs" -eq 1 ] && templates="$templates cd-keep-prs-current.yml"
 [ "$fixer" -eq 1 ] && templates="$templates cd-fixer.yml"
 [ "$flags" -eq 1 ] && templates="$templates cd-flags.yml"
+[ "$scorecard" -eq 1 ] && templates="$templates cd-scorecard.yml"
 
 # <file of cd-kit>=<where it goes>. A new place outside .github/workflows also goes into
 # "Commit the change" in update.yml.

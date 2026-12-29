@@ -1,0 +1,30 @@
+# Installed by cd-kit (https://github.com/hashorva/cd-kit) at __CD_KIT_REF__.
+# Opt-in weekly scorecard (experimental): every Monday it measures the last complete
+# weeks and rewrites one pinned issue, "Delivery scorecard". Each week also gets a
+# comment there with its numbers as JSON, so they outlive GitHub's 90 days.
+# Uses GITHUB_TOKEN only. To turn it off, delete this file and close the issue.
+name: cd-scorecard
+
+on:
+  schedule:
+    - cron: "37 5 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: cd-scorecard
+  cancel-in-progress: false
+
+jobs:
+  scorecard:
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+      pull-requests: read
+    uses: hashorva/cd-kit/.github/workflows/scorecard.yml@__CD_KIT_REF__
+    with:
+      runs-on: ${{ github.event.repository.visibility != 'public' && vars.CD_RUNS_ON || '"ubuntu-latest"' }}
+      production-branch: __BRANCH__
+      panel: ${{ vars.CD_FLAGS_PANEL }}
