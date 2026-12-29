@@ -1,4 +1,0 @@
-{
-  "sample-honest": { "what": "A sample whose test notices the flag", "issue": 1, "try": "https://example.com/", "shows": "sample one" },
-  "sample-always-green": { "what": "A sample whose test never fails", "issue": 2, "try": "https://example.com/", "shows": "sample two" }
-}
