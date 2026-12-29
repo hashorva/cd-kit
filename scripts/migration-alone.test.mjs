@@ -57,7 +57,7 @@ test("migrations alone, with Markdown and allowed paths, pass", () => {
 });
 
 test("a migration with the code that needs it fails, once per code file", () => {
-  // The shape of finduck's #508: a migration, its widget, and their tests in one pull request.
+  // A shape seen in a real pull request: a migration, its widget, and their tests in one pull request.
   const { problems } = checkMigrationsAlone({
     entries: [
       entry("A", "supabase/migrations/20261215_widget.sql"),

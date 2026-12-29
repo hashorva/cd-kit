@@ -83,18 +83,22 @@ flowchart TD
   class a6,a8,a9,a10,k4 aiplanned
 ```
 
-**Built is not proven.** What a repository really uses today (29 December 2026):
+**What you get when you adopt cd-kit** (29 December 2026). *Ready* is part of the default install and runs on every pull request and merge. *Experimental* works and is off until you turn it on; each one's section says what it still has to prove before it becomes a default.
 
-| Stages | In real use |
-|---|---|
-| 3 and 6 · CI, `gate`, deploy | every repository that uses cd-kit, on every merge |
-| 3 · migration alone, 4 · AI review | one repository, on every pull request |
-| 3 · AI fixer | tried on two pull requests; both times it stopped and said why, so it has repaired nothing yet |
-| 7 · test in production | one repository has the features page online, behind its sign-in. A person turned one feature on for their own browser on the production site, without a deploy, and a signed-out visitor still got "Not found" |
-| 1, 2, 8, 9 · planning, release, removed flag | none yet: built and tested, but no feature has been released or cleaned up this way |
-| 10 · learning from numbers | not built |
+| Stage | Ready | Experimental, and how to turn it on | Missing |
+|---|---|---|---|
+| 1 · Issue and slicing | | a guide that AI agents plan by (`--flags`) | story template, deployment plan |
+| 2 · Coding | | each pull request names its flag (`--flags`) | checks for the rules that are only prose |
+| 3 · Pull request and CI | `ci.yml` and `gate` | a migration ships alone (`CD_MIGRATIONS_PATHS`)<br/>an AI repairs red Dependabot pull requests (`--fixer`); it was tried on two and repaired neither yet | flake check, tests with a flag on |
+| 4 · Review | | an AI reviews every pull request before its merge (`--ai-review`); on real pull requests since 18 December | |
+| 5 · Merge | | a passing review merges what is not critical (`CD_REVIEW_AUTO_MERGE`) | merge window |
+| 6 · Deploy | every merge, uploaded hidden, tried, then promoted, with automatic rollback | | a record that links deploy, issue and review |
+| 7 · Test in production | smoke paths and an error watch | turn a feature on for your own browser, on one page (`--flags`); first done on a live site on 29 December, while a signed-out visitor still got "Not found" | smoke tests with a flag on |
+| 8 · Release to everyone | | a button on the same page (`--flags`); no real feature has been released with it yet | steps by the clock, a stop on errors |
+| 9 · Cleanup | | a reminder after 14 days, with the issue prepared (`--flags`) | the removal itself |
+| 10 · Learn | | | a scorecard, incidents that become checks |
 
-In short: cd-kit ships every merge to production safely, and one repository has the AI review where the book puts review. The second half, from deployed to released, has passed its first step in production, a test that only the tester sees; it counts once a real feature has gone all the way through. cd-kit does not yet clean up by itself or measure the flow. The order of the next pieces is at the end of the gap map.
+In short: from the pull request to production, cd-kit is ready to use. From deployed to released, it works and is still proving itself: it counts once a real feature has gone all the way through. The order of the next pieces is at the end of the gap map.
 
 ## The standard
 

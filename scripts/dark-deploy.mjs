@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Dark deploy of a Cloudflare Worker, run by deploy-cloudflare.yml when the repository
-// variable CD_SMOKE_URL is set. Merged from the copies proven in purrfectbuild and finduck.
+// variable CD_SMOKE_URL is set. Merged from copies proven in production.
 //
 //   1. `wrangler versions upload`: the candidate gets no traffic.
 //   2. `wrangler versions deploy <candidate>@0 <current>@100`: the candidate joins the active
