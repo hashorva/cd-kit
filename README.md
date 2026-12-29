@@ -89,7 +89,7 @@ flowchart TD
 |---|---|---|---|
 | 1 · Issue and slicing | | a guide that AI agents plan by (`--flags`) | story template, deployment plan |
 | 2 · Coding | | each pull request names its flag (`--flags`) | checks for the rules that are only prose |
-| 3 · Pull request and CI | `ci.yml` and `gate` | a migration ships alone (`CD_MIGRATIONS_PATHS`)<br/>an AI repairs red Dependabot pull requests (`--fixer`); it was tried on six and repaired none yet, because each needed a change it may not make (lockfile, `overrides` or deploy configuration)| flake check, tests with a flag on |
+| 3 · Pull request and CI | `ci.yml` and `gate` | a migration ships alone (`CD_MIGRATIONS_PATHS`)<br/>an AI repairs red Dependabot pull requests (`--fixer`); it was tried on six and repaired none yet, because each needed a change it may not make (lockfile, `overrides` or deploy configuration) | flake check, tests with a flag on |
 | 4 · Review | | an AI reviews every pull request before its merge (`--ai-review`); on real pull requests since 18 December | |
 | 5 · Merge | | a passing review merges what is not critical (`CD_REVIEW_AUTO_MERGE`) | merge window |
 | 6 · Deploy | every merge, uploaded hidden, tried, then promoted, with automatic rollback | | a record that links deploy, issue and review |

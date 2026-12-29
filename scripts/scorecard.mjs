@@ -345,7 +345,7 @@ export function issueBody(snapshots, { url, panel = "", now }) {
 		BODY_MARKER,
 		"How far this repository is with continuous deployment. [cd-kit](https://github.com/hashorva/cd-kit#scorecardyml-experimental) rewrites this text every Monday, so edits get lost.",
 		"",
-		`| Week, medians | ${snapshots.map((s) => `${s.week.slice(5)}, from ${dayMonth(s.from)}`).join(" | ")} |`,
+		`| Week, medians | ${snapshots.map((s) => `${s.week}, from ${dayMonth(s.from)}`).join(" | ")} |`,
 		`|---|${snapshots.map(() => "---|").join("")}`,
 	];
 	for (const [name, row, better] of ROWS) {
@@ -359,7 +359,7 @@ export function issueBody(snapshots, { url, panel = "", now }) {
 	lines.push("", `▲ better and ▼ worse than the week before, from 10% on (times: from half a minute on). ${NONE} means there was nothing to measure.`);
 
 	const look = toLookAt(newest, url);
-	lines.push("", `## To look at in ${newest.week.slice(5)}`, "", ...(look.length ? look : ["Nothing failed."]));
+	lines.push("", `## To look at in ${newest.week}`, "", ...(look.length ? look : ["Nothing failed."]));
 
 	if (newest.flags !== undefined) {
 		lines.push("", "## Flags in the code", "");

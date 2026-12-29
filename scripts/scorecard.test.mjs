@@ -427,3 +427,13 @@ test("the command fails with the reason", async () => {
 	assert.equal(code, 1);
 	assert.match(out, /::error::Scorecard: GitHub GET .*HTTP 403/);
 });
+
+test("the issue names each week in full, as the JSON does, also across a new year", () => {
+	const now = Date.parse("2027-01-12T00:00:00Z");
+	const snapshots = lastWeeks(now)
+		.slice(0, 2)
+		.map((w) => measure({ repository: "o/r", week: w, now, runs: [], pulls: [], fixed: [], halted: [], flags: null }));
+	const text = issueBody(snapshots, { url: "u", now });
+	assert.match(text, /^\| Week, medians \| 2027-W01, from 4 Jan \| 2026-W53, from 28 Dec \|$/m);
+	assert.match(text, /^## To look at in 2027-W01$/m);
+});
