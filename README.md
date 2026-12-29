@@ -83,17 +83,18 @@ flowchart TD
   class a6,a8,a9,a10,k4 aiplanned
 ```
 
-**Built is not proven.** What a repository really uses today (24 December 2026):
+**Built is not proven.** What a repository really uses today (29 December 2026):
 
 | Stages | In real use |
 |---|---|
 | 3 and 6 · CI, `gate`, deploy | every repository that uses cd-kit, on every merge |
 | 3 · migration alone, 4 · AI review | one repository, on every pull request |
 | 3 · AI fixer | tried on two pull requests; both times it stopped and said why, so it has repaired nothing yet |
-| 1, 2, 7, 8, 9 · from a planned feature to a removed flag | none yet: built and tested, but no feature has gone through |
+| 7 · test in production | one repository has the features page online, behind its sign-in. A person turned one feature on for their own browser on the production site, without a deploy, and a signed-out visitor still got "Not found" |
+| 1, 2, 8, 9 · planning, release, removed flag | none yet: built and tested, but no feature has been released or cleaned up this way |
 | 10 · learning from numbers | not built |
 
-In short: cd-kit ships every merge to production safely, and one repository has the AI review where the book puts review. The second half, from deployed to released, follows the book on paper; it counts once a real feature has gone through it. cd-kit does not yet clean up by itself or measure the flow. The order of the next pieces is at the end of the gap map.
+In short: cd-kit ships every merge to production safely, and one repository has the AI review where the book puts review. The second half, from deployed to released, has passed its first step in production, a test that only the tester sees; it counts once a real feature has gone all the way through. cd-kit does not yet clean up by itself or measure the flow. The order of the next pieces is at the end of the gap map.
 
 ## The standard
 

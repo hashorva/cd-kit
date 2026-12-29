@@ -15,7 +15,7 @@ Status: ✅ covered · 🟡 partly, or built and not proven yet · 🔴 missing 
 | 5 | Merge | 🟡 | Auto-merge after a passing review is experimental; no merge window, nobody on watch at night |
 | 6 | Deploy | 🟡 | Code is covered. Migrations deploy alone only where the experimental migration-alone check is on, and run only with `CD_MIGRATE=true` |
 | 7 | Test in production | 🟡 | A person tests behind a flag, and cd-kit checks that hidden features stay hidden, both experimentally; smoke tests never turn a flag on |
-| 8 | Release | 🟡 | Release by a comment is experimental; nothing widens or stops it by itself |
+| 8 | Release | 🟡 | A person releases with a button on the features page, experimentally; nothing widens or stops it by itself |
 | 9 | Cleanup | 🟡 | A reminder is experimental; a person or an agent still writes the removal |
 | 10 | Learn | 🔴 | No measured flow, and incidents do not become checks |
 
