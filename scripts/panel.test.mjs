@@ -431,6 +431,21 @@ test("after every run: is the page up, and closed to strangers?", async () => {
 	const down = await ask(page(530));
 	assert.match(down.said, /^ERROR .* does not work: it answers 530$/);
 	assert.equal(down.asked.length, 3);
+
+	const failed = async (error) => (await ask(error)).said.replace("ERROR https://features.example.com/ does not work: ", "");
+	const because = (cause) => failed(new TypeError("fetch failed", { cause }));
+	const coded = (code, text) => Object.assign(new Error(text), { code });
+	assert.equal(await because({ code: "ENOTFOUND", message: "getaddrinfo ENOTFOUND features.example.com" }), "fetch failed (getaddrinfo ENOTFOUND features.example.com)", "the code is not said twice");
+	assert.equal(await because(coded("CERT_HAS_EXPIRED", "certificate has expired")), "fetch failed (CERT_HAS_EXPIRED: certificate has expired)");
+	assert.equal(await because(coded("ERR_SSL_WRONG_VERSION_NUMBER", "SSL routines:\nwrong version number\n")), "fetch failed (ERR_SSL_WRONG_VERSION_NUMBER: SSL routines: wrong version number)", "an annotation is one line");
+	assert.equal(await because(coded("UND_ERR_CONNECT_TIMEOUT", "Connect Timeout Error")), "fetch failed (UND_ERR_CONNECT_TIMEOUT: Connect Timeout Error)");
+	assert.equal(await because({ message: "other side closed" }), "fetch failed (other side closed)", "only a message");
+	assert.equal(await because(new AggregateError([], "")), "fetch failed", "a cause that says nothing");
+	assert.equal(await because({ code: "ECONNREFUSED" }), "fetch failed (ECONNREFUSED)", "only a code");
+	assert.equal(await because(new DOMException("It took too long", "TimeoutError")), "fetch failed (It took too long)", "the number of a DOMException says nothing");
+	assert.equal(await failed(new Error("no address: it is down", { cause: new Error("it is down") })), "no address: it is down", "the cause is not said twice");
+	assert.equal(await failed(new TypeError("fetch failed")), "fetch failed", "no cause");
+	assert.equal(await failed(new DOMException("The operation was aborted due to timeout", "TimeoutError")), "The operation was aborted due to timeout");
 });
 
 const NOWHERE = async () => { throw Object.assign(new Error("no such address"), { code: "ENOTFOUND" }); };
