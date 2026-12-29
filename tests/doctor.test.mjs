@@ -26,6 +26,7 @@ const flagsOn = (s) => {
   s.files["cd-notify.yml"] = installed("cd-notify.yml");
   Object.assign(s.variables, { CD_FLAGS: "true", CD_FLAGS_APP: "a" });
   s.flagRuns = [{ event: "schedule", status: "completed", conclusion: "success" }];
+  s.pkg.scripts["test:flag"] = "x";
 };
 
 /** A repository that meets the standard. Each test breaks one thing. */
@@ -238,6 +239,7 @@ const ADVICE = [
   ["EmDash without its settings", (s) => (s.pkg.dependencies = { emdash: "1" }), /! it depends on EmDash without D1_DATABASE_ID and EMDASH_TARGET_FINGERPRINT/],
   ["a fixer that is switched off", (s) => (s.files["cd-fixer.yml"] = installed("cd-fixer.yml")), /! cd-fixer\.yml is installed but CD_FIXER is not true/],
   ["flags that are switched off", withFlags, /! cd-flags\.yml is installed but CD_FLAGS is not true/],
+  ["features that no test turns on", (s) => { flagsOn(s); requireCheck(s); delete s.pkg.scripts["test:flag"]; }, /! package\.json has no test:flag script, so no test runs with a feature turned on/],
   ["flags whose red run nobody hears of", (s) => { withFlags(s); requireCheck(s); s.files["cd-notify.yml"] = installed("cd-notify.yml").replace(', "cd-flags"', ""); Object.assign(s.variables, { CD_FLAGS: "true", CD_FLAGS_APP: "a" }); s.flagRuns = [{ event: "schedule", status: "completed", conclusion: "success" }]; }, /! nobody is told when a run of cd-flags fails/],
   ["no run yet", (s) => (s.runs = []), /! cd has not finished a run on main yet/],
 ];
@@ -342,6 +344,8 @@ test("the ruleset for the flags check is one of its own, and leaves the one for 
 test("feature flags that are on and required meet the standard", async () => {
   const { passed, text, writes } = await doctor((s) => { flagsOn(s); requireCheck(s); }, { fix: true });
   assert.equal(passed, true, text);
+  assert.doesNotMatch(text, /test:flag/);
+  assert.doesNotMatch((await doctor(() => {})).text, /test:flag/, "nothing to say where the flags are off");
   assert.match(text, /meets the standard/);
   assert.deepEqual(writes, []);
 });

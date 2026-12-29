@@ -29,7 +29,7 @@ flowchart TD
     direction TB
     s1("🟡 1 · Issue and slicing · ch. 6–8<br/>small vertical slices, a story template,<br/>a deployment plan before the first commit<br/><b>today:</b> a guide: one Feature issue, its milestone,<br/>one sub-issue per pull request (experimental)<br/><b>missing:</b> template and plan")
     s2("🟡 2 · Coding · ch. 3, 4, 7, 8<br/>flag in the first commit, expand and contract,<br/>tests in the same change<br/><b>today:</b> each pull request names its flag (experimental);<br/>the other rules are prose in each repository")
-    s3("🟡 3 · Pull request and CI · ch. 1, 3, 4, 9, 10<br/><b>today:</b> ci.yml and gate on every push;<br/>migration alone runs the live code<br/>on the new schema (experimental)<br/><b>missing:</b> flake check, flag-ON tests")
+    s3("🟡 3 · Pull request and CI · ch. 1, 3, 4, 9, 10<br/><b>today:</b> ci.yml and gate on every push;<br/>migration alone runs the live code<br/>on the new schema (experimental);<br/>a feature’s tests run with its flag on, and off (experimental)<br/><b>missing:</b> flake check")
     s4("🟡 4 · Review · ch. 4, 5<br/>reviewed before the merge, never after<br/><b>today:</b> review loop inside gate (experimental);<br/>critical pull requests also need a person")
     s5("🟡 5 · Merge · ch. 1, 2, 5<br/>no manual step after the main branch<br/><b>today:</b> auto-merge after a passing review<br/>for non-critical pull requests (experimental)<br/><b>missing:</b> merge window, someone on watch")
     s6("🟡 6 · Deploy · ch. 1, 4, 8, 10<br/>every merge deploys; a migration deploys alone<br/><b>today:</b> dark deploy, automatic rollback,<br/>migrations before traffic with CD_MIGRATE=true<br/><b>missing:</b> a record linking deploy, issue and review")
@@ -89,7 +89,7 @@ flowchart TD
 |---|---|---|---|
 | 1 · Issue and slicing | | a guide that AI agents plan by (`--flags`) | story template, deployment plan |
 | 2 · Coding | | each pull request names its flag (`--flags`) | checks for the rules that are only prose |
-| 3 · Pull request and CI | `ci.yml` and `gate` | a migration ships alone (`CD_MIGRATIONS_PATHS`)<br/>an AI repairs red Dependabot pull requests (`--fixer`); it was tried on six and repaired none yet, because each needed a change it may not make (lockfile, `overrides` or deploy configuration) | flake check, tests with a flag on |
+| 3 · Pull request and CI | `ci.yml` and `gate` | a migration ships alone (`CD_MIGRATIONS_PATHS`)<br/>an AI repairs red Dependabot pull requests (`--fixer`); it was tried on six and repaired none yet, because each needed a change it may not make (lockfile, `overrides` or deploy configuration)<br/>the tests of a feature run with its flag on, and must fail with it off (a `test:flag` script) | flake check |
 | 4 · Review | | an AI reviews every pull request before its merge (`--ai-review`); on real pull requests since 18 December | |
 | 5 · Merge | | a passing review merges what is not critical (`CD_REVIEW_AUTO_MERGE`) | merge window |
 | 6 · Deploy | every merge, uploaded hidden, tried, then promoted, with automatic rollback | | a record that links deploy, issue and review |
@@ -147,10 +147,12 @@ flowchart TD
     install --> suites("CD_TEST_SCRIPTS: one parallel job per script<br/>(browser, database; not if already checked)")
     phases -.-> artifact("build artifact: the CD_BUILD_OUTPUT paths, packed<br/>(not on pull requests)")
     alone("CD_MIGRATIONS_PATHS (pull requests, experimental):<br/>a new migration ships alone,<br/>and no applied migration changes")
+    flagtests("the description says “Flag: new-checkout”<br/>(pull requests, experimental): the feature’s tests<br/>pass with that flag on, and fail with it off")
   end
 
   suites --> askreview
   alone --> askreview
+  flagtests --> askreview
   phases --> askreview{"pull request to main<br/>and CD_REVIEW=true?"}
   askreview -- "yes, once CI passed" --> airev("🤖 ai-review.yml: the AI review loop<br/>blocks: back to draft, the author fixes and pushes<br/>passes: marked ready")
   askreview -- no --> gate{"gate (always runs):<br/>did CI succeed, and the AI review<br/>where it runs?"}
@@ -206,7 +208,7 @@ flowchart TD
   classDef target fill:#ffedd4,stroke:#f54900,color:#7e2a0c
   classDef refused fill:#ffe4e6,stroke:#ec003f,color:#8b0836
   class pr_event,push_main,push_tag,dispatch_event,done,held,aside,end_,hostedrun,labelrun event
-  class detect,install,phases,suites,artifact,airev,alone ci
+  class detect,install,phases,suites,artifact,airev,alone,flagtests ci
   class dinstall,setup,download,rebuild,wrangler,script,post,emmigrate,emcheck,darkrun,migrun deploy
   class checked,askreview,gate,which,hold,where,tip,reuse,hook,migrate,emdash,dark,mighook,migon decision
   class workers target
@@ -581,6 +583,7 @@ curl -fsSL https://raw.githubusercontent.com/hashorva/cd-kit/v0/doctor.mjs | bun
 - `✗` does not meet the standard, `!` meets it but deserves a look, `?` could not be read with this login. It exits with 0 only when there is no `✗` and no `?`. `--all` also lists what passed.
 - It only reads, unless you add `--fix`. That makes the changes marked `[--fix]` and checks again:
   - creates a ruleset that requires `gate`, if cd-kit is installed and none does;
+  - creates a ruleset that requires `flags / check`, if the feature flags are on and none does;
   - creates the `production` environment, or limits it to the production branch and `v*.*.*` tags;
   - sets `CD_RUNS_ON` to the labels you give with `--runs-on '["self-hosted","<label>"]'`, if it is not set;
   - allows auto-merge, if a workflow or variable of the repository needs it;
@@ -610,6 +613,29 @@ Detects the package manager from the lockfile (npm, pnpm, yarn, bun), installs w
 | `migrations-allow` | | experimental: a regular expression of the other files a pull request that adds a migration may change, such as its database tests |
 
 Browser and database tests go in `test-scripts` (`cd.yml` passes the repository variable `CD_TEST_SCRIPTS`), so they do not slow the phases down; `gate` waits for them too. The job installs the dependencies and runs the script. The script brings what else it needs, such as a browser or a throwaway database in Docker, so it also runs on a laptop.
+
+**A feature, with its flag on (experimental).** <a id="flag-tests"></a>All other tests run with every [feature flag](#flagsyml-experimental) off, because that is what users have until a release. Without more, a feature that is broken is found by the person who turns it on in production. The book asks to test both states of every toggle (ch. 3, "Feature toggles"; ch. 7). To do that without running every suite twice, CI tests only the feature that the pull request works on:
+
+1. The description names it, in the line that [`flags / check`](#flagsyml-experimental) asks for anyway: `Flag: new-checkout`.
+2. For each flag there, a job of its own runs the `test:flag` script of `package.json` twice, beside the other jobs. The script gets the flag's name in `CD_TEST_FLAG`, and `on` or `off` in `CD_TEST_FLAG_STATE`. It turns that flag on, no other, and runs the tests of that feature, no others.
+3. **With the flag on they must pass, and with it off they must fail.** Tests that pass both ways fail the job: then the feature is not behind its flag and users would see it at once, or the tests ask for nothing that only the new version has, or the flag was never on.
+
+`gate` waits for it, so a feature that is broken when it is on does not merge. One that is not finished does: its tests cover what it can do so far.
+
+The script is the repository's own, as `migrate:ci` is. Without one nothing runs, and a pull request that names a flag gets a notice. For a Worker, Cloudflare has a [local flag store](https://developers.cloudflare.com/flagship/reference/cli-commands/#local-flag-store), which needs no login. It starts empty, so every flag is off, and one command turns one on for the local server of the tests:
+
+```sh
+npx wrangler flagship flags create <app id> "$CD_TEST_FLAG" --default-variation on --local --persist-to <the server's state folder>
+```
+
+**Always give both `--local` and `--persist-to`.** Without them the command changes the real flag in Cloudflare. With `--persist-to` alone Wrangler refuses, so a script that has it can't do that by mistake.
+
+- Nothing runs for `Flag: none`, after a few seconds that it takes to read the line, for a bot, or for a flag that the pull request removes.
+- The description is read when CI starts. Whoever changes only the `Flag:` line sees the result of the new one after the next push.
+- One flag is on at a time. Two features that disturb each other are not found.
+- A run with the flag off counts as failed for any reason but a script that can't start. So look once at what it says.
+
+It is proven once a repository has merged three features through it, with at least one real fault found, and no false one that a person had to work around.
 
 **Migration alone (experimental).** <a id="migration-alone"></a>A database and the code that uses it are deployed in separate steps, and the code that is live keeps serving while a migration lands. So a migration and the code that needs it in one change open a window in which the two do not fit: the failure *Continuous Deployment* calls Simultaneous Change, with its rule that a migration always deploys on its own (Servile, ch. 10). Set the repository variable `CD_MIGRATIONS_PATHS` to a regular expression of the migration files, such as `^supabase/migrations/` (`cd.yml` passes it as `migrations-paths`). Then, on every pull request, a job of `ci.yml` compares GitHub's merge commit with the base branch, and fails when:
 
@@ -1061,7 +1087,7 @@ flowchart TD
     issue(["an issue of type Feature,<br/>with its milestone and sub-issues"]) --> pr("a pull request: the new version behind its flag,<br/>one entry in flags.json,<br/>the line “Flag: new-checkout”")
     pr --> check{"check, on each pull request:<br/>is the flag known, read through<br/>cd-kit/features.ts, and its issue open?"}
     check -- "no: it cannot merge" --> pr
-    check -- "yes, then CI and review" --> deploy("merge and deploy to the real site.<br/>Nobody has the feature")
+    check -- "yes, then CI, which tests the feature<br/>with its flag on and off, and review" --> deploy("merge and deploy to the real site.<br/>Nobody has the feature")
     deploy --> strangers{"after each deploy and once a day<br/>cd-kit asks the site, signed out:<br/>does anybody get it?"}
     strangers -- yes --> leak("alarm: the run fails, an issue opens,<br/>the features page says it at its top")
     fix("a fix, with the same Flag line") --> pr
@@ -1152,6 +1178,8 @@ While a flag exists, its pages cost a run of the Worker for each visit. That end
 - **A percentage of visitors who are not signed in** needs an ID that stays the same between visits, usually a cookie. Check that your cookie policy covers it. Without one, use 0% and 100% only: Flagship would draw again on every request.
 
 **2. Every pull request says which flag it works on**, with a line in its description: `Flag: new-checkout`, or `Flag: none, <why users may see this at once>` for a fix or a refactoring. It says `Part of #12`, not `Closes #12`: the issue stays open until the flag is out of the code. The check, `flags / check`, tells the author when one of these is missing, and the ruleset requires it (step 9 below), so that nothing merges while it is red. It is not part of `gate`, because it runs again when only the description changes, without a new CI run. It asks pull requests of bots, such as Dependabot, for no `Flag:` line.
+
+CI also tests the feature of that line with its flag on, if the repository has a [`test:flag` script](#flag-tests).
 
 **3. Hidden means hidden.** A flag is only as good as the code around it: a page that is closed at `/checkout` may be open at `//checkout`, or stand in the sitemap. So after each deploy, and once a day, cd-kit visits the site as a stranger, signed out, and asks for every feature that users don't have: its page under about 45 spellings (extra slashes, encoded letters, other languages, with and without `index.html`), its `files`, the sitemap, the feed and `llms.txt`. Those lists may not name a page that strangers don't get, either. If one of these shows the feature, and still does a minute later, then
 
@@ -1244,7 +1272,7 @@ What it does not do yet:
 - A site that answers cd-kit's visits with a bot check can't be looked at. The run then warns, and does not fail.
 - A feature leaves the page, with its history, when it leaves `flags.json`. While its flag still exists in Flagship, the page reminds you of it. Numbers count how often a flag was asked for, not people, and Cloudflare estimates them from a sample when there are many.
 - **Turn on for me** is about one browser: a phone needs its own click. A flag remembers the last 200 browsers. It does not reach a Worker that is called without the cookie, such as a queue or a scheduled job.
-- CI does not run the tests with a flag on and off, and the smoke test does not turn features on.
+- CI tests a feature with its flag on only through the repository's own [`test:flag` script](#flag-tests). The smoke test of a deploy does not turn features on.
 - A person chooses each step of a release. Nothing widens it by the clock, and nothing stops it by itself when errors rise.
 - One person can test and release alone.
 - A mistake in `flags.json` on the production branch, or a flag's issue that somebody closed, makes `flags / check` red on every pull request, also on one that has nothing to do with it. The run says what to repair. Then run the check again.

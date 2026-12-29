@@ -589,6 +589,8 @@ EOF
      that nothing merges while it is red: doctor.mjs --fix does it (README, Check a repository).
      Then features go in flags.json, and every Worker asks with cd-kit/features.ts. The
      guide in .agents/skills/cd-kit-flags tells an AI agent how (README, flags.yml).
+     With a test:flag script in package.json, CI also tests each feature with its flag on
+     (README, ci.yml).
 EOF
   fi
 fi
