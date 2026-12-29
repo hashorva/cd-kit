@@ -21,10 +21,10 @@ check "deploy-cloudflare.yml has the step that marks a rollback" grep -qxF "    
 check "deploy-cloudflare.yml has the step of the repository's own script" grep -qxF "      - name: $(constant OWN_SCRIPT)" "$deploy"
 check "the step comes right after the dark deploy" \
   test "$(grep -E '^      - name: ' "$deploy" | grep -A1 'name: Dark deploy$' | tail -1)" = "      - name: $rollback"
+condition=$(grep -A1 -xF "      - name: $rollback" "$deploy" | tail -1)
 for action in rolled-back rollback-failed; do
   check "dark-deploy.mjs still says $action" grep -qF "action: \"$action\"" scripts/dark-deploy.mjs
-  check "the step runs for $action" \
-    bash -c 'grep -A1 -F "name: $1" "$2" | grep -qF "steps.dark.outputs.action == '"'"'$3'"'"'"' _ "$rollback" "$deploy" "$action"
+  check "the step runs for $action" grep -qF "steps.dark.outputs.action == '$action'" <<<"$condition"
 done
 check "the deploy job is called deploy, in the reusable workflow" grep -qxE '  deploy:' "$deploy"
 for job in ci review gate deploy release; do
