@@ -547,7 +547,7 @@ Then:
 | `--flags` | off | experimental: also write `cd-flags.yml`, the code that reads a flag (`cd-kit/features.ts`) and a guide for AI agents (`.agents/skills/cd-kit-flags`), and set `CD_FLAGS=true`, so features are tested in production behind a flag and released on one page (see [`flags.yml`](#flagsyml-experimental)) |
 | `--scorecard` | off | experimental: also write `cd-scorecard.yml`, which keeps one issue with the numbers of each week (see [`scorecard.yml`](#scorecardyml-experimental)) |
 | `--force` | | overwrite an existing `cd.yml` (use to upgrade) |
-| `--update` | | re-render the installed files with their own ref, branch and options; implies `--force`, sets no variables (used by `cd-kit-update.yml`) |
+| `--update` | | re-render the installed files with their own ref, branch and options; implies `--force`, sets no variables (used by `cd-kit-update.yml`). With an option such as `--scorecard`, it also adds that option's files to a repository that already has cd-kit |
 | `--dry-run` | | print instead of writing |
 
 Private repo on your own self-hosted runners, targeting their labels:
@@ -1271,7 +1271,13 @@ gh api --paginate "repos/<owner>/<repo>/issues/<number>/comments" --jq '
 
 `schema` in each week changes when a number changes its meaning. `null` means that the number is unknown, which is not 0; a number that is left out had nothing to measure.
 
-**To turn it on:** `install.sh --scorecard`, then `gh workflow run cd-scorecard.yml` for the first issue. It needs no token and no variable. To turn it off, delete `cd-scorecard.yml` and close the issue.
+**To turn it on** in a repository that already has cd-kit, run this at its root and merge the new file:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/hashorva/cd-kit/v0/install.sh | bash -s -- --update --scorecard
+```
+
+In a new one, add `--scorecard` to the install command. Then `gh workflow run cd-scorecard.yml` opens the first issue. It needs no token and no variable. To turn it off, delete `cd-scorecard.yml` and close the issue.
 
 Inputs: `production-branch` (`main`), `workflow` (`cd.yml`), `panel` (host name of the features page, for a link), `dry-run`, `runs-on`.
 

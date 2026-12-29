@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed: the README and the installer say how to add an option to a repository that already has cd-kit: `--update` with that option, such as `--update --scorecard`. The option alone stops at the existing `cd.yml`.
+
 ## v0.21.0 (2026-12-29)
 
 - Added (experimental): a weekly scorecard, `scorecard.yml`, installed with `install.sh --scorecard`. Every Monday it rewrites one pinned issue with the last four weeks: the four DORA metrics, deploys per commit, the time CI, the AI review and the wait for a runner take, pull requests merged without a green `gate`, what the AI fixer repaired and what a person got instead, the steps that failed most often, and the age of flags. Each week is also kept as JSON in a comment, because GitHub deletes workflow runs after 90 days. It needs no token.
