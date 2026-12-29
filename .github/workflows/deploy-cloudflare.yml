@@ -489,6 +489,12 @@ jobs:
             || { echo "::error::The dark deploy uses the project's wrangler: add wrangler to devDependencies"; exit 1; }
           node "$GITHUB_WORKSPACE/.cd-kit/scripts/dark-deploy.mjs"
 
+      # For the scorecard, which reads the names of steps: without this one, a version taken
+      # back from users looks the same on GitHub as one that never got any.
+      - name: Users had the failed version
+        if: always() && (steps.dark.outputs.action == 'rolled-back' || steps.dark.outputs.action == 'rollback-failed')
+        run: echo "The dark deploy rolled back after the promotion, so users had this version for a while."
+
       - name: Deploy with wrangler
         if: steps.tip.outputs.stale == 'false' && steps.hook.outputs.script != 'true' && vars.CD_SMOKE_URL == ''
         id: wrangler

@@ -135,6 +135,7 @@ paths = jobs["e2e-ci"]["with"]["build-artifact-path"]
 assert paths and jobs["e2e-deploy"]["with"]["build-artifact-path"] == paths
 PY
 check "no catch-up file by default" test ! -e "$repo/.github/workflows/cd-catch-up.yml"
+check "no scorecard by default" test ! -e "$repo/.github/workflows/cd-scorecard.yml"
 check "no keep-prs-current file by default" test ! -e "$repo/.github/workflows/cd-keep-prs-current.yml"
 check "no ai-review file by default" test ! -e "$repo/.github/workflows/cd-ai-review.yml"
 check "no fixer file by default" test ! -e "$repo/.github/workflows/cd-fixer.yml"
@@ -253,6 +254,18 @@ check "catch-up runs-on comes from the variable" grep -qF "$RUNS_ON_INPUT" "$cu"
 check "catch-up has no placeholders left" not grep -q '__[A-Z_]*__' "$cu"
 expect_err "refuses self-hosted catch-up on public repo" \
   bash "$installer" --ref v0 --runner self-hosted --visibility public --catch-up --target "$(new_repo)"
+
+repo=$(new_repo)
+expect_ok "--scorecard writes cd-scorecard.yml" bash "$installer" --ref v0 --target "$repo" --scorecard --branch release
+sc="$repo/.github/workflows/cd-scorecard.yml"
+check "the scorecard calls scorecard.yml pinned to the ref" \
+  grep -qF 'uses: hashorva/cd-kit/.github/workflows/scorecard.yml@v0' "$sc"
+check "the scorecard renders the branch" grep -qF 'production-branch: release' "$sc"
+check "the scorecard's runs-on comes from the variable" grep -qF "$RUNS_ON_INPUT" "$sc"
+check "the scorecard has no placeholders left" not grep -q '__[A-Z_]*__' "$sc"
+printf '# stale\n' >> "$sc"
+expect_ok "--update keeps the scorecard" bash "$installer" --update --target "$repo"
+check "--update brings the scorecard up to date" not grep -qF '# stale' "$sc"
 
 repo=$(new_repo)
 expect_ok "--notify writes cd-notify.yml" bash "$installer" --ref v0 --target "$repo" --notify

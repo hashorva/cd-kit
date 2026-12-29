@@ -36,7 +36,7 @@ flowchart TD
     s7("🟡 7 · Test in production · ch. 11<br/><b>today:</b> smoke paths in the dark deploy, 5xx watch;<br/>after each deploy and daily, a check that hidden is hidden;<br/>a person turns the new feature on for their own browser,<br/>then says “It works” or “It is broken” on one page<br/>(experimental)<br/><b>missing:</b> flag-ON smoke, scheduled smoke")
     s8("🟡 8 · Release to everyone · ch. 3, 12<br/>a flag change, not a deploy: ramp from a few percent<br/>to everyone in hours; flagged code is inventory<br/><b>today:</b> a button on the features page sets the share,<br/>only after a test in production; the page shows<br/>who has what, asked live (experimental)<br/><b>missing:</b> steps by the clock, a stop on errors")
     s9("🟡 9 · Cleanup · ch. 8, 9<br/>remove a flag a week or two after 100%<br/><b>today:</b> a reminder after 14 days, with the issue<br/>prepared (experimental)<br/><b>missing:</b> the removal itself")
-    s10("🔴 10 · Learn · ch. 2, 4<br/>DORA metrics, flow ratio, readiness inventory<br/><b>missing:</b> a scorecard; incidents do not become checks")
+    s10("🟡 10 · Learn · ch. 2, 4<br/>DORA metrics, flow ratio, readiness inventory<br/><b>today:</b> a weekly scorecard in one issue,<br/>with every week kept as data (experimental)<br/><b>missing:</b> incidents do not become checks")
     s1 --> s2 --> s3 --> s4 --> s5 --> s6 --> s7 --> s8 --> s9 --> s10
   end
 
@@ -77,8 +77,8 @@ flowchart TD
   classDef missing fill:#ffe4e6,stroke:#ec003f,color:#8b0836
   classDef aibuilt fill:#ede9fe,stroke:#7c3aed,color:#3b0764
   classDef aiplanned fill:#f5f3ff,stroke:#a78bfa,color:#4c1d95,stroke-dasharray:5 4
-  class s1,s2,s3,s4,s5,s6,s7,s8,s9,k1 partly
-  class s10,k2 missing
+  class s1,s2,s3,s4,s5,s6,s7,s8,s9,s10,k1 partly
+  class k2 missing
   class a1,a2,a3,a4,a5,k3 aibuilt
   class a6,a8,a9,a10,k4 aiplanned
 ```
@@ -89,14 +89,14 @@ flowchart TD
 |---|---|---|---|
 | 1 · Issue and slicing | | a guide that AI agents plan by (`--flags`) | story template, deployment plan |
 | 2 · Coding | | each pull request names its flag (`--flags`) | checks for the rules that are only prose |
-| 3 · Pull request and CI | `ci.yml` and `gate` | a migration ships alone (`CD_MIGRATIONS_PATHS`)<br/>an AI repairs red Dependabot pull requests (`--fixer`); it was tried on two and repaired neither yet | flake check, tests with a flag on |
+| 3 · Pull request and CI | `ci.yml` and `gate` | a migration ships alone (`CD_MIGRATIONS_PATHS`)<br/>an AI repairs red Dependabot pull requests (`--fixer`); it was tried on six and repaired none yet, because each needed a change it may not make (lockfile, `overrides` or deploy configuration) | flake check, tests with a flag on |
 | 4 · Review | | an AI reviews every pull request before its merge (`--ai-review`); on real pull requests since 18 December | |
 | 5 · Merge | | a passing review merges what is not critical (`CD_REVIEW_AUTO_MERGE`) | merge window |
 | 6 · Deploy | every merge, uploaded hidden, tried, then promoted, with automatic rollback | | a record that links deploy, issue and review |
 | 7 · Test in production | smoke paths and an error watch | turn a feature on for your own browser, on one page (`--flags`); first done on a live site on 29 December, while a signed-out visitor still got "Not found" | smoke tests with a flag on |
 | 8 · Release to everyone | | a button on the same page (`--flags`); no real feature has been released with it yet | steps by the clock, a stop on errors |
 | 9 · Cleanup | | a reminder after 14 days, with the issue prepared (`--flags`) | the removal itself |
-| 10 · Learn | | | a scorecard, incidents that become checks |
+| 10 · Learn | | a weekly scorecard in one pinned issue (`--scorecard`); measured on real repositories, not yet kept for a month | incidents that become checks |
 
 In short: from the pull request to production, cd-kit is ready to use. From deployed to released, it works and is still proving itself: it counts once a real feature has gone all the way through. The order of the next pieces is at the end of the gap map.
 
@@ -288,6 +288,40 @@ flowchart LR
   class done,skip,idle event
 ```
 
+The opt-in [scorecard](#scorecardyml-experimental) (`install.sh --scorecard`) measures each week once and keeps it:
+
+```mermaid
+%%{init: {"theme": "base", "themeVariables": {"fontFamily": "ui-sans-serif, system-ui, sans-serif", "lineColor": "#62748e", "primaryTextColor": "#0f172b", "edgeLabelBackground": "#f1f5f9", "clusterBkg": "#f8fafc", "clusterBorder": "#cad5e2", "titleColor": "#314158"}}}%%
+flowchart LR
+  monday(["every Monday<br/>or by hand"]) --> known
+
+  subgraph card ["cd-scorecard.yml, then scorecard.yml<br/>(GITHUB_TOKEN: read runs and pull requests, write issues)"]
+    direction TB
+    known{"which of the last four<br/>complete weeks are missing<br/>or were still open?"}
+    known -- none --> body
+    known -- "a week" --> read("read its runs, merged pull requests,<br/>labels and flags from GitHub")
+    read --> runs{"runs readable?"}
+    runs -- no --> stop(["the run fails,<br/>nothing is written"])
+    runs -- yes --> rest{"everything else readable,<br/>all merges live, main green?"}
+    rest -- yes --> final("comment with the week as JSON,<br/>final")
+    rest -- no --> open("the same comment, still open:<br/>unknown parts say so, never 0")
+    final --> body("rewrite the issue:<br/>four weeks side by side,<br/>links to what failed or needed a person")
+    open --> body
+  end
+
+  open -. "measured again next Monday" .-> known
+  body --> issue(["one pinned issue,<br/>Delivery scorecard"])
+
+  classDef deploy fill:#d0fae5,stroke:#009966,color:#004f3b
+  classDef decision fill:#fef3c6,stroke:#e17100,color:#7b3306
+  classDef event fill:#f1f5f9,stroke:#62748e,color:#1d293d
+  classDef refused fill:#ffe4e6,stroke:#ec003f,color:#8b0836
+  class known,runs,rest decision
+  class read,final,open,body deploy
+  class monday,issue event
+  class stop refused
+```
+
 Opt-in Dependabot auto-merge (`dependabot-auto-merge.yml`, with caller template `templates/dependabot-auto-merge.yml`) enables merge-commit auto-merge for Dependabot pull requests when policy allows; required checks still gate the merge:
 
 ```mermaid
@@ -397,6 +431,7 @@ flowchart LR
     selfhosted --> cd
     cd -. "--catch-up" .-> cu("cd-catch-up.yml<br/>or cd-catch-up-event.yml")
     cd -. "--notify" .-> nt("cd-notify.yml")
+    cd -. "--scorecard" .-> sc("cd-scorecard.yml:<br/>the numbers of each week in one issue")
     cd -. "--ai-review" .-> ar("repository variable CD_REVIEW=true:<br/>the AI review loop inside cd.yml")
     cd -. "--fixer" .-> fx("cd-fixer.yml and CD_FIXER=true:<br/>an AI fixes red Dependabot pull requests")
     cd -. "--flags" .-> fl("cd-flags.yml and CD_FLAGS=true:<br/>features tested in production and released on one page")
@@ -510,6 +545,7 @@ Then:
 | `--ai-review` | off | experimental: set `CD_REVIEW=true`, so pull requests go through the AI review loop after CI and `gate` requires a pass (see [`ai-review.yml`](#ai-reviewyml-experimental)) |
 | `--fixer` | off | experimental: also write `cd-fixer.yml` and set `CD_FIXER=true`, so an AI repairs red Dependabot pull requests (see [`ai-fixer.yml`](#ai-fixeryml-experimental)) |
 | `--flags` | off | experimental: also write `cd-flags.yml`, the code that reads a flag (`cd-kit/features.ts`) and a guide for AI agents (`.agents/skills/cd-kit-flags`), and set `CD_FLAGS=true`, so features are tested in production behind a flag and released on one page (see [`flags.yml`](#flagsyml-experimental)) |
+| `--scorecard` | off | experimental: also write `cd-scorecard.yml`, which keeps one issue with the numbers of each week (see [`scorecard.yml`](#scorecardyml-experimental)) |
 | `--force` | | overwrite an existing `cd.yml` (use to upgrade) |
 | `--update` | | re-render the installed files with their own ref, branch and options; implies `--force`, sets no variables (used by `cd-kit-update.yml`) |
 | `--dry-run` | | print instead of writing |
@@ -1212,6 +1248,43 @@ What it does not do yet:
 
 **Experimental.** It becomes part of the default install only after a repository has taken three features from the first pull request to the removed flag with it, with at least one **It is broken** and its fix on the way, and no user has seen a feature before its release.
 
+### `scorecard.yml` (experimental)
+
+Says every week, in numbers, how far a repository is with continuous deployment. Every Monday it rewrites one pinned issue, **Delivery scorecard**, with the last four complete weeks side by side. An arrow marks what got better (▲) or worse (▼).
+
+| | What it measures |
+|---|---|
+| Flow | deploys; from opening a pull request to live, and from its merge to live; commits per pull request; deploys per commit, the book's continuous flow ratio (ch. 2). Bots are apart, because their pull requests wait for days |
+| CI on pull requests | checks, AI review and the wait for a runner, each on its own: a slow test and a busy runner need different fixes |
+| Stability | failed deploys; versions taken back from users; change failure rate; time to recover |
+| Friction | pull requests merged without a green `gate`; pull requests the AI fixer repaired, against those handed to a person (`needs-human`); the steps that failed most often; flags by age |
+
+Deploys, opened to live, the change failure rate and the time to recover are the four DORA metrics. Below the table, the issue links the failed runs, the rollbacks and the pull requests that needed a person.
+
+**The history.** GitHub deletes workflow runs after 90 days, unless the repository sets another time. So each week also becomes one comment on the issue, with all its numbers as JSON. A finished week is never measured again. A week stays open, for as long as the table shows it, while a merge of it is not live yet, the production branch is still red, or GitHub did not answer. To read all weeks in a script:
+
+```sh
+gh api --paginate "repos/<owner>/<repo>/issues/<number>/comments" --jq '
+  .[] | select(.user.login == "github-actions[bot]") | .body
+  | capture("```json\n(?<week>[\\s\\S]*?)\n```").week | fromjson'
+```
+
+`schema` in each week changes when a number changes its meaning. `null` means that the number is unknown, which is not 0; a number that is left out had nothing to measure.
+
+**To turn it on:** `install.sh --scorecard`, then `gh workflow run cd-scorecard.yml` for the first issue. It needs no token and no variable. To turn it off, delete `cd-scorecard.yml` and close the issue.
+
+Inputs: `production-branch` (`main`), `workflow` (`cd.yml`), `panel` (host name of the features page, for a link), `dry-run`, `runs-on`.
+
+**Limits**
+
+- It sees what GitHub sees. A bug that users find counts only when somebody reverts the change, and GitHub does not know who has a feature: that is on the [features page](#flagsyml-experimental).
+- A rollback by the repository's own `deploy:ci` script is unknown, and so is one from before this version of cd-kit.
+- It asks GitHub once for each run and two to four times for each merged pull request. `GITHUB_TOKEN` may ask 1,000 times an hour in a repository, shared by all its workflows. The first run leaves older weeks to the next one when it gets near half of that; a single week that needs more fails the run.
+- GitHub pins at most three issues. If there is no place left, the run says so and the issue is not pinned.
+- In a public repository, the issue is public.
+
+**Experimental.** It becomes part of the default install after a repository has kept it for four weeks in a row, and somebody has fixed at least one thing because of it.
+
 ### `pick-runner.yml`
 
 For **private** repos: spend the included GitHub-hosted minutes first, then fall back to self-hosted. Meant for short jobs such as deploys: checks stay on self-hosted runners. The installed `cd.yml` already calls it for deploys and releases, in parallel with CI; it is skipped for pull requests, public repositories and repositories without `CD_RUNS_ON`. A hand-written caller looks like this:
@@ -1333,6 +1406,7 @@ bash tests/keep-prs-current.sh
 bash tests/dependabot-auto-merge.sh
 bash tests/ai-review.sh
 bash tests/ai-fixer.sh
+bash tests/scorecard.sh
 bash tests/caller-contract.sh
 bash tests/release.sh
 bash tests/doctor.sh

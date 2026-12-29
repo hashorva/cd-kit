@@ -17,7 +17,7 @@ Status: ✅ covered · 🟡 partly, or built and not proven yet · 🔴 missing 
 | 7 | Test in production | 🟡 | A person tests behind a flag, and cd-kit checks that hidden features stay hidden, both experimentally; smoke tests never turn a flag on |
 | 8 | Release | 🟡 | A person releases with a button on the features page, experimentally; nothing widens or stops it by itself |
 | 9 | Cleanup | 🟡 | A reminder is experimental; a person or an agent still writes the removal |
-| 10 | Learn | 🔴 | No measured flow, and incidents do not become checks |
+| 10 | Learn | 🟡 | The weekly scorecard is experimental, and incidents do not become checks |
 
 ## How a piece becomes a default
 
@@ -207,7 +207,7 @@ The book's point that only a person can judge requirement fit stays true, which 
 
 **Next piece (our addition):** a cleanup agent opens the removal pull request.
 
-## 10. Learn 🔴
+## 10. Learn 🟡
 
 **The book**
 - The DORA metrics (ch. 2, "DORA Metrics"):
@@ -220,13 +220,9 @@ The book's point that only a person can judge requirement fit stays true, which 
 - An escaped bug improves the test suite instead of adding slow gates (case study: OTTO).
 - Adoption is tracked per system (case study: REA).
 
-**cd-kit today:** `doctor.mjs` lists which parts of the standard a repository has in place, when someone runs it. Nothing measures the flow, or whether a check was bypassed.
+**cd-kit today:** `doctor.mjs` lists which parts of the standard a repository has in place, when someone runs it. Experimental: `scorecard.yml` measures every week and keeps one issue per repository, with each week as data in a comment. It covers the four DORA metrics, the flow ratio, the time CI takes, pull requests merged without a green `gate` (the AI review is part of it), the age of flags, and what needed a person.
 
-**Next piece (experimental):** a weekly scorecard workflow that keeps one issue per repository up to date. It covers:
-- the four DORA metrics and the flow ratio;
-- pull requests merged before their review finished;
-- flag ages;
-- bypassed checks.
+**Next piece:** each number that stays bad for four weeks gets an issue, by hand first. An agent can take that over once the numbers have proven right.
 
 **Our additions**
 - A retrospective agent reads the scorecard and proposes the one check to add.
@@ -236,7 +232,7 @@ The book's point that only a person can judge requirement fit stays true, which 
 
 1. **Review loop, failing closed, plus auto-merge for non-critical pull requests (built, experimental).** This ends merges ahead of review, and hands findings back to the author.
 2. **Migration alone, which brings the schema compatibility check with it (built, experimental).** This resolves v0.9.0's conflict with chapter 10. Each repository then makes its database test exercise the application's database paths.
-3. **Scorecard.** Every later step then shows up as a number that moves.
+3. **Scorecard (built, experimental).** Every later step then shows up as a number that moves.
 4. **Feature flags (built, experimental): test in production, release and removal from one page.** Built ahead of the scorecard: without it, deployed features do not reach users.
 5. **Tests with a flag on and off, smoke with a flag on, scheduled smoke.**
 6. **Story template and deployment plan.**

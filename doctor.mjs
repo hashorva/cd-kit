@@ -32,7 +32,7 @@ export const KIT_VARIABLES = [
   "CD_SMOKE_URL", "CD_TEST_SCRIPTS", "CD_UPDATE_AUTO_MERGE", "CD_WORKING_DIRECTORY",
 ];
 /** Files install.sh writes, and files copied by hand from templates/. */
-const INSTALLED = ["cd.yml", "cd-kit-update.yml", "cd-catch-up.yml", "cd-notify.yml", "cd-keep-prs-current.yml", "cd-fixer.yml", "cd-flags.yml"];
+const INSTALLED = ["cd.yml", "cd-kit-update.yml", "cd-catch-up.yml", "cd-notify.yml", "cd-keep-prs-current.yml", "cd-fixer.yml", "cd-flags.yml", "cd-scorecard.yml"];
 const COPIED = ["dependabot-auto-merge.yml", "cd-catch-up-event.yml"];
 /** What install.sh writes beside cd-flags.yml, and the file of cd-kit it comes from. */
 const FLAG_FILES = { "cd-kit/features.ts": "app/features.ts", ".agents/skills/cd-kit-flags/SKILL.md": "app/cd-kit-flags/SKILL.md" };

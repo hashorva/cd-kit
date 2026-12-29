@@ -77,6 +77,9 @@ jobs:
       - name: flags tests
         run: bash tests/flags.sh
 
+      - name: scorecard tests
+        run: bash tests/scorecard.sh
+
       - name: migration-alone tests
         run: bash tests/migration-alone.sh
 
@@ -111,6 +114,8 @@ jobs:
           ./actionlint "$tmp/.github/workflows/cd-fixer.yml"
           bash install.sh --ref v0 --target "$tmp" --force --flags
           ./actionlint "$tmp/.github/workflows/cd-flags.yml"
+          bash install.sh --ref v0 --target "$tmp" --force --scorecard
+          ./actionlint "$tmp/.github/workflows/cd-scorecard.yml"
 
   # End to end, as GitHub runs it. Same-repository only: a fork's pull request
   # gets no environment secrets. The cd-kit-self-test environment holds fake
@@ -182,6 +187,22 @@ jobs:
       environment: cd-kit-self-test
       panel: features.example.com # there are no flags here, so nothing is deployed
 
+  # The scorecard, with the token and the permissions a repository gives it: one week,
+  # written only to the summary of the run. No branch has this name, so it reads no
+  # pull request in detail and stays far from the hourly limit of requests.
+  e2e-scorecard:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+      pull-requests: read
+    uses: ./.github/workflows/scorecard.yml
+    with:
+      workflow: release.yml
+      production-branch: e2e-no-such-branch
+      dry-run: true
+
   # `false` on a pull request. On main, after a merge, it reads the record e2e-record
   # left in the pull request's last run: `true` if main had not moved on.
   e2e-checked:
@@ -238,7 +259,7 @@ jobs:
   # request skips the end-to-end jobs, so a maintainer pushes the branch to this
   # repository to test it.
   gate:
-    needs: [lint, e2e-ci, e2e-deploy, e2e-build-only, e2e-fixer, e2e-flags, e2e-checked, e2e-record]
+    needs: [lint, e2e-ci, e2e-deploy, e2e-build-only, e2e-fixer, e2e-flags, e2e-scorecard, e2e-checked, e2e-record]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
