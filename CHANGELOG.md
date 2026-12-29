@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.20.3 (2026-12-29)
 
 - Fixed (experimental): the first deploy of the features page says what is missing when `CLOUDFLARE_API_TOKEN` may not create a Worker, and the setup steps name it: the role Admin for Workers, for that one run. They also say to give each page a Cloudflare Access application of its own.
 - Fixed (experimental): the visit to the features page after its deploy waits up to five minutes instead of two. A new address was not ready by then, and the run failed although the page worked.
