@@ -125,7 +125,7 @@ page() { # name, environment...
   local dir="$work/page-$1"; shift
   mkdir -p "$dir/bin" "$dir/tools/node_modules/.bin"
   # shellcheck disable=SC2016 # the stand-ins expand them, not this script
-  printf '#!/bin/sh\nmkdir -p "$OUT"; echo key >"$OUT/secrets.json"; echo "started $*"\n' >"$dir/bin/node"
+  printf '#!/bin/sh\nmkdir -p "$OUT"; echo key >"$OUT/secrets.json"; [ -z "$NEW" ] || printf shop-features >"$OUT/new"; echo "started $*"\n' >"$dir/bin/node"
   # shellcheck disable=SC2016
   printf '#!/bin/sh\necho "wrangler $*"; exit "${WRANGLER_FAILS:-0}"\n' >"$dir/tools/node_modules/.bin/wrangler"
   chmod +x "$dir/bin/node" "$dir/tools/node_modules/.bin/wrangler"
@@ -139,7 +139,13 @@ out=$(READ=yes page full CLOUDFLARE_API_TOKEN=t FLAGS_TOKEN=r 2>&1) || true
 check "the page is prepared, then deployed with its token" test "$out" = "started .cd-kit/scripts/panel.mjs build
 wrangler deploy --config out/wrangler.json --secrets-file out/secrets.json"
 if READ=yes page broken CLOUDFLARE_API_TOKEN=t FLAGS_TOKEN=r WRANGLER_FAILS=1 >/dev/null 2>&1; then fail "a deploy that fails is an error"; else pass "a deploy that fails is an error"; fi
-check "the token never stays on the runner" test ! -e "$work/page-full/out" -a ! -e "$work/page-broken/out"
+if out=$(READ=yes page first CLOUDFLARE_API_TOKEN=t FLAGS_TOKEN=r WRANGLER_FAILS=1 NEW=yes 2>&1); then fail "a first deploy that fails is an error"; else
+  check "a first deploy that fails names the role that may create a Worker" grep -qF '::error title=Features page::The Worker shop-features does not exist yet' <<<"$out"
+fi
+if out=$(READ=yes page later CLOUDFLARE_API_TOKEN=t FLAGS_TOKEN=r WRANGLER_FAILS=1 2>&1); then fail "a later deploy that fails is an error"; else
+  check "a later one does not blame that role" test "$(grep -c 'role Admin' <<<"$out")" = 0
+fi
+check "the token never stays on the runner" test ! -e "$work/page-full/out" -a ! -e "$work/page-broken/out" -a ! -e "$work/page-first/out"
 
 # --- the step that visits it ------------------------------------------------------
 visit() { # name; runs the step in a directory of its own

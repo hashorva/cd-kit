@@ -100,14 +100,15 @@ export default { fetch: (request, env, ctx) => handle(request, env, ctx, data, a
 	}, null, 2));
 
 	write("secrets.json", JSON.stringify({ FLAGS_TOKEN: env.FLAGS_TOKEN }), { mode: 0o600 });
+	if (!kept) write("new", name); // for the workflow: this deploy creates the Worker, which takes more than an update
 	console.log(`${name}: ${data.features.length} feature(s), at https://${place.host}`);
 }
 
 /**
  * Is the page up, and closed to strangers? Asked after every run, so at least once a day. A new address needs a
- * few minutes until it answers.
+ * few minutes until it answers (its DNS record and certificate), so this waits for up to five.
  */
-export async function visit(env, { get = fetch, attempts = 8, delayMs = 15_000 } = {}) {
+export async function visit(env, { get = fetch, attempts = 21, delayMs = 15_000 } = {}) {
 	const { host } = address(env.PANEL);
 	const url = `https://${host}/`;
 	let why = "";

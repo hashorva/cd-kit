@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed (experimental): the first deploy of the features page says what is missing when `CLOUDFLARE_API_TOKEN` may not create a Worker, and the setup steps name it: the role Admin for Workers, for that one run. They also say to give each page a Cloudflare Access application of its own.
+- Fixed (experimental): the visit to the features page after its deploy waits up to five minutes instead of two. A new address was not ready by then, and the run failed although the page worked.
 - Fixed: a connection that fails is reported with its reason, such as a name that does not resolve or a certificate that has expired. The visit to the features page, and the other scripts, only said "fetch failed".
 
 ## v0.20.2 (2026-12-27)
@@ -138,7 +140,7 @@
 
 ## v0.5.7 (2026-12-10)
 
-- Added: dark deploy, the standard deploy for a Worker with a public URL. With the repository variable `CD_SMOKE_URL` set (installer: `--smoke-url`), the deploy uploads the new version with no traffic, smokes it through the real hostname with a version override (every `CD_SMOKE_PATHS` path in parallel, then an optional `smoke:deploy` script), promotes it unless the branch moved on, and watches the 5xx share (`CLOUDFLARE_ZONE_ID`), rolling back past the thresholds. A site too quiet to judge skips the watch at once. Merged from the copies proven in purrfectbuild and finduck, which can drop theirs. The Worker sends `X-Worker-Version` from a `version_metadata` binding.
+- Added: dark deploy, the standard deploy for a Worker with a public URL. With the repository variable `CD_SMOKE_URL` set (installer: `--smoke-url`), the deploy uploads the new version with no traffic, smokes it through the real hostname with a version override (every `CD_SMOKE_PATHS` path in parallel, then an optional `smoke:deploy` script), promotes it unless the branch moved on, and watches the 5xx share (`CLOUDFLARE_ZONE_ID`), rolling back past the thresholds. A site too quiet to judge skips the watch at once. Merged from copies proven in two repositories, which can drop theirs. The Worker sends `X-Worker-Version` from a `version_metadata` binding.
 
 ## v0.5.6 (2026-12-09)
 

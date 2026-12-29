@@ -4,24 +4,24 @@ This page checks cd-kit, stage by stage, against Valentina Servile's *Continuous
 
 The book assumes people write and review the code. In repositories that use cd-kit, AI agents write most of it. Where the book has nothing to say about that, the next piece is marked **our addition**.
 
-Status: ✅ covered · 🟡 partly, or built and not proven yet · 🔴 missing · ⚠️ cd-kit contradicts the book. What repositories really use is in the [README](../README.md#from-issue-to-everyone-where-cd-kit-stands).
+Status: ✅ covered · 🟡 partly, or built and not proven yet · 🔴 missing · ⚠️ cd-kit contradicts the book. What is ready to use, and what is experimental, is in the [README](../README.md#from-issue-to-everyone-where-cd-kit-stands).
 
 | # | Stage | Status | One-line gap |
 |---|---|---|---|
 | 1 | Issue and slicing | 🟡 | Agents have a guide for planning, experimentally; no story template, and no deployment plan before coding |
 | 2 | Coding | 🟡 | The rules are prose in each repository; agents drift from prose |
 | 3 | Pull request and CI | 🟡 | The live-code check on a new schema is only as strong as each repository's database test; no flake check |
-| 4 | Review | 🟡 | Experimental review loop (`ai-review.yml` inside `cd.yml`, required by `gate`); one repository has run it since 2026-12-18 |
+| 4 | Review | 🟡 | Experimental review loop (`ai-review.yml` inside `cd.yml`, required by `gate`); it has run on real pull requests since 2026-12-18 |
 | 5 | Merge | 🟡 | Auto-merge after a passing review is experimental; no merge window, nobody on watch at night |
 | 6 | Deploy | 🟡 | Code is covered. Migrations deploy alone only where the experimental migration-alone check is on, and run only with `CD_MIGRATE=true` |
 | 7 | Test in production | 🟡 | A person tests behind a flag, and cd-kit checks that hidden features stay hidden, both experimentally; smoke tests never turn a flag on |
-| 8 | Release | 🟡 | Release by a comment is experimental; nothing widens or stops it by itself |
+| 8 | Release | 🟡 | A person releases with a button on the features page, experimentally; nothing widens or stops it by itself |
 | 9 | Cleanup | 🟡 | A reminder is experimental; a person or an agent still writes the removal |
 | 10 | Learn | 🔴 | No measured flow, and incidents do not become checks |
 
 ## How a piece becomes a default
 
-cd-kit is a library that four repositories call through the moving `@v0` tag. Each release, with its caller files, is deployed on one trial repository first (README, [Trial repository](../README.md#trial-repository)), then reaches all the others at once. The book advises releasing libraries in sensible batches, because every version is an upgrade its consumers must absorb (ch. 5, "Libraries and Frameworks"). It also describes a team that kept its old pipeline running alongside the new one until the new one had proved stable (case study: Maze, "Overcoming Organizational Challenges"). So every new piece follows three steps:
+cd-kit is a library that several repositories call through the moving `@v0` tag. Each release, with its caller files, is deployed on one trial repository first (README, [Trial repository](../README.md#trial-repository)), then reaches all the others at once. The book advises releasing libraries in sensible batches, because every version is an upgrade its consumers must absorb (ch. 5, "Libraries and Frameworks"). It also describes a team that kept its old pipeline running alongside the new one until the new one had proved stable (case study: Maze, "Overcoming Organizational Challenges"). So every new piece follows three steps:
 
 1. **Experimental.** The piece is off unless a repository opts in, through a `CD_*` variable, a `package.json` script or a workflow input. The README marks it *Experimental*, and the changelog line says so.
 2. **Proven.** The pull request that adds the piece states its proof up front: which repository runs it, for how long, and what counts as success (real catches, no false blocks).
