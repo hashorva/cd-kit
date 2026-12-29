@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.23.0 (2026-12-29)
+
 - Added (experimental): CI tests the feature that a pull request names in its `Flag:` line with its flag on. The same tests must fail with the flag off, so a test that is always green does not count, and a feature that is not behind its flag is found before the merge. It runs where `package.json` has a `test:flag` script, for that one flag only (README, `ci.yml`). `doctor.mjs` mentions a repository with feature flags and without the script, and the agents' guide says how to write one.
 - Fixed: the README's list of what `doctor.mjs --fix` does was missing the ruleset for `flags / check`.
 
