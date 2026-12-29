@@ -208,7 +208,7 @@ flowchart TD
   classDef target fill:#ffedd4,stroke:#f54900,color:#7e2a0c
   classDef refused fill:#ffe4e6,stroke:#ec003f,color:#8b0836
   class pr_event,push_main,push_tag,dispatch_event,done,held,aside,end_,hostedrun,labelrun event
-  class detect,install,phases,suites,artifact,airev,alone ci
+  class detect,install,phases,suites,artifact,airev,alone,flagtests ci
   class dinstall,setup,download,rebuild,wrangler,script,post,emmigrate,emcheck,darkrun,migrun deploy
   class checked,askreview,gate,which,hold,where,tip,reuse,hook,migrate,emdash,dark,mighook,migon decision
   class workers target
