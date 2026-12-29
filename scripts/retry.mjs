@@ -1,6 +1,14 @@
 // Used by the scripts and, without Node, by the features page.
 
-export const message = (error) => (error instanceof Error ? error.message : String(error));
+/** What went wrong, in one line. `fetch` only says "fetch failed", and keeps the reason in `cause`. */
+export function message(error) {
+	if (!(error instanceof Error)) return String(error);
+	// A DOMException has a number as its code, which tells nobody anything. OpenSSL ends its messages with a new line.
+	const code = typeof error.cause?.code === "string" ? error.cause.code : "";
+	const text = typeof error.cause?.message === "string" ? error.cause.message.replace(/\s+/g, " ").trim() : "";
+	const why = text.includes(code) ? text : [code, text].filter(Boolean).join(": ");
+	return !why || error.message.includes(why) ? error.message : `${error.message} (${why})`;
+}
 
 /**
  * Tries `fn` again on a server error, a rate limit or a lost connection: GitHub answers HTTP 500
