@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.24.0 (2026-12-31)
+
 - Added (experimental): `keep-prs-current.yml` says when two pull requests that are ready to merge conflict with each other, before either is merged, and which one to merge first. The installed `cd-keep-prs-current.yml` therefore also runs when a pull request becomes ready, ten to twenty seconds each time, and updates that one if it fell behind while it was a draft. A commit starts it only while the pull request has the label `needs-merge`, to take the label away.
 - Changed: the installed `cd-keep-prs-current.yml` looks at every branch (`branch-prefixes: "*"`), not only at `cursor/`, `claude/` and `codex/`. It leaves alone what an update could harm: pull requests by Dependabot, from `cd-kit/update`, and from the production branch (new input `production-branch`). The input keeps its default for callers of their own.
 - Changed: the comment on a conflict lists the files and gives one fixed instruction, and goes away with the label. A draft that conflicts is told too; before, drafts were skipped. Drafts are still never updated. This needs git 2.38 or newer on the runner; with an older one `keep-prs-current.yml` works as before.
