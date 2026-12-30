@@ -35,6 +35,8 @@ assert "synchronize" in caller[True]["pull_request"]["types"] and "ready_for_rev
 job = caller["jobs"]["update"]
 assert job["with"]["branch-prefixes"] == "*"
 assert "CD_RUNS_ON" in job["with"]["runs-on"]
+assert job["with"]["production-branch"] == "__BRANCH__"
+assert steps[-1]["env"]["PRODUCTION_BRANCH"] == "${{ inputs.production-branch || github.event_name == 'push' && github.ref_name || '' }}", "older callers do not name the branch"
 
 # The condition of the caller, evaluated as GitHub would.
 def starts(event, action="", draft=False, labels=(), fork=False, user="someone"):

@@ -58,7 +58,7 @@ async function world() {
 		if (forced) return say(forced, { message: "forced" });
 		const n = Number(path.match(/^\/(?:pulls|issues)\/(\d+)/)?.[1]);
 		if (key === "GET /pulls") return say(200, pulls.filter((p) => p.state === "open"));
-		if (key === `GET /pulls/${n}`) return say(200, { ...at(n), mergeable: answers.mergeable ?? clean(n) });
+		if (key === `GET /pulls/${n}`) return say(200, { ...at(n), mergeable: answers.mergeable?.length ? answers.mergeable.shift() : clean(n) });
 		if (key === `GET /issues/${n}/comments`) return say(200, comments.get(n));
 		if (key === `POST /issues/${n}/comments`) {
 			comments.get(n).push({ id: ++ids, body: body.body });
@@ -103,7 +103,7 @@ async function world() {
 			calls.length = 0;
 			let out = "";
 			const child = spawn(process.execPath, [SCRIPT, "run"], {
-				env: { ...ENV, GH_TOKEN: "x", GITHUB_REPOSITORY: "o/r", GITHUB_API_URL: `http://127.0.0.1:${server.address().port}`, GITHUB_SERVER_URL: `file://${top}`, RUNNER_TEMP: top, PREFIXES: "*", GITHUB_EVENT_NAME: "push", GITHUB_REF_NAME: "main", ...env },
+				env: { ...ENV, GH_TOKEN: "x", GITHUB_REPOSITORY: "o/r", GITHUB_API_URL: `http://127.0.0.1:${server.address().port}`, GITHUB_SERVER_URL: `file://${top}`, RUNNER_TEMP: top, PREFIXES: "*", GITHUB_EVENT_NAME: "push", PRODUCTION_BRANCH: "main", ...env },
 			});
 			child.stdout.on("data", (d) => (out += d));
 			child.stderr.on("data", (d) => (out += d));
@@ -128,7 +128,7 @@ test("a branch name is wanted by its start, and * is every branch", () => {
 	assert.ok(!wanted("feat/x", " , "));
 });
 
-test("forks, Dependabot, cd-kit's own update branch, the default branch and the pushed one are left alone", () => {
+test("forks, Dependabot, cd-kit's own update branch, the default and the production branch are left alone", () => {
 	const pull = (number, ref, more = {}) => ({ number, draft: false, labels: [], user: { login: "someone" }, head: { ref, sha: "s", repo: { full_name: "o/r", default_branch: "main" } }, base: { ref: "main", repo: { full_name: "o/r" } }, ...more });
 	const pulls = [
 		pull(1, "feat/a"),
@@ -306,11 +306,21 @@ test("GitHub refuses what git can merge: a warning, and never the label or a com
 		assert.match(out, /::warning .*#1 \(feat\/one\): git can merge main into it, but GitHub refused/);
 	}
 	assert.deepEqual([w.said(1), w.labels(1)], [[], []]);
-	// GitHub itself says that the two conflict: then it is one, and it is said once.
-	w.answers.mergeable = false;
-	w.answers["PUT /pulls/1/update-branch"] = [422, 422, 422];
-	for (let run = 0; run < 3; run++) await w.run();
-	assert.deepEqual([w.said(1), w.labels(1)], [[conflictComment("main", [])], [LABEL]]);
+});
+
+test("a failed update takes no warning away that is still true", async () => {
+	const w = await world();
+	w.from("feat/one", { "a.txt": w.lines([2, "one"]) });
+	w.from("feat/two", { "a.txt": w.lines([2, "two"]), "b.txt": w.lines([2, "two"]) });
+	w.open(1, "feat/one");
+	w.open(2, "feat/two");
+	await w.run();
+	assert.equal(w.said(2).length, 1);
+	w.from("main", { "c.txt": w.lines([2, "theirs"]) });
+	w.answers["PUT /pulls/1/update-branch"] = [403];
+	const { code } = await w.run();
+	assert.equal(code, 1);
+	assert.equal(w.said(2).length, 1);
 });
 
 test("one that conflicts with the base collides with nobody else because of it", async () => {
@@ -341,32 +351,28 @@ test("what the base has already is no collision", async () => {
 	assert.match(out, /conflict=0 .* collision=0/);
 });
 
-test("a branch that others are based on is never pushed to because of a pull request from it", async () => {
+test("the default and the production branch are never pushed to because of a pull request from them", async () => {
 	const w = await world();
 	w.from("production", { "a.txt": w.lines([2, "hotfix"]) });
 	w.from("main", { "b.txt": w.lines([2, "next"]) });
 	w.open(1, "main", { base: "production" });
 	w.open(2, "production"); // the other way round, to bring the hotfix back
 	const before = w.git(w.bare, "rev-parse", "main");
-	assert.deepEqual((await w.run({ GITHUB_REF_NAME: "production" })).calls, []);
+	assert.deepEqual((await w.run({ GITHUB_EVENT_NAME: "workflow_dispatch", PRODUCTION_BRANCH: "production" })).calls, []);
 	assert.equal(w.git(w.bare, "rev-parse", "main"), before);
 });
 
-test("more ready ones than are compared: what was said about the others stays", async () => {
+test("many ready ones: a warning is found and kept however old the two are", async () => {
 	const w = await world();
 	w.from("feat/one", { "a.txt": w.lines([2, "one"]) });
 	w.from("feat/two", { "a.txt": w.lines([2, "two"]) });
 	w.from("feat/other", { "b.txt": w.lines([2, "other"]) });
 	w.open(1, "feat/one");
 	w.open(2, "feat/two");
-	await w.run();
+	for (let n = 10; n < 22; n++) w.open(n, "feat/other");
+	assert.equal((await w.run()).calls.length, 1);
 	assert.equal(w.said(2).length, 1);
-	for (let n = 10; n < 40; n++) w.open(n, "feat/other");
-	const { code, out, calls } = await w.run();
-	assert.equal(code, 0);
-	assert.match(out, /Only the newest 30/);
-	assert.deepEqual(calls, []);
-	assert.equal(w.said(2).length, 1);
+	assert.deepEqual((await w.run()).calls, []);
 });
 
 test("two runs at once can say it twice, and the next one leaves one comment", async () => {
@@ -438,6 +444,14 @@ test("an older git: GitHub alone updates the ready ones, as in earlier releases"
 	assert.equal(again.code, 0);
 	assert.deepEqual(again.calls.filter((c) => !c.startsWith("PUT ")), []);
 	assert.deepEqual((await w.run({ ...old, GITHUB_EVENT_NAME: "pull_request" })).calls, []);
+	// GitHub works out in the background whether the two conflict. It is asked again, and until it knows nothing changes.
+	w.answers.mergeable = [null, null, null]; // the first answer only says that nobody pushed
+	assert.deepEqual((await w.run(old)).calls.filter((c) => !c.startsWith("PUT ")), []);
+	w.at(1).state = "closed";
+	w.answers.mergeable = [null, null, null, null];
+	const unknown = await w.run(old);
+	assert.match(unknown.out, /#2 .*has not worked out yet/);
+	assert.deepEqual([w.said(2).length, w.labels(2)], [1, [LABEL]]);
 });
 
 test("a server error is tried again", async () => {

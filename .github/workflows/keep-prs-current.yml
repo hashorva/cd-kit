@@ -5,8 +5,8 @@
 #   behind base, conflicts      -> label `needs-merge`, and one comment with the files
 #   not in conflict any more    -> the label and the comment go
 #   two ready ones that conflict with each other -> a comment on the bigger one
-#   forks, Dependabot, cd-kit/update, the default branch, the branch that was
-#   pushed, and branches outside branch-prefixes -> left alone
+#   forks, Dependabot, cd-kit/update, the default and the production branch, and
+#   branches outside branch-prefixes -> left alone
 #   drafts                      -> never updated, only told about a conflict
 #
 # Call it from a caller that runs `on: push` to the base branch (plus
@@ -35,6 +35,12 @@ on:
         description: JSON runner spec, e.g. '"ubuntu-latest"' or '["self-hosted","linux"]'. With a git before 2.38 it neither names the files of a conflict nor warns about two that collide.
         type: string
         default: '"ubuntu-latest"'
+      production-branch:
+        description: >-
+          The branch that deploys. A pull request from it is left alone, like one from the
+          default branch. Empty takes the branch whose push started the caller.
+        type: string
+        default: ""
       app-client-id:
         description: >-
           Client ID of a GitHub App installed on the repository with Contents,
@@ -100,4 +106,5 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app.outputs.token || secrets.token }}
           PREFIXES: ${{ inputs.branch-prefixes }}
+          PRODUCTION_BRANCH: ${{ inputs.production-branch || github.event_name == 'push' && github.ref_name || '' }}
         run: node .cd-kit/scripts/keep-prs-current.mjs run

@@ -13,7 +13,7 @@
 // say little (most pairs that share a file merge well), so both are really merged, in memory (git merge-tree).
 //
 // Left alone: pull requests from forks, by Dependabot (it updates its own), from cd-kit/update (rewritten by its
-// workflow), and from the default branch or the branch that was just pushed: an update would be a push to it.
+// workflow), and from the default or the production branch: an update would be a push to it.
 // A draft is never updated, because somebody still works on it: a push in between would make their next one fail.
 // It is told about a conflict, though.
 //
@@ -21,7 +21,7 @@
 // a conflict is flagged without its files, and there is no warning before a collision.
 //
 // Env: GH_TOKEN (a GitHub App's or a personal token: what GITHUB_TOKEN pushes starts no CI), GITHUB_REPOSITORY,
-//      PREFIXES (comma-separated starts of branch names; * is every branch), GITHUB_EVENT_NAME, GITHUB_REF_NAME,
+//      PREFIXES (comma-separated starts of branch names; * is every branch), PRODUCTION_BRANCH, GITHUB_EVENT_NAME,
 //      GITHUB_API_URL, GITHUB_SERVER_URL.
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
@@ -38,8 +38,6 @@ const REWRITTEN = "cd-kit/update";
 const MAX_FILES = 15;
 /** How many pull requests one comment names. Together with MAX_FILES it stays far below GitHub's limit. */
 const MAX_NAMED = 5;
-/** Ready pull requests that are merged with each other, the newest first: 30 make 435 pairs. */
-const MAX_READY = 30;
 
 // --- which pull requests ------------------------------------------------------------------
 
@@ -51,10 +49,10 @@ export const wanted = (ref, prefixes) =>
 		.filter(Boolean)
 		.some((p) => p === "*" || ref.startsWith(p));
 
-export function select(pulls, prefixes, pushed = "") {
+export function select(pulls, prefixes, production = "") {
 	return pulls
 		.filter((p) => p.head.repo && p.head.repo.full_name === p.base.repo.full_name)
-		.filter((p) => ![p.head.repo.default_branch, pushed, REWRITTEN].includes(p.head.ref))
+		.filter((p) => ![p.head.repo.default_branch, production, REWRITTEN].includes(p.head.ref))
 		.filter((p) => p.user?.login !== "dependabot[bot]" && wanted(p.head.ref, prefixes))
 		.map((p) => ({ number: p.number, base: p.base.ref, head: p.head.ref, sha: p.head.sha, draft: p.draft === true, labelled: p.labels.some((l) => l.name === LABEL) }));
 }
@@ -152,7 +150,7 @@ export function gitOf({ url, token, dir }) {
 
 // --- the run -------------------------------------------------------------------------------
 
-export async function keepCurrent({ gh, git, repo, prefixes, pushes = true, pushed = "", log = console.log, retrying = retry }) {
+export async function keepCurrent({ gh, git, repo, prefixes, pushes = true, production = "", log = console.log, retrying = retry, waitMs = 1000 }) {
 	const done = { updated: 0, conflict: 0, current: 0, waiting: 0, collision: 0, failed: 0 };
 	const call = (method, path, body) => retrying(() => gh.request(method, `/repos/${repo}${path}`, { body }));
 	const say = (pr, text) => log(`#${pr.number} (${pr.head}): ${text}`);
@@ -164,7 +162,7 @@ export async function keepCurrent({ gh, git, repo, prefixes, pushes = true, push
 		if (error?.status !== status) throw error;
 	};
 
-	const prs = select(await retrying(() => gh.list(`/repos/${repo}/pulls?state=open`)), prefixes, pushed);
+	const prs = select(await retrying(() => gh.list(`/repos/${repo}/pulls?state=open`)), prefixes, production);
 	if (prs.length === 0) {
 		log("No open pull request to look at.");
 		return done;
@@ -197,45 +195,63 @@ export async function keepCurrent({ gh, git, repo, prefixes, pushes = true, push
 		await settle(pr, CONFLICT, "");
 		if (pr.labelled) await call("DELETE", `/issues/${pr.number}/labels/${LABEL}`).catch(unless(404));
 	};
+	/** GitHub makes the merge commit. `expected_head_sha`: only on top of what was looked at here. */
 	const update = async (pr) => {
 		try {
-			// GitHub makes the merge commit. `expected_head_sha`: only on top of what was looked at here.
 			await call("PUT", `/pulls/${pr.number}/update-branch`, { expected_head_sha: pr.sha });
+			done.updated++;
+			say(pr, "updated with a merge commit.");
+			return "updated";
 		} catch (error) {
+			// 422 for a conflict, for a branch that moved or is current, and for one that it may not push to.
 			if (error?.status !== 422) throw error;
-			// It says 422 for a conflict, for a branch that moved or is current, and for one it may not push to.
-			const now = await call("GET", `/pulls/${pr.number}`);
-			const moved = now.state !== "open" || now.head.sha !== pr.sha;
-			if (!moved && now.mergeable === false) return flag(pr, []);
-			done.waiting++;
-			if (moved) return say(pr, "changed in the meantime. The next run looks at it.");
-			await unflag(pr);
-			if (!able) return say(pr, "up to date, or GitHub cannot update it.");
-			return log(`::warning title=Keep PRs current::#${pr.number} (${pr.head}): git can merge ${pr.base} into it, but GitHub refused to (HTTP 422). A rule on that branch can be the reason. The next run tries again.`);
 		}
-		await unflag(pr);
-		done.updated++;
-		say(pr, "updated with a merge commit.");
+		const now = await call("GET", `/pulls/${pr.number}`);
+		if (now.state === "open" && now.head.sha === pr.sha) return "refused";
+		done.waiting++;
+		say(pr, "changed in the meantime. The next run looks at it.");
+		return "moved";
+	};
+	/** Without git, only GitHub knows whether the two conflict, and it works that out in the background. */
+	const updateBlind = async (pr) => {
+		const outcome = await update(pr);
+		if (outcome === "moved") return;
+		let mergeable = outcome === "updated" ? true : null;
+		for (let i = 0; mergeable === null && i < 3; i++) {
+			if (i > 0) await new Promise((resolve) => setTimeout(resolve, waitMs * i));
+			({ mergeable = null } = await call("GET", `/pulls/${pr.number}`));
+		}
+		if (mergeable === false) return flag(pr, []);
+		if (mergeable) await unflag(pr);
+		if (outcome === "updated") return;
+		done[mergeable ? "current" : "waiting"]++;
+		say(pr, mergeable ? "up to date, or GitHub may not push to it." : "GitHub has not worked out yet whether it conflicts. The next run looks again.");
 	};
 
 	for (const pr of prs) {
 		try {
 			if (!able) {
-				if (pushes && !pr.draft) await update(pr);
+				if (pushes && !pr.draft) await updateBlind(pr);
 				continue;
 			}
 			const { head, behind, files, merged } = git.look(pr);
-			pr.sha = head;
-			if (files.length > 0) await flag(pr, files);
-			else if (behind && pushes && !pr.draft) await update(pr);
-			else {
-				await unflag(pr);
-				done[behind ? "waiting" : "current"]++;
-				say(pr, behind ? `behind ${pr.base}, and merges cleanly. ${pr.draft ? "A draft is not updated." : `Updated after the next push to ${pr.base}.`}` : "up to date.");
+			Object.assign(pr, { sha: head, looked: true, merged });
+			if (files.length > 0) {
+				await flag(pr, files);
+				continue;
 			}
-			pr.merged = merged;
+			await unflag(pr);
+			if (!behind) {
+				done.current++;
+				say(pr, "up to date.");
+			} else if (!pushes || pr.draft) {
+				done.waiting++;
+				say(pr, `behind ${pr.base}, and merges cleanly. ${pr.draft ? "A draft is not updated." : `Updated after the next push to ${pr.base}.`}`);
+			} else if ((await update(pr)) === "refused") {
+				done.waiting++;
+				log(`::warning title=Keep PRs current::#${pr.number} (${pr.head}): git can merge ${pr.base} into it, but GitHub refused to (HTTP 422). A rule on that branch can be the reason. The next run tries again.`);
+			}
 		} catch (error) {
-			pr.unsure = true;
 			failed(pr, error);
 		}
 	}
@@ -244,8 +260,6 @@ export async function keepCurrent({ gh, git, repo, prefixes, pushes = true, push
 	// Two that are ready, each fine with the base branch, and not with each other: what is compared is the change
 	// of each on top of the base branch as it is now. One that conflicts with it has the label, and says more.
 	const ready = prs.filter((p) => !p.draft && p.merged).sort((a, b) => b.number - a.number);
-	for (const p of ready.splice(MAX_READY)) p.unsure = true;
-	if (ready.length === MAX_READY) log(`::notice title=Keep PRs current::Only the newest ${MAX_READY} pull requests that are ready are compared with each other.`);
 	const warnings = new Map(prs.map((p) => [p, []]));
 	for (const [i, a] of ready.entries()) {
 		for (const b of ready.slice(i + 1).filter((p) => p.base === a.base)) {
@@ -258,14 +272,14 @@ export async function keepCurrent({ gh, git, repo, prefixes, pushes = true, push
 				done.collision++;
 				log(`#${second.number} and #${first.number} conflict with each other in ${files.length} file(s): #${first.number} goes first.`);
 			} catch (error) {
-				a.unsure = b.unsure = true;
+				a.looked = b.looked = false;
 				failed(b, error);
 			}
 		}
 	}
 	for (const [pr, found] of warnings) {
 		// Not compared this time: what an earlier run said may still be true.
-		if (pr.unsure) continue;
+		if (!pr.looked) continue;
 		await settle(pr, COLLISION, found.length > 0 ? collisionComment(pr.base, pr, found) : "").catch((error) => failed(pr, error));
 	}
 	return done;
@@ -280,7 +294,7 @@ async function run(env) {
 	const dir = mkdtempSync(join(env.RUNNER_TEMP || tmpdir(), "keep-prs-current-"));
 	try {
 		const git = gitOf({ url: `${env.GITHUB_SERVER_URL || "https://github.com"}/${repo}.git`, token: env.GH_TOKEN, dir });
-		const done = await keepCurrent({ gh: github(env), git, repo, prefixes: env.PREFIXES ?? "", pushes: env.GITHUB_EVENT_NAME !== "pull_request", pushed: env.GITHUB_EVENT_NAME === "push" ? env.GITHUB_REF_NAME : "" });
+		const done = await keepCurrent({ gh: github(env), git, repo, prefixes: env.PREFIXES ?? "", pushes: env.GITHUB_EVENT_NAME !== "pull_request", production: env.PRODUCTION_BRANCH });
 		console.log(`keep-prs-current summary: ${Object.entries(done).map(([name, n]) => `${name}=${n}`).join(" ")}`);
 		if (done.failed > 0) process.exitCode = 1;
 	} finally {

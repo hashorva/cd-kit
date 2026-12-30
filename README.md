@@ -799,7 +799,7 @@ Most pull requests that fall behind the base branch still merge cleanly, and nob
 
 **After each push to the base branch**, for every open pull request:
 
-- **It merges cleanly:** GitHub adds a merge commit to its branch, never a rebase or a force-push. The commit is made with the repository's GitHub App, because what `GITHUB_TOKEN` pushes starts no CI. The change itself stays the same, so an [AI review](#ai-reviewyml-experimental) that passed almost always still counts. It is paid for again only when the base branch changed lines right next to the change, or when the change has a binary or very large file.
+- **It merges cleanly:** GitHub adds a merge commit to its branch, never a rebase or a force-push. The commit is made with the repository's GitHub App, because what `GITHUB_TOKEN` pushes starts no CI. The change itself stays the same, so an [AI review](#ai-reviewyml-experimental) that passed almost always still counts. It is paid for again when the base branch changed lines right next to the change, or when the change has a file that GitHub shows no patch for (binary, very large, or only renamed).
 - **It conflicts:** it gets the label `needs-merge` and one comment with the files and a fixed instruction for whoever owns it: *Merge origin/main into this branch (no rebase, no force-push), keep both sides' changes, run the tests, change nothing else.* The label and the comment go away with the commit that solves it.
 - **It is a draft:** it is told about a conflict and never updated. Somebody still works on it, and a commit in between would make their next push fail.
 
@@ -807,7 +807,7 @@ Most pull requests that fall behind the base branch still merge cleanly, and nob
 
 GitHub starts no workflow for a pull request while it conflicts with its base, so a conflict that is there from the start is found after the next push to the base branch.
 
-Left alone are pull requests from forks, by Dependabot (it updates its own), from `cd-kit/update`, and from the default branch or the branch that was just pushed, because an update would be a push to it.
+Left alone are pull requests from forks, by Dependabot (it updates its own), from `cd-kit/update`, and from the default or the production branch, because an update would be a push to it. Any other branch counts as a work branch, also a long-lived one.
 
 `install.sh --keep-prs-current` writes the caller, `cd-keep-prs-current.yml`, which takes every branch name. It runs on `CD_RUNS_ON` in a private repository and signs in with the repository's GitHub App (`CD_APP_CLIENT_ID`, `CD_APP_PRIVATE_KEY`), which also needs Issues write here. `cd-kit-update.yml` keeps it current like the other files. To add it to a repository that already has cd-kit, run the installer with `--update --keep-prs-current`.
 
@@ -817,11 +817,12 @@ Left alone are pull requests from forks, by Dependabot (it updates its own), fro
 
 **Left out on purpose:** `git rerere` replays earlier solutions, but a conflict that a merge commit solved does not come back, so there is nothing to replay. Lockfiles are treated like any other file.
 
-**With an older git** (before 2.38, such as on Ubuntu 22.04) GitHub alone updates the ready pull requests, as in earlier releases. A conflict is then flagged without its files, and nothing warns before two collide.
+**With an older git** (before 2.38, such as on Ubuntu 22.04) GitHub alone updates the ready pull requests, as in earlier releases. A conflict is then flagged without its files, its label goes at the next push, and nothing warns before two collide.
 
 | Input | Default | |
 | --- | --- | --- |
 | `branch-prefixes` | `cursor/,claude/,codex/` | comma-separated starts of the branch names to look at; `*` is every branch, and what the installed caller passes |
+| `production-branch` | the branch whose push started the caller | the branch that deploys; a pull request from it is left alone |
 | `runs-on` | `"ubuntu-latest"` | JSON runner spec, with git 2.38 or newer for everything above |
 | `app-client-id` | | GitHub App with Contents, Pull requests, Workflows and Issues write; preferred |
 

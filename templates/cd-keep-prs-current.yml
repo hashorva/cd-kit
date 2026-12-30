@@ -36,6 +36,7 @@ jobs:
     uses: hashorva/cd-kit/.github/workflows/keep-prs-current.yml@__CD_KIT_REF__
     with:
       branch-prefixes: "*"
+      production-branch: __BRANCH__
       runs-on: ${{ github.event.repository.visibility != 'public' && vars.CD_RUNS_ON || '"ubuntu-latest"' }}
       app-client-id: ${{ vars.CD_APP_CLIENT_ID }}
     secrets:
