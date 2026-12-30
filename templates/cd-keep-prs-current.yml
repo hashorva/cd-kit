@@ -1,7 +1,10 @@
 # Installed by cd-kit (https://github.com/hashorva/cd-kit) at __CD_KIT_REF__.
 # Identical in every repository: do not edit. After each push to __BRANCH__,
-# merges __BRANCH__ into open agent pull requests (cursor/, claude/, codex/
-# branches) with a merge commit; a conflicting one gets the needs-merge label.
+# merges the default branch into the open pull requests that are ready, with a
+# merge commit and without AI. One that conflicts gets the label needs-merge and
+# a comment with the files. When a pull request becomes ready, it is updated too,
+# and told which other one conflicts with it, so that the smaller one can be
+# merged first.
 #
 # Uses the repository's GitHub App (variable CD_APP_CLIENT_ID, secret
 # CD_APP_PRIVATE_KEY) with Contents, Pull requests, Issues and Workflows write:
@@ -13,14 +16,28 @@ name: Keep PRs current
 on:
   push:
     branches: [__BRANCH__]
+  pull_request:
+    branches: [__BRANCH__]
+    types: [opened, reopened, ready_for_review, synchronize]
   workflow_dispatch:
 
 permissions: {}
 
 jobs:
   update:
+    # On a pull request: when it becomes ready to merge. A new commit starts this only
+    # while the label needs-merge is there, to take it away; otherwise the job is
+    # skipped and uses no runner.
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login != 'dependabot[bot]' &&
+      (contains(github.event.pull_request.labels.*.name, 'needs-merge') ||
+      (github.event.action != 'synchronize' && !github.event.pull_request.draft)))
     uses: hashorva/cd-kit/.github/workflows/keep-prs-current.yml@__CD_KIT_REF__
     with:
+      branch-prefixes: "*"
+      production-branch: __BRANCH__
       runs-on: ${{ github.event.repository.visibility != 'public' && vars.CD_RUNS_ON || '"ubuntu-latest"' }}
       app-client-id: ${{ vars.CD_APP_CLIENT_ID }}
     secrets:

@@ -1,17 +1,23 @@
-# Reusable "keep PRs current": bring open agent PR branches up to date with
-# their base branch using GitHub's merge-commit update-branch API.
+# Reusable "keep PRs current": bring open pull requests up to date with the
+# default branch with git alone. No AI runs, and no comment calls one.
 #
-#   behind base, merges cleanly -> update the branch (merge commit, no rebase)
-#   behind base, conflicts      -> label `needs-merge` and post one hint comment
-#   up to date                  -> remove a stale `needs-merge` label
-#   draft, fork and non-agent branches are left alone
+#   behind, merges cleanly      -> a merge commit on the branch (no rebase, no force-push)
+#   behind, conflicts           -> label `needs-merge`, and one comment with the files
+#   not in conflict any more    -> the label and the comment go
+#   two ready ones that conflict with each other -> a comment on the bigger one
+#   into another branch than the default one, from forks, by Dependabot, from
+#   cd-kit/update, the production branch or outside branch-prefixes -> left alone
+#   drafts                      -> never updated, only told about a conflict
 #
 # Call it from a caller that runs `on: push` to the base branch (plus
-# `workflow_dispatch`): `install.sh --keep-prs-current` writes the standard
-# one. It signs in as a GitHub App (input `app-client-id`, secret
-# `APP_PRIVATE_KEY`) with Contents, Pull requests, Workflows and Issues write:
-# a branch update that changes workflow files is refused for GITHUB_TOKEN. A
-# fine-grained PAT passed as the `token` secret still works instead.
+# `workflow_dispatch`): `install.sh --keep-prs-current` writes the standard one,
+# which also starts it when a pull request becomes ready to merge. On an event of
+# a pull request it updates only that one, and only when it became ready.
+#
+# It signs in as a GitHub App (input `app-client-id`, secret `APP_PRIVATE_KEY`)
+# with Contents, Pull requests, Workflows and Issues write. With GITHUB_TOKEN an
+# update would start no CI on the pull request, and one that changes workflow
+# files is refused. A fine-grained PAT passed as the `token` secret still works.
 #
 #   uses: hashorva/cd-kit/.github/workflows/keep-prs-current.yml@v0
 name: keep-prs-current
@@ -21,14 +27,20 @@ on:
     inputs:
       branch-prefixes:
         description: >-
-          Comma-separated head-branch prefixes of the agent PRs to update.
-          Pull requests from other branches are left alone.
+          Comma-separated starts of the head branches to look at; * is every
+          branch. Pull requests from other branches are left alone.
         type: string
         default: cursor/,claude/,codex/
       runs-on:
-        description: JSON runner spec, e.g. '"ubuntu-latest"' or '["self-hosted","linux"]'. Needs gh and jq.
+        description: JSON runner spec, e.g. '"ubuntu-latest"' or '["self-hosted","linux"]'. With a git before 2.38 it neither names the files of a conflict nor warns about two that collide.
         type: string
         default: '"ubuntu-latest"'
+      production-branch:
+        description: >-
+          The branch that deploys. A pull request from it is left alone,
+          because an update would be a push to it. Empty takes the branch whose push started the caller.
+        type: string
+        default: ""
       app-client-id:
         description: >-
           Client ID of a GitHub App installed on the repository with Contents,
@@ -47,16 +59,21 @@ on:
           is given. With neither, the run is skipped with a notice.
         required: false
 
-# The App (or PAT) does the work; the job's GITHUB_TOKEN is not used.
+# The App (or PAT) does the work. The job's GITHUB_TOKEN only downloads cd-kit's
+# public script, which needs no permission.
 permissions: {}
 
+# A newer push makes the run of an older one pointless. Each pull request has a queue of
+# its own: GitHub cancels a run that waits when a newer one joins its queue, and no pull
+# request may cancel the run of another one. Two runs at once do no harm: an update needs
+# the commit that was looked at, and the next run removes a comment that was made twice.
 concurrency:
-  group: keep-prs-current-${{ github.repository }}
-  cancel-in-progress: true
+  group: keep-prs-current-${{ github.repository }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'pull_request' }}
 
 jobs:
   update:
-    name: Update agent PR branches
+    name: Update open pull requests
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     timeout-minutes: 15
     steps:
@@ -72,81 +89,25 @@ jobs:
           permission-issues: write
           permission-workflows: write
 
-      - name: Bring agent PRs up to date
+      - name: Check out cd-kit's script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .cd-kit
+          sparse-checkout: scripts
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Bring pull requests up to date
         env:
           GH_TOKEN: ${{ steps.app.outputs.token || secrets.token }}
-          REPO: ${{ github.repository }}
           PREFIXES: ${{ inputs.branch-prefixes }}
-        run: |
-          set -uo pipefail
-
-          if [[ -z "$GH_TOKEN" ]]; then
-            echo "::notice::No GitHub App (app-client-id) and no token secret; skipping keep-prs-current (no failure)."
-            exit 0
-          fi
-
-          label=needs-merge
-          marker='<!-- keep-prs-current-needs-merge -->'
-          comment=$(cat <<'MSG'
-          @cursor This pull request conflicts with `main` after an automatic update attempt.
-
-          Please merge `main` into this branch with a **merge commit** (no rebase), resolve conflicts
-          without force-pushing, and re-run checks.
-          MSG
-          )
-          comment+=$'\n'"$marker"
-
-          # Open, non-draft, same-repo PRs whose head branch starts with a
-          # listed prefix: "number<TAB>base<TAB>head<TAB>sha" per line.
-          prs=""
-          for page in $(seq 1 50); do
-            batch=$(gh api -X GET "repos/$REPO/pulls" -f state=open -f per_page=100 -f page="$page") || exit 1
-            prs+=$(jq -r --arg prefixes "$PREFIXES" '
-              ($prefixes | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0))) as $p
-              | .[]
-              | select(.draft | not)
-              | select(.head.repo.full_name != null and .head.repo.full_name == .base.repo.full_name)
-              | select(.head.ref as $r | any($p[]; . as $x | $r | startswith($x)))
-              | [.number, .base.ref, .head.ref, .head.sha] | @tsv' <<<"$batch")$'\n'
-            [[ "$(jq length <<<"$batch")" -ge 100 ]] || break
-          done
-
-          updated=0 conflict=0 current=0 failed=0
-          while IFS=$'\t' read -r number base head sha; do
-            [[ -n "$number" ]] || continue
-            behind=$(gh api "repos/$REPO/compare/$base...$head" --jq '.behind_by // 0') || { failed=$((failed + 1)); continue; }
-            had=$(gh api "repos/$REPO/issues/$number" --jq "[.labels[].name] | index(\"$label\") != null") || { failed=$((failed + 1)); continue; }
-
-            if [[ "$behind" -le 0 ]]; then
-              if [[ "$had" == true ]]; then
-                gh api -X DELETE "repos/$REPO/issues/$number/labels/$label" >/dev/null 2>&1 || true
-              fi
-              echo "#$number ($head): up to date."
-              current=$((current + 1))
-              continue
-            fi
-
-            if err=$(gh api -X PUT "repos/$REPO/pulls/$number/update-branch" -f expected_head_sha="$sha" 2>&1 >/dev/null); then
-              if [[ "$had" == true ]]; then
-                gh api -X DELETE "repos/$REPO/issues/$number/labels/$label" >/dev/null 2>&1 || true
-              fi
-              echo "#$number ($head): updated."
-              updated=$((updated + 1))
-            elif grep -qiE 'HTTP 422|merge conflict|not mergeable|cannot be merged' <<<"$err"; then
-              if [[ "$had" != true ]]; then
-                gh api -X GET "repos/$REPO/labels/$label" >/dev/null 2>&1 \
-                  || gh api -X POST "repos/$REPO/labels" -f name="$label" -f color=B60205 \
-                    -f description="Agent PR could not auto-merge main; needs a manual merge commit" >/dev/null
-                gh api -X POST "repos/$REPO/issues/$number/labels" -f "labels[]=$label" >/dev/null
-                gh api -X POST "repos/$REPO/issues/$number/comments" -f body="$comment" >/dev/null
-              fi
-              echo "#$number ($head): conflict."
-              conflict=$((conflict + 1))
-            else
-              echo "::error::#$number ($head): update-branch failed: $err"
-              failed=$((failed + 1))
-            fi
-          done <<<"$prs"
-
-          echo "keep-prs-current summary: updated=$updated conflict=$conflict up-to-date=$current failed=$failed"
-          [[ "$failed" -eq 0 ]]
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+          # A new commit is no reason to push on top of it: its author may be about to push again.
+          READY: ${{ github.event.action != 'synchronize' && github.event.pull_request.number || '' }}
+          PRODUCTION_BRANCH: ${{ inputs.production-branch || github.event_name == 'push' && github.ref_name || '' }}
+        run: node .cd-kit/scripts/keep-prs-current.mjs run

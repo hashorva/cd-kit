@@ -31,9 +31,9 @@ flowchart TD
     s2("🟡 2 · Coding · ch. 3, 4, 7, 8<br/>flag in the first commit, expand and contract,<br/>tests in the same change<br/><b>today:</b> each pull request names its flag (experimental);<br/>the other rules are prose in each repository")
     s3("🟡 3 · Pull request and CI · ch. 1, 3, 4, 9, 10<br/><b>today:</b> ci.yml and gate on every push;<br/>migration alone runs the live code<br/>on the new schema (experimental);<br/>a feature’s tests run with its flag on, and off (experimental)<br/><b>missing:</b> flake check")
     s4("🟡 4 · Review · ch. 4, 5<br/>reviewed before the merge, never after<br/><b>today:</b> review loop inside gate (experimental);<br/>critical pull requests also need a person")
-    s5("🟡 5 · Merge · ch. 1, 2, 5<br/>no manual step after the main branch<br/><b>today:</b> auto-merge after a passing review<br/>for non-critical pull requests (experimental)<br/><b>missing:</b> merge window, someone on watch")
+    s5("🟡 5 · Merge · ch. 1, 2, 5<br/>no manual step after the main branch<br/><b>today:</b> auto-merge after a passing review<br/>for non-critical pull requests (experimental);<br/>open ones stay current with git alone,<br/>and collisions are named before the merge (experimental)<br/><b>missing:</b> merge window, someone on watch")
     s6("🟡 6 · Deploy · ch. 1, 4, 8, 10<br/>every merge deploys; a migration deploys alone<br/><b>today:</b> dark deploy, automatic rollback,<br/>migrations before traffic with CD_MIGRATE=true<br/><b>missing:</b> a record linking deploy, issue and review")
-    s7("🟡 7 · Test in production · ch. 11<br/><b>today:</b> smoke paths in the dark deploy, 5xx watch;<br/>after each deploy and daily, a check that hidden is hidden;<br/>a person turns the new feature on for their own browser,<br/>then says “It works” or “It is broken” on one page<br/>(experimental)<br/><b>missing:</b> flag-ON smoke, scheduled smoke")
+    s7("🟡 7 · Test in production · ch. 11<br/><b>today:</b> smoke paths in the dark deploy, 5xx watch;<br/>after each deploy and daily, a check that hidden is hidden;<br/>a person turns the new feature on for their own browser,<br/>then says “It works” or “It is broken” on one page<br/>(experimental)<br/><b>missing:</b> scheduled smoke")
     s8("🟡 8 · Release to everyone · ch. 3, 12<br/>a flag change, not a deploy: ramp from a few percent<br/>to everyone in hours; flagged code is inventory<br/><b>today:</b> a button on the features page sets the share,<br/>only after a test in production; the page shows<br/>who has what, asked live (experimental)<br/><b>missing:</b> steps by the clock, a stop on errors")
     s9("🟡 9 · Cleanup · ch. 8, 9<br/>remove a flag a week or two after 100%<br/><b>today:</b> a reminder after 14 days, with the issue<br/>prepared (experimental)<br/><b>missing:</b> the removal itself")
     s10("🟡 10 · Learn · ch. 2, 4<br/>DORA metrics, flow ratio, readiness inventory<br/><b>today:</b> a weekly scorecard in one issue,<br/>with every week kept as data (experimental)<br/><b>missing:</b> incidents do not become checks")
@@ -83,7 +83,7 @@ flowchart TD
   class a6,a8,a9,a10,k4 aiplanned
 ```
 
-**What you get when you adopt cd-kit** (29 December 2026). *Ready* is part of the default install and runs on every pull request and merge. *Experimental* works and is off until you turn it on; each one's section says what it still has to prove before it becomes a default.
+**What you get when you adopt cd-kit** (30 December 2026). *Ready* is part of the default install and runs on every pull request and merge. *Experimental* works and is off until you turn it on; each one's section says what it still has to prove before it becomes a default.
 
 | Stage | Ready | Experimental, and how to turn it on | Missing |
 |---|---|---|---|
@@ -91,9 +91,9 @@ flowchart TD
 | 2 · Coding | | each pull request names its flag (`--flags`) | checks for the rules that are only prose |
 | 3 · Pull request and CI | `ci.yml` and `gate` | a migration ships alone (`CD_MIGRATIONS_PATHS`)<br/>an AI repairs red Dependabot pull requests (`--fixer`); it was tried on six and repaired none yet, because each needed a change it may not make (lockfile, `overrides` or deploy configuration)<br/>the tests of a feature run with its flag on, and must fail with it off (a `test:flag` script) | flake check |
 | 4 · Review | | an AI reviews every pull request before its merge (`--ai-review`); on real pull requests since 18 December | |
-| 5 · Merge | | a passing review merges what is not critical (`CD_REVIEW_AUTO_MERGE`) | merge window |
+| 5 · Merge | | a passing review merges what is not critical (`CD_REVIEW_AUTO_MERGE`)<br/>open pull requests stay current with the main branch, and conflicts are flagged, without AI (`--keep-prs-current`) | merge window |
 | 6 · Deploy | every merge, uploaded hidden, tried, then promoted, with automatic rollback | | a record that links deploy, issue and review |
-| 7 · Test in production | smoke paths and an error watch | turn a feature on for your own browser, on one page (`--flags`); first done on a live site on 29 December, while a signed-out visitor still got "Not found" | smoke tests with a flag on |
+| 7 · Test in production | smoke paths and an error watch | turn a feature on for your own browser, on one page (`--flags`); first done on a live site on 29 December, while a signed-out visitor still got "Not found" | smoke tests on a schedule |
 | 8 · Release to everyone | | a button on the same page (`--flags`); no real feature has been released with it yet | steps by the clock, a stop on errors |
 | 9 · Cleanup | | a reminder after 14 days, with the issue prepared (`--flags`) | the removal itself |
 | 10 · Learn | | a weekly scorecard in one pinned issue (`--scorecard`); measured on real repositories, not yet kept for a month | incidents that become checks |
@@ -118,7 +118,7 @@ A repository that still carries its own workflows, repository secrets or registe
 Known gaps in cd-kit, to be replaced:
 
 - The production branch is written into the caller files at install time, because a workflow trigger cannot read a variable. The standard branch is `main`; a repository that deploys from another branch gets a different file.
-- `keep-prs-current.yml` (`token`) still needs a personal access token. `pick-runner.yml` needs one only on a personal account; an organization uses its GitHub App.
+- `pick-runner.yml` needs a personal access token on a personal account; an organization uses its GitHub App.
 - `install.sh --runner auto` looks for runners registered on the repository.
 - `doctor.mjs` runs when someone starts it. Nothing checks the settings of a repository on a schedule yet.
 - Caller files copied by hand (`dependabot-auto-merge.yml`, `cd-catch-up-event.yml`) carry hand-filled values and are not updated automatically.
@@ -364,37 +364,40 @@ flowchart LR
 
 Merges made with `GITHUB_TOKEN` do not start your `push` workflows on the base branch. Copy `templates/cd-catch-up-event.yml` for event-driven catch-up after Dependabot PR CI, or use `install.sh --catch-up` for hourly `templates/cd-catch-up.yml`.
 
-Opt-in "keep PRs current" (`keep-prs-current.yml`, called from a caller you write; see below) merges the base branch into open agent PRs after each push to it:
+The opt-in [`keep-prs-current.yml`](#keep-prs-currentyml-experimental) (`install.sh --keep-prs-current`) merges the default branch into open pull requests with git alone, and says so before two of them collide:
 
 ```mermaid
 %%{init: {"theme": "base", "themeVariables": {"fontFamily": "ui-sans-serif, system-ui, sans-serif", "lineColor": "#62748e", "primaryTextColor": "#0f172b", "edgeLabelBackground": "#f1f5f9", "clusterBkg": "#f8fafc", "clusterBorder": "#cad5e2", "titleColor": "#314158"}}}%%
 flowchart LR
-  push(["push to the base branch,<br/>or workflow_dispatch"]) --> tok{"token secret set?"}
-  tok -- no --> skipall(["notice, run skipped"])
+  push(["push to the default branch,<br/>or workflow_dispatch"]) --> tok{"GitHub App or<br/>token set?"}
+  readypr(["a pull request becomes ready,<br/>or gets a commit while it<br/>has the label needs-merge"]) --> tok
+  tok -- no --> skipall(["notice, nothing done"])
   tok -- yes --> list
 
-  subgraph keep ["keep-prs-current.yml (PAT, GitHub-hosted runner)"]
+  subgraph keep ["keep-prs-current.yml: git only, no AI"]
     direction TB
-    list("list open PRs") --> pick{"non-draft, same repo,<br/>head branch starts with<br/>a branch-prefixes entry?"}
+    list("list the open pull requests<br/>and fetch their history") --> pick{"into the default branch, from<br/>this repository, not by Dependabot,<br/>a work branch in branch-prefixes?"}
     pick -- no --> ignore(["left alone"])
-    pick -- yes --> behind{"behind base?"}
-    behind -- no --> clear("remove stale needs-merge label")
-    behind -- yes --> upd("update-branch API<br/>(merge commit)")
-    upd -- merged --> clear2("remove needs-merge label")
-    upd -- "422 conflict" --> had{"already labelled<br/>needs-merge?"}
-    had -- no --> flag("create label if missing, add it,<br/>post one hint comment")
-    had -- yes --> quiet(["no repeat comment"])
-    upd -- "other error" --> fail(["run fails"])
+    pick -- yes --> behind{"behind?"}
+    behind -- no --> clear("take the label and<br/>its comment away")
+    behind -- yes --> try{"merges cleanly?<br/>(git merge-tree, in memory)"}
+    try -- yes --> may{"not a draft, and after a push<br/>or the one that became ready?"}
+    may -- no --> later(["not updated now"])
+    may -- yes --> upd("merge commit on its branch,<br/>with the App: CI runs again")
+    try -- no --> flag("label needs-merge, and one comment:<br/>the files, and what to do")
+    list --> pairs{"do two ready ones, fine with the<br/>default branch, conflict with<br/>each other?"}
+    pairs -- yes --> warn("comment on the bigger one:<br/>merge the smaller one first")
+    pairs -- no --> gone("remove a warning that is over")
   end
 
   classDef deploy fill:#d0fae5,stroke:#009966,color:#004f3b
   classDef decision fill:#fef3c6,stroke:#e17100,color:#7b3306
   classDef event fill:#f1f5f9,stroke:#62748e,color:#1d293d
   classDef refused fill:#ffe4e6,stroke:#ec003f,color:#8b0836
-  class tok,pick,behind,had decision
-  class upd,clear,clear2,flag deploy
-  class push,skipall,ignore,quiet event
-  class fail refused
+  class tok,pick,behind,try,may,pairs decision
+  class list,upd,clear,gone deploy
+  class push,readypr,skipall,ignore,later event
+  class flag,warn refused
 ```
 
 Installing, choosing a runner and releasing tie the two repositories together. Callers pin `@vX`, which the `release` workflow moves to each new `vX.Y.Z` once the self-test passed on `main` and one repository deployed with it and with its caller files, and the `rollback` workflow moves back:
@@ -433,6 +436,7 @@ flowchart LR
     selfhosted --> cd
     cd -. "--catch-up" .-> cu("cd-catch-up.yml<br/>or cd-catch-up-event.yml")
     cd -. "--notify" .-> nt("cd-notify.yml")
+    cd -. "--keep-prs-current" .-> kp("cd-keep-prs-current.yml:<br/>open pull requests stay current, without AI")
     cd -. "--scorecard" .-> sc("cd-scorecard.yml:<br/>the numbers of each week in one issue")
     cd -. "--ai-review" .-> ar("repository variable CD_REVIEW=true:<br/>the AI review loop inside cd.yml")
     cd -. "--fixer" .-> fx("cd-fixer.yml and CD_FIXER=true:<br/>an AI fixes red Dependabot pull requests")
@@ -447,7 +451,7 @@ flowchart LR
   classDef decision fill:#fef3c6,stroke:#e17100,color:#7b3306
   classDef refused fill:#ffe4e6,stroke:#ec003f,color:#8b0836
   class cut,back,release,passed,major release
-  class run,hosted,selfhosted,cd,cu,nt,ar,fx,fl install
+  class run,hosted,selfhosted,cd,cu,nt,ar,fx,fl,kp,sc install
   class runner,visibility,detect,tested,trial,newfiles,fits decision
   class refused,untested,kept,forward refused
 ```
@@ -544,6 +548,7 @@ Then:
 | `--app-key-file <path>` | | the App's private key, stored as the repository secret `CD_APP_PRIVATE_KEY` (never printed) |
 | `--catch-up` | off | also write hourly `cd-catch-up.yml` (see below); event-driven `cd-catch-up-event.yml` is copied from `templates/` |
 | `--notify` | off | also write `cd-notify.yml` (see below) |
+| `--keep-prs-current` | off | experimental: also write `cd-keep-prs-current.yml`, which merges the default branch into open pull requests without AI and flags the ones that conflict (see [`keep-prs-current.yml`](#keep-prs-currentyml-experimental)) |
 | `--ai-review` | off | experimental: set `CD_REVIEW=true`, so pull requests go through the AI review loop after CI and `gate` requires a pass (see [`ai-review.yml`](#ai-reviewyml-experimental)) |
 | `--fixer` | off | experimental: also write `cd-fixer.yml` and set `CD_FIXER=true`, so an AI repairs red Dependabot pull requests (see [`ai-fixer.yml`](#ai-fixeryml-experimental)) |
 | `--flags` | off | experimental: also write `cd-flags.yml`, the code that reads a flag (`cd-kit/features.ts`) and a guide for AI agents (`.agents/skills/cd-kit-flags`), and set `CD_FLAGS=true`, so features are tested in production behind a flag and released on one page (see [`flags.yml`](#flagsyml-experimental)) |
@@ -755,7 +760,7 @@ Optional hook: runs one generic shell command after a successful deploy, from CI
 
 Merges made with `GITHUB_TOKEN` (such as Dependabot auto-merge) start no `main` CI and no deploy. This job finds a branch tip with no run (any event, so a red run is never retried) for each listed workflow file and starts one with `workflow_dispatch`, which `GITHUB_TOKEN` may trigger. It needs no token of its own. The job checks out cd-kit and runs `scripts/catch-up.mjs` with Node 24 (`actions/setup-node`), including on self-hosted runners that do not have Node on `PATH`.
 
-**Preconditions.** Each workflow file you dispatch must include a `workflow_dispatch` trigger. `keep-prs-current.yml` only runs on `push`, so it has the same `GITHUB_TOKEN` merge blind spot: list it in `workflows` if you rely on it after Dependabot auto-merge.
+**Preconditions.** Each workflow file you dispatch must include a `workflow_dispatch` trigger. `keep-prs-current.yml` updates pull requests only after a `push`, so it has the same `GITHUB_TOKEN` merge blind spot: list it in `workflows` if you rely on it after Dependabot auto-merge.
 
 **Which caller to install.** Pick one catch-up strategy (or run both only if you accept duplicate dispatches when both fire):
 
@@ -788,16 +793,39 @@ Copy `templates/dependabot-auto-merge.yml` into your repository (it is not insta
 | `author`, `base-ref`, `pull-request-id`, `pr-number` | | required from `github.event.pull_request` |
 | `dependency-group`, `update-type` | empty | from `dependabot/fetch-metadata` in the caller |
 
-### `keep-prs-current.yml`
+### `keep-prs-current.yml` (experimental)
 
-After each push to the base branch, brings open agent PRs up to date with GitHub's merge-commit update-branch API (no rebase, no force-push). A PR that conflicts gets the `needs-merge` label (created if missing) and one comment asking for a manual merge commit; the label is removed once the PR is current again. Draft PRs, fork PRs and branches outside `branch-prefixes` are left alone. It needs only `gh` and `jq`.
+Most pull requests that fall behind the default branch still merge cleanly, and nobody should pay an AI for those. This workflow brings them up to date with git alone. No AI runs in it, and none of its comments calls one.
 
-`install.sh --keep-prs-current` writes the standard caller, `cd-keep-prs-current.yml`: it runs on `CD_RUNS_ON` in a private repository and signs in with the repository's GitHub App (`CD_APP_CLIENT_ID`, `CD_APP_PRIVATE_KEY`), which also needs Issues write here. `cd-kit-update.yml` keeps it current like the other files.
+**After each push to the default branch**, for every open pull request into it:
+
+- **It merges cleanly:** GitHub adds a merge commit to its branch, never a rebase or a force-push. The commit is made with the repository's GitHub App, because what `GITHUB_TOKEN` pushes starts no CI. The change itself stays the same, so an [AI review](#ai-reviewyml-experimental) that passed almost always still counts. It is paid for again when the default branch changed lines right next to the change, or when the change has a file that GitHub shows no patch for (binary, very large, or only renamed).
+- **It conflicts:** it gets the label `needs-merge` and one comment with the files and a fixed instruction for whoever owns it: *Merge origin/main into this branch (no rebase, no force-push), keep both sides' changes, run the tests, change nothing else.* The label and the comment go away with the commit that solves it. For a few conflicts git names no file, for example when one side split a folder in two. The comment then says so.
+- **It is a draft:** it is told about a conflict and never updated. Somebody still works on it, and a commit in between would make their next push fail.
+
+**When a pull request becomes ready to merge** and has fallen behind, it is updated in the same way, and no other one is. A new commit on it is no reason for an update: its author may be about to push again.
+
+**Then, and after each push,** it also looks for two ready pull requests that conflict with each other. The bigger one gets a comment that names the smaller one to merge first, and the files. Files in common are not enough for that, because most pairs that share a file merge well, so the two are really merged, in memory (`git merge-tree`). The comment is removed when the collision is over.
+
+GitHub starts no workflow for a pull request while it conflicts with its base, so a conflict that is there from the start is found after the next push to the default branch.
+
+Left alone are pull requests into any other branch than the default one (such as one stacked on another), from forks, by Dependabot (it updates its own), from `cd-kit/update`, and from the production branch, because an update would be a push to it. Any other branch counts as a work branch, also a long-lived one. Of the comments it changes and removes only its own.
+
+`install.sh --keep-prs-current` writes the caller, `cd-keep-prs-current.yml`, which takes every branch name. It runs on `CD_RUNS_ON` in a private repository and signs in with the repository's GitHub App (`CD_APP_CLIENT_ID`, `CD_APP_PRIVATE_KEY`), which also needs Issues write here. `cd-kit-update.yml` keeps it current like the other files. To add it to a repository that already has cd-kit, run the installer with `--update --keep-prs-current`.
+
+**What it costs:** ten to twenty seconds after a push and each time a pull request becomes ready, with up to a few dozen open ones. A commit on a pull request starts nothing, except while it has the label `needs-merge`. Every update starts that pull request's CI again. So one that is behind when it becomes ready runs CI once more before it can be merged. After a merge, the other ready pull requests cannot be merged until their checks are green again, and many open pull requests with many merges add up. Small pull requests that are merged within a day (ch. 4, "Frequent Integration") keep both this and the conflicts low.
+
+**Not in the book:** it asks for short-lived branches, and one of its teams uses a merge queue (case study: Maze). GitHub has a [merge queue](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue) for public repositories of an organization, and for private ones only on Enterprise Cloud. Use it instead where you can. It has to run in real repositories for two weeks without one wrong label before it becomes a default.
+
+**Left out on purpose:** `git rerere` replays earlier solutions, but a conflict that a merge commit solved does not come back, so there is nothing to replay. Lockfiles are treated like any other file.
+
+**With an older git** (before 2.38, such as on Ubuntu 22.04) GitHub alone updates the ready pull requests, as in earlier releases. A conflict is then flagged without its files, its label goes at the next push to the default branch, and nothing warns before two collide.
 
 | Input | Default | |
 | --- | --- | --- |
-| `branch-prefixes` | `cursor/,claude/,codex/` | comma-separated head-branch prefixes to update |
-| `runs-on` | `"ubuntu-latest"` | JSON runner spec |
+| `branch-prefixes` | `cursor/,claude/,codex/` | comma-separated starts of the branch names to look at; `*` is every branch, and what the installed caller passes |
+| `production-branch` | the branch whose push started the caller | the branch that deploys; a pull request from it is left alone |
+| `runs-on` | `"ubuntu-latest"` | JSON runner spec, with git 2.38 or newer for everything above |
 | `app-client-id` | | GitHub App with Contents, Pull requests, Workflows and Issues write; preferred |
 
 | Secret | | |
@@ -805,24 +833,7 @@ After each push to the base branch, brings open agent PRs up to date with GitHub
 | `APP_PRIVATE_KEY` | with `app-client-id` | the App's private key |
 | `token` | optional | fine-grained PAT, see below, used when no App is given. With neither, the run is skipped with a notice |
 
-**Token (without an App).** Create a fine-grained personal access token scoped to the caller repository only, with **Contents**, **Pull requests**, **Workflows** and **Issues** read and write, plus **Metadata** read (granted automatically). `GITHUB_TOKEN` is not enough: it cannot push a branch update that changes workflow files (that needs the Workflows permission, which `GITHUB_TOKEN` cannot hold), and the script uses the `/labels` and `/issues` endpoints for the label and comment. Store it as a repository secret and pass it as `token`.
-
-```yaml
-# .github/workflows/keep-prs-current.yml
-name: Keep PRs current
-on:
-  push:
-    branches: [main]
-  workflow_dispatch:
-permissions: {}
-jobs:
-  update:
-    uses: hashorva/cd-kit/.github/workflows/keep-prs-current.yml@v0
-    with:
-      branch-prefixes: cursor/,claude/,codex/ # optional, this is the default
-    secrets:
-      token: ${{ secrets.PR_BRANCH_UPDATE_TOKEN }}
-```
+**Token (without an App).** Create a fine-grained personal access token scoped to the caller repository only, with **Contents**, **Pull requests**, **Workflows** and **Issues** read and write, plus **Metadata** read (granted automatically). `GITHUB_TOKEN` is not enough: its updates start no CI, and it cannot push a branch update that changes workflow files (that needs the Workflows permission, which `GITHUB_TOKEN` cannot hold). Store it as a repository secret and pass it as `token` in a caller of your own.
 
 ### `ai-review.yml` (experimental)
 
