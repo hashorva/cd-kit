@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-// Keeps open pull requests current with their base branch, with git alone: no AI runs here, and no comment
+// Keeps open pull requests current with the default branch, with git alone: no AI runs here, and no comment
 // calls one.
 //
-//   run   looks at every open pull request:
+//   run   looks at every open pull request into the default branch:
 //         - behind, and git can merge it: GitHub makes a merge commit on its branch (no rebase, no force-push).
-//           Not on an event of a pull request (GITHUB_EVENT_NAME), which pushes nothing.
+//           On an event of a pull request (GITHUB_EVENT_NAME) only for the one that became ready (READY).
 //         - behind, and git cannot: the label needs-merge, and one comment with the files and what to do
 //         - not in conflict any more: the label and the comment go
 //
@@ -12,8 +12,8 @@
 // with each other. The one to merge second gets a comment, which goes once the collision is over. Files in common
 // say little (most pairs that share a file merge well), so both are really merged, in memory (git merge-tree).
 //
-// Left alone: pull requests from forks, by Dependabot (it updates its own), from cd-kit/update (rewritten by its
-// workflow), and from the default or the production branch: an update would be a push to it.
+// Left alone: pull requests into any other branch, from forks, by Dependabot (it updates its own), from
+// cd-kit/update (rewritten by its workflow), and from the production branch: an update would be a push to it.
 // A draft is never updated, because somebody still works on it: a push in between would make their next one fail.
 // It is told about a conflict, though.
 //
@@ -22,7 +22,8 @@
 //
 // Env: GH_TOKEN (a GitHub App's or a personal token: what GITHUB_TOKEN pushes starts no CI), GITHUB_REPOSITORY,
 //      PREFIXES (comma-separated starts of branch names; * is every branch), PRODUCTION_BRANCH, GITHUB_EVENT_NAME,
-//      GITHUB_API_URL, GITHUB_SERVER_URL.
+//      READY (the number of the pull request that became ready), APP_SLUG (whose comments are its own; without it
+//      GitHub is asked whose token this is), GITHUB_API_URL, GITHUB_SERVER_URL.
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -52,7 +53,7 @@ export const wanted = (ref, prefixes) =>
 export function select(pulls, prefixes, production = "") {
 	return pulls
 		.filter((p) => p.head.repo && p.head.repo.full_name === p.base.repo.full_name)
-		.filter((p) => ![p.head.repo.default_branch, production, REWRITTEN].includes(p.head.ref))
+		.filter((p) => p.base.ref === p.base.repo.default_branch && ![production, REWRITTEN].includes(p.head.ref))
 		.filter((p) => p.user?.login !== "dependabot[bot]" && wanted(p.head.ref, prefixes))
 		.map((p) => ({ number: p.number, base: p.base.ref, head: p.head.ref, sha: p.head.sha, draft: p.draft === true, labelled: p.labels.some((l) => l.name === LABEL) }));
 }
@@ -68,14 +69,16 @@ const listed = (files) => {
 const instruction = (base) =>
 	`Merge origin/${base} into this branch (no rebase, no force-push), keep both sides' changes, run the tests, change nothing else.`;
 
-export const conflictComment = (base, files) =>
-	[`This pull request conflicts with \`${base}\`${files.length > 0 ? " in:" : "."}`, ...(files.length > 0 ? ["", listed(files)] : []), "", instruction(base), CONFLICT].join("\n");
+/** Ends a sentence about a conflict. Git names no file when, for example, one side split a folder in two. */
+const where = (files) => (files.length > 0 ? ` in:\n\n${listed(files)}` : ". No file is listed for it: `git merge` says what it is about.");
+
+export const conflictComment = (base, files) => [`This pull request conflicts with \`${base}\`${where(files)}`, "", instruction(base), CONFLICT].join("\n");
 
 export const collisionComment = (base, second, collisions) =>
 	[
 		...collisions.slice(0, MAX_NAMED).map(({ first, files }) => {
 			const why = first.files < second.files ? `it is smaller (${first.files} against ${second.files} files)` : "it was opened first";
-			return `Merge #${first.number} before this pull request: ${why}, and the two conflict with each other in:\n\n${listed(files)}\n`;
+			return `Merge #${first.number} before this pull request: ${why}, and the two conflict with each other${where(files)}\n`;
 		}),
 		...(collisions.length > MAX_NAMED ? [`It conflicts with ${collisions.length - MAX_NAMED} more.\n`] : []),
 		`After that: ${instruction(base)}`,
@@ -107,14 +110,15 @@ export function gitOf({ url, token, dir }) {
 		if (error || status !== 0) throw new Error(`git ${args[0]}: ${error ? message(error) : stderr.trim().split("\n").at(-1) || `exit code ${status}`}`);
 		return stdout;
 	};
-	/** Merges two commits in memory: the files in which they conflict, or none and the tree of the result. */
+	/** Merges two commits in memory: whether they conflict, the files that git names for it, and the tree. */
 	const merge = (a, b) => {
 		const { status, stdout, stderr, error } = run(["merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", "--allow-unrelated-histories", a, b]);
 		const [tree, ...files] = stdout?.split("\0") ?? [];
-		// 1 with a tree is a conflict. Anything else says that git could not try: a file it could not fetch, or a
-		// commit it does not have (1 too, without a tree). That is never "merges cleanly".
+		// 1 with a tree is a conflict, also when no file is named. Anything else says that git could not try: a file
+		// it could not fetch, or a commit it does not have (1 too, without a tree). That is an error: not "merges
+		// cleanly", and no reason for the label either.
 		if (error || status > 1 || status === null || !tree) throw new Error(`git merge-tree: ${error ? message(error) : stderr.trim().split("\n").at(-1) || `exit code ${status}`}`);
-		return { tree: tree.trim(), files: status === 0 ? [] : [...new Set(files.filter(Boolean))] };
+		return { tree: tree.trim(), conflict: status === 1, files: status === 1 ? [...new Set(files.filter(Boolean))] : [] };
 	};
 	return {
 		/** Whether this git can merge without a working copy (2.38 or newer). */
@@ -131,26 +135,27 @@ export function gitOf({ url, token, dir }) {
 			must(["fetch", "-q", "--no-tags", "--filter=blob:none", "origin", ...bases, ...prs.map((p) => `+refs/pull/${p.number}/head:refs/pr/${p.number}`)]);
 		},
 		/**
-		 * One pull request on top of its base branch as it is now: whether it is behind, the files in which it
+		 * One pull request on top of its base branch as it is now: whether it is behind, whether and where it
 		 * conflicts, and otherwise the commit that merging it would make.
 		 */
 		look({ base, number }) {
 			const [main, pr] = [`refs/base/${base}`, `refs/pr/${number}`];
 			const head = must(["rev-parse", "--verify", `${pr}^{commit}`]).trim();
-			if (must(["rev-list", "--count", `${pr}..${main}`]).trim() === "0") return { head, behind: false, files: [], merged: head };
-			const { tree, files } = merge(main, pr);
-			return { head, behind: true, files, merged: files.length > 0 ? "" : must(["commit-tree", tree, "-p", main, "-p", pr, "-m", `Merge #${number}`]).trim() };
+			if (must(["rev-list", "--count", `${pr}..${main}`]).trim() === "0") return { head, behind: false, conflict: false, files: [], merged: head };
+			const { tree, conflict, files } = merge(main, pr);
+			return { head, behind: true, conflict, files, merged: conflict ? "" : must(["commit-tree", tree, "-p", main, "-p", pr, "-m", `Merge #${number}`]).trim() };
 		},
 		/** How many files a pull request changes, on top of its base branch as it is now. */
 		changed: ({ base, merged }) => must(["diff", "--name-only", "-z", "--no-renames", `refs/base/${base}`, merged]).split("\0").filter(Boolean).length,
-		/** The files in which two commits conflict; none when they merge cleanly. */
-		conflicts: (a, b) => merge(a, b).files,
+		/** Whether two commits conflict, and in which files. */
+		conflicts: (a, b) => merge(a, b),
 	};
 }
 
 // --- the run -------------------------------------------------------------------------------
 
-export async function keepCurrent({ gh, git, repo, prefixes, pushes = true, production = "", log = console.log, retrying = retry, waitMs = 1000 }) {
+/** `may` says which of the ready ones this run may update; `me` is the login that writes its comments. */
+export async function keepCurrent({ gh, git, repo, prefixes, may = () => true, me = async () => "", production = "", log = console.log, retrying = retry, waitMs = 1000 }) {
 	const done = { updated: 0, conflict: 0, current: 0, waiting: 0, collision: 0, failed: 0 };
 	const call = (method, path, body) => retrying(() => gh.request(method, `/repos/${repo}${path}`, { body }));
 	const say = (pr, text) => log(`#${pr.number} (${pr.head}): ${text}`);
@@ -171,10 +176,14 @@ export async function keepCurrent({ gh, git, repo, prefixes, pushes = true, prod
 	if (able) git.fetch(prs);
 	else log("::notice title=Keep PRs current::This runner's git is older than 2.38. GitHub alone updates the pull requests: no files in the comment on a conflict, and no warning before two of them collide.");
 
-	/** Makes the one comment with this marker say `body`, or go. Reads first, so that nothing is said twice. */
+	const author = (await me()).toLowerCase();
+	/**
+	 * Makes the one comment with this marker say `body`, or go. Reads first, so that nothing is said twice.
+	 * Only its own: somebody who quotes one has the marker too.
+	 */
 	const settle = async (pr, marker, body) => {
 		pr.comments ??= await retrying(() => gh.list(`/repos/${repo}/issues/${pr.number}/comments`));
-		const [first, ...more] = pr.comments.filter((c) => c.body?.trimEnd().endsWith(marker));
+		const [first, ...more] = pr.comments.filter((c) => c.body?.trimEnd().endsWith(marker) && (!author || c.user?.login?.toLowerCase() === author));
 		if (body && !first) await call("POST", `/issues/${pr.number}/comments`, { body });
 		else if (body && first.body.trimEnd() !== body) await call("PATCH", `/issues/comments/${first.id}`, { body });
 		for (const old of body ? more : [first, ...more].filter(Boolean)) {
@@ -182,9 +191,18 @@ export async function keepCurrent({ gh, git, repo, prefixes, pushes = true, prod
 			await retrying(() => gh.request("DELETE", `/repos/${repo}/issues/comments/${old.id}`, { accept: "application/vnd.github.raw+json" })).catch(unless(404));
 		}
 	};
+	/** Whether somebody pushed or closed it since it was looked at. What was found then says nothing any more. */
+	const moved = async (pr) => {
+		const now = await call("GET", `/pulls/${pr.number}`);
+		if (now.state === "open" && now.head.sha === pr.sha) return false;
+		done.waiting++;
+		say(pr, "changed in the meantime. The next run looks at it.");
+		return true;
+	};
 	const flag = async (pr, files) => {
+		if (await moved(pr)) return;
 		done.conflict++;
-		say(pr, `conflicts with ${pr.base}${files.length > 0 ? ` in ${files.length} file(s)` : ""}.`);
+		say(pr, `conflicts with ${pr.base}${files.length > 0 ? ` in ${files.length} file(s)` : ", and no file is named"}.`);
 		// The comment first: whoever sees the label finds it.
 		await settle(pr, CONFLICT, conflictComment(pr.base, files));
 		if (pr.labelled) return;
@@ -206,11 +224,7 @@ export async function keepCurrent({ gh, git, repo, prefixes, pushes = true, prod
 			// 422 for a conflict, for a branch that moved or is current, and for one that it may not push to.
 			if (error?.status !== 422) throw error;
 		}
-		const now = await call("GET", `/pulls/${pr.number}`);
-		if (now.state === "open" && now.head.sha === pr.sha) return "refused";
-		done.waiting++;
-		say(pr, "changed in the meantime. The next run looks at it.");
-		return "moved";
+		return (await moved(pr)) ? "moved" : "refused";
 	};
 	/** Without git, only GitHub knows whether the two conflict, and it works that out in the background. */
 	const updateBlind = async (pr) => {
@@ -231,12 +245,12 @@ export async function keepCurrent({ gh, git, repo, prefixes, pushes = true, prod
 	for (const pr of prs) {
 		try {
 			if (!able) {
-				if (pushes && !pr.draft) await updateBlind(pr);
+				if (!pr.draft && may(pr)) await updateBlind(pr);
 				continue;
 			}
-			const { head, behind, files, merged } = git.look(pr);
+			const { head, behind, conflict, files, merged } = git.look(pr);
 			Object.assign(pr, { sha: head, looked: true, merged });
-			if (files.length > 0) {
+			if (conflict) {
 				await flag(pr, files);
 				continue;
 			}
@@ -244,7 +258,7 @@ export async function keepCurrent({ gh, git, repo, prefixes, pushes = true, prod
 			if (!behind) {
 				done.current++;
 				say(pr, "up to date.");
-			} else if (!pushes || pr.draft) {
+			} else if (pr.draft || !may(pr)) {
 				done.waiting++;
 				say(pr, `behind ${pr.base}, and merges cleanly. ${pr.draft ? "A draft is not updated." : `Updated after the next push to ${pr.base}.`}`);
 			} else if ((await update(pr)) === "refused") {
@@ -262,15 +276,15 @@ export async function keepCurrent({ gh, git, repo, prefixes, pushes = true, prod
 	const ready = prs.filter((p) => !p.draft && p.merged).sort((a, b) => b.number - a.number);
 	const warnings = new Map(prs.map((p) => [p, []]));
 	for (const [i, a] of ready.entries()) {
-		for (const b of ready.slice(i + 1).filter((p) => p.base === a.base)) {
+		for (const b of ready.slice(i + 1)) {
 			try {
-				const files = git.conflicts(a.merged, b.merged);
-				if (files.length === 0) continue;
+				const { conflict, files } = git.conflicts(a.merged, b.merged);
+				if (!conflict) continue;
 				for (const p of [a, b]) p.files ??= git.changed(p);
 				const [first, second] = order(a, b);
 				warnings.get(second).push({ first, files });
 				done.collision++;
-				log(`#${second.number} and #${first.number} conflict with each other in ${files.length} file(s): #${first.number} goes first.`);
+				log(`#${second.number} and #${first.number} conflict with each other${files.length > 0 ? ` in ${files.length} file(s)` : ", and no file is named"}: #${first.number} goes first.`);
 			} catch (error) {
 				a.looked = b.looked = false;
 				failed(b, error);
@@ -279,10 +293,19 @@ export async function keepCurrent({ gh, git, repo, prefixes, pushes = true, prod
 	}
 	for (const [pr, found] of warnings) {
 		// Not all could be compared this time: what an earlier run said may still be true.
-		if (found.length === 0 && prs.some((p) => !p.looked && p.base === pr.base)) continue;
+		if (found.length === 0 && prs.some((p) => !p.looked)) continue;
 		await settle(pr, COLLISION, found.length > 0 ? collisionComment(pr.base, pr, found) : "").catch((error) => failed(pr, error));
 	}
 	return done;
+}
+
+/**
+ * The login behind a token. Only a person's token can ask; the App's name comes from the sign-in step. When it stays
+ * unknown the marker alone has to do: comparing with a wrong name would repeat every comment after every push.
+ */
+async function whoAmI(gh, env) {
+	if (env.APP_SLUG) return `${env.APP_SLUG}[bot]`;
+	return (await retry(() => gh.request("GET", "/user")).catch(() => null))?.login ?? "";
 }
 
 async function run(env) {
@@ -294,7 +317,9 @@ async function run(env) {
 	const dir = mkdtempSync(join(env.RUNNER_TEMP || tmpdir(), "keep-prs-current-"));
 	try {
 		const git = gitOf({ url: `${env.GITHUB_SERVER_URL || "https://github.com"}/${repo}.git`, token: env.GH_TOKEN, dir });
-		const done = await keepCurrent({ gh: github(env), git, repo, prefixes: env.PREFIXES ?? "", pushes: env.GITHUB_EVENT_NAME !== "pull_request", production: env.PRODUCTION_BRANCH });
+		const gh = github(env);
+		const may = (pr) => env.GITHUB_EVENT_NAME !== "pull_request" || pr.number === Number(env.READY);
+		const done = await keepCurrent({ gh, git, repo, prefixes: env.PREFIXES ?? "", may, me: () => whoAmI(gh, env), production: env.PRODUCTION_BRANCH });
 		console.log(`keep-prs-current summary: ${Object.entries(done).map(([name, n]) => `${name}=${n}`).join(" ")}`);
 		if (done.failed > 0) process.exitCode = 1;
 	} finally {

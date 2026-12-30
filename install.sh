@@ -93,8 +93,9 @@ Options:
                            streak of the listed workflows and closes it on recovery.
                            Off by default.
   --keep-prs-current       Experimental. Also write cd-keep-prs-current.yml: after each push to
-                           the production branch, merges it into the open pull requests that
-                           git can merge alone, and labels the others needs-merge. No AI.
+                           the production branch, and when a pull request becomes ready, merges
+                           the default branch into what git can merge alone, and labels the
+                           others needs-merge. No AI.
                            Needs the repository's GitHub App (--app-client-id). Off by default.
   --ai-review              Experimental. Set the repository variable CD_REVIEW=true: an AI
                            reviews each pull request after CI, inside cd.yml, and gate

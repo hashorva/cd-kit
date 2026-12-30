@@ -364,28 +364,28 @@ flowchart LR
 
 Merges made with `GITHUB_TOKEN` do not start your `push` workflows on the base branch. Copy `templates/cd-catch-up-event.yml` for event-driven catch-up after Dependabot PR CI, or use `install.sh --catch-up` for hourly `templates/cd-catch-up.yml`.
 
-The opt-in [`keep-prs-current.yml`](#keep-prs-currentyml-experimental) (`install.sh --keep-prs-current`) merges the base branch into open pull requests with git alone, and says so before two of them collide:
+The opt-in [`keep-prs-current.yml`](#keep-prs-currentyml-experimental) (`install.sh --keep-prs-current`) merges the default branch into open pull requests with git alone, and says so before two of them collide:
 
 ```mermaid
 %%{init: {"theme": "base", "themeVariables": {"fontFamily": "ui-sans-serif, system-ui, sans-serif", "lineColor": "#62748e", "primaryTextColor": "#0f172b", "edgeLabelBackground": "#f1f5f9", "clusterBkg": "#f8fafc", "clusterBorder": "#cad5e2", "titleColor": "#314158"}}}%%
 flowchart LR
-  push(["push to the base branch,<br/>or workflow_dispatch"]) --> tok{"GitHub App or<br/>token set?"}
+  push(["push to the default branch,<br/>or workflow_dispatch"]) --> tok{"GitHub App or<br/>token set?"}
   readypr(["a pull request becomes ready,<br/>or gets a commit while it<br/>has the label needs-merge"]) --> tok
   tok -- no --> skipall(["notice, nothing done"])
   tok -- yes --> list
 
   subgraph keep ["keep-prs-current.yml: git only, no AI"]
     direction TB
-    list("list the open pull requests<br/>and fetch their history") --> pick{"same repository, not by Dependabot,<br/>a work branch that starts with<br/>an entry of branch-prefixes?"}
+    list("list the open pull requests<br/>and fetch their history") --> pick{"into the default branch, from<br/>this repository, not by Dependabot,<br/>a work branch in branch-prefixes?"}
     pick -- no --> ignore(["left alone"])
-    pick -- yes --> behind{"behind its base?"}
+    pick -- yes --> behind{"behind?"}
     behind -- no --> clear("take the label and<br/>its comment away")
     behind -- yes --> try{"merges cleanly?<br/>(git merge-tree, in memory)"}
-    try -- yes --> may{"after a push,<br/>and not a draft?"}
+    try -- yes --> may{"not a draft, and after a push<br/>or the one that became ready?"}
     may -- no --> later(["not updated now"])
     may -- yes --> upd("merge commit on its branch,<br/>with the App: CI runs again")
     try -- no --> flag("label needs-merge, and one comment:<br/>the files, and what to do")
-    list --> pairs{"do two that are ready, and fine with<br/>the base, conflict with each other?"}
+    list --> pairs{"do two ready ones, fine with the<br/>default branch, conflict with<br/>each other?"}
     pairs -- yes --> warn("comment on the bigger one:<br/>merge the smaller one first")
     pairs -- no --> gone("remove a warning that is over")
   end
@@ -548,7 +548,7 @@ Then:
 | `--app-key-file <path>` | | the App's private key, stored as the repository secret `CD_APP_PRIVATE_KEY` (never printed) |
 | `--catch-up` | off | also write hourly `cd-catch-up.yml` (see below); event-driven `cd-catch-up-event.yml` is copied from `templates/` |
 | `--notify` | off | also write `cd-notify.yml` (see below) |
-| `--keep-prs-current` | off | experimental: also write `cd-keep-prs-current.yml`, which merges the production branch into open pull requests without AI and flags the ones that conflict (see [`keep-prs-current.yml`](#keep-prs-currentyml-experimental)) |
+| `--keep-prs-current` | off | experimental: also write `cd-keep-prs-current.yml`, which merges the default branch into open pull requests without AI and flags the ones that conflict (see [`keep-prs-current.yml`](#keep-prs-currentyml-experimental)) |
 | `--ai-review` | off | experimental: set `CD_REVIEW=true`, so pull requests go through the AI review loop after CI and `gate` requires a pass (see [`ai-review.yml`](#ai-reviewyml-experimental)) |
 | `--fixer` | off | experimental: also write `cd-fixer.yml` and set `CD_FIXER=true`, so an AI repairs red Dependabot pull requests (see [`ai-fixer.yml`](#ai-fixeryml-experimental)) |
 | `--flags` | off | experimental: also write `cd-flags.yml`, the code that reads a flag (`cd-kit/features.ts`) and a guide for AI agents (`.agents/skills/cd-kit-flags`), and set `CD_FLAGS=true`, so features are tested in production behind a flag and released on one page (see [`flags.yml`](#flagsyml-experimental)) |
@@ -795,29 +795,31 @@ Copy `templates/dependabot-auto-merge.yml` into your repository (it is not insta
 
 ### `keep-prs-current.yml` (experimental)
 
-Most pull requests that fall behind the base branch still merge cleanly, and nobody should pay an AI for those. This workflow brings them up to date with git alone. No AI runs in it, and none of its comments calls one.
+Most pull requests that fall behind the default branch still merge cleanly, and nobody should pay an AI for those. This workflow brings them up to date with git alone. No AI runs in it, and none of its comments calls one.
 
-**After each push to the base branch**, for every open pull request:
+**After each push to the default branch**, for every open pull request into it:
 
-- **It merges cleanly:** GitHub adds a merge commit to its branch, never a rebase or a force-push. The commit is made with the repository's GitHub App, because what `GITHUB_TOKEN` pushes starts no CI. The change itself stays the same, so an [AI review](#ai-reviewyml-experimental) that passed almost always still counts. It is paid for again when the base branch changed lines right next to the change, or when the change has a file that GitHub shows no patch for (binary, very large, or only renamed).
-- **It conflicts:** it gets the label `needs-merge` and one comment with the files and a fixed instruction for whoever owns it: *Merge origin/main into this branch (no rebase, no force-push), keep both sides' changes, run the tests, change nothing else.* The label and the comment go away with the commit that solves it.
+- **It merges cleanly:** GitHub adds a merge commit to its branch, never a rebase or a force-push. The commit is made with the repository's GitHub App, because what `GITHUB_TOKEN` pushes starts no CI. The change itself stays the same, so an [AI review](#ai-reviewyml-experimental) that passed almost always still counts. It is paid for again when the default branch changed lines right next to the change, or when the change has a file that GitHub shows no patch for (binary, very large, or only renamed).
+- **It conflicts:** it gets the label `needs-merge` and one comment with the files and a fixed instruction for whoever owns it: *Merge origin/main into this branch (no rebase, no force-push), keep both sides' changes, run the tests, change nothing else.* The label and the comment go away with the commit that solves it. For a few conflicts git names no file, for example when one side split a folder in two. The comment then says so.
 - **It is a draft:** it is told about a conflict and never updated. Somebody still works on it, and a commit in between would make their next push fail.
 
-**When a pull request becomes ready to merge**, and after each push, it also looks for two ready pull requests that conflict with each other. The bigger one gets a comment that names the smaller one to merge first, and the files. Files in common are not enough for that, because most pairs that share a file merge well, so the two are really merged, in memory (`git merge-tree`). The comment is removed when the collision is over.
+**When a pull request becomes ready to merge** and has fallen behind, it is updated in the same way, and no other one is. A new commit on it is no reason for an update: its author may be about to push again.
 
-GitHub starts no workflow for a pull request while it conflicts with its base, so a conflict that is there from the start is found after the next push to the base branch.
+**Then, and after each push,** it also looks for two ready pull requests that conflict with each other. The bigger one gets a comment that names the smaller one to merge first, and the files. Files in common are not enough for that, because most pairs that share a file merge well, so the two are really merged, in memory (`git merge-tree`). The comment is removed when the collision is over.
 
-Left alone are pull requests from forks, by Dependabot (it updates its own), from `cd-kit/update`, and from the default or the production branch, because an update would be a push to it. Any other branch counts as a work branch, also a long-lived one.
+GitHub starts no workflow for a pull request while it conflicts with its base, so a conflict that is there from the start is found after the next push to the default branch.
+
+Left alone are pull requests into any other branch than the default one (such as one stacked on another), from forks, by Dependabot (it updates its own), from `cd-kit/update`, and from the production branch, because an update would be a push to it. Any other branch counts as a work branch, also a long-lived one. Of the comments it changes and removes only its own.
 
 `install.sh --keep-prs-current` writes the caller, `cd-keep-prs-current.yml`, which takes every branch name. It runs on `CD_RUNS_ON` in a private repository and signs in with the repository's GitHub App (`CD_APP_CLIENT_ID`, `CD_APP_PRIVATE_KEY`), which also needs Issues write here. `cd-kit-update.yml` keeps it current like the other files. To add it to a repository that already has cd-kit, run the installer with `--update --keep-prs-current`.
 
-**What it costs:** ten to twenty seconds after a push and each time a pull request becomes ready, with up to a few dozen open ones. A commit on a pull request starts nothing, except while it has the label `needs-merge`. Every update starts that pull request's CI again. So after a merge, the other ready pull requests cannot be merged until their checks are green again, and many open pull requests with many merges add up. Small pull requests that are merged within a day (ch. 4, "Frequent Integration") keep both this and the conflicts low.
+**What it costs:** ten to twenty seconds after a push and each time a pull request becomes ready, with up to a few dozen open ones. A commit on a pull request starts nothing, except while it has the label `needs-merge`. Every update starts that pull request's CI again. So one that is behind when it becomes ready runs CI once more before it can be merged. After a merge, the other ready pull requests cannot be merged until their checks are green again, and many open pull requests with many merges add up. Small pull requests that are merged within a day (ch. 4, "Frequent Integration") keep both this and the conflicts low.
 
 **Not in the book:** it asks for short-lived branches, and one of its teams uses a merge queue (case study: Maze). GitHub has a [merge queue](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue) for public repositories of an organization, and for private ones only on Enterprise Cloud. Use it instead where you can. It has to run in real repositories for two weeks without one wrong label before it becomes a default.
 
 **Left out on purpose:** `git rerere` replays earlier solutions, but a conflict that a merge commit solved does not come back, so there is nothing to replay. Lockfiles are treated like any other file.
 
-**With an older git** (before 2.38, such as on Ubuntu 22.04) GitHub alone updates the ready pull requests, as in earlier releases. A conflict is then flagged without its files, its label goes at the next push, and nothing warns before two collide.
+**With an older git** (before 2.38, such as on Ubuntu 22.04) GitHub alone updates the ready pull requests, as in earlier releases. A conflict is then flagged without its files, its label goes at the next push to the default branch, and nothing warns before two collide.
 
 | Input | Default | |
 | --- | --- | --- |

@@ -126,7 +126,7 @@ The book's point that only a person can judge requirement fit stays true, which 
 
 **Next pieces**
 - **Auto-merge (built, experimental).** With `CD_REVIEW_AUTO_MERGE=true`, a passing review turns auto-merge on for a non-critical pull request, with the repository's App, so the merge deploys. This is part of the review loop.
-- **Open pull requests stay current (built, experimental). Our addition:** after each merge, [`keep-prs-current.yml`](../README.md#keep-prs-currentyml-experimental) merges the main branch into every ready pull request that git can merge alone, and flags only real conflicts. Before a merge it names two ready pull requests that conflict with each other, and which to merge first. It is git and no AI, because an agent should be paid only for a conflict that needs one. A merge queue does more, but GitHub offers it for private repositories only on Enterprise Cloud.
+- **Open pull requests stay current (built, experimental). Our addition:** after each merge, and when a pull request becomes ready, [`keep-prs-current.yml`](../README.md#keep-prs-currentyml-experimental) merges the main branch into the ready ones that git can merge alone, and flags only real conflicts. Before a merge it names two ready pull requests that conflict with each other, and which to merge first. It is git and no AI, because an agent should be paid only for a conflict that needs one. A merge queue does more, but GitHub offers it for private repositories only on Enterprise Cloud.
 - **Our addition:** an on-call agent (stage 6) does the watching at night. An optional merge window (experimental) holds auto-merge outside core hours for repositories that want it.
 
 ## 6. Deploy 🟡

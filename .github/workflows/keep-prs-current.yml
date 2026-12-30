@@ -1,18 +1,18 @@
-# Reusable "keep PRs current": bring open pull requests up to date with their
-# base branch with git alone. No AI runs, and no comment calls one.
+# Reusable "keep PRs current": bring open pull requests up to date with the
+# default branch with git alone. No AI runs, and no comment calls one.
 #
-#   behind base, merges cleanly -> a merge commit on the branch (no rebase, no force-push)
-#   behind base, conflicts      -> label `needs-merge`, and one comment with the files
+#   behind, merges cleanly      -> a merge commit on the branch (no rebase, no force-push)
+#   behind, conflicts           -> label `needs-merge`, and one comment with the files
 #   not in conflict any more    -> the label and the comment go
 #   two ready ones that conflict with each other -> a comment on the bigger one
-#   forks, Dependabot, cd-kit/update, the default and the production branch, and
-#   branches outside branch-prefixes -> left alone
+#   into another branch than the default one, from forks, by Dependabot, from
+#   cd-kit/update, the production branch or outside branch-prefixes -> left alone
 #   drafts                      -> never updated, only told about a conflict
 #
 # Call it from a caller that runs `on: push` to the base branch (plus
 # `workflow_dispatch`): `install.sh --keep-prs-current` writes the standard one,
 # which also starts it when a pull request becomes ready to merge. On an event of
-# a pull request it does all of this except the updates.
+# a pull request it updates only that one, and only when it became ready.
 #
 # It signs in as a GitHub App (input `app-client-id`, secret `APP_PRIVATE_KEY`)
 # with Contents, Pull requests, Workflows and Issues write. With GITHUB_TOKEN an
@@ -37,8 +37,8 @@ on:
         default: '"ubuntu-latest"'
       production-branch:
         description: >-
-          The branch that deploys. A pull request from it is left alone, like one from the
-          default branch. Empty takes the branch whose push started the caller.
+          The branch that deploys. A pull request from it is left alone,
+          because an update would be a push to it. Empty takes the branch whose push started the caller.
         type: string
         default: ""
       app-client-id:
@@ -63,12 +63,12 @@ on:
 # public script, which needs no permission.
 permissions: {}
 
-# A newer push makes the run of an older one pointless. Events of pull requests have
-# a queue of their own, so they never stop the updates after a push. Each of their
-# runs looks at every pull request, so nothing is lost when one waiting there is
-# replaced by a newer one.
+# A newer push makes the run of an older one pointless. Each pull request has a queue of
+# its own: GitHub cancels a run that waits when a newer one joins its queue, and no pull
+# request may cancel the run of another one. Two runs at once do no harm: an update needs
+# the commit that was looked at, and the next run removes a comment that was made twice.
 concurrency:
-  group: keep-prs-current-${{ github.repository }}-${{ github.event_name == 'pull_request' && 'ready' || 'push' }}
+  group: keep-prs-current-${{ github.repository }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name != 'pull_request' }}
 
 jobs:
@@ -106,5 +106,8 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app.outputs.token || secrets.token }}
           PREFIXES: ${{ inputs.branch-prefixes }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+          # A new commit is no reason to push on top of it: its author may be about to push again.
+          READY: ${{ github.event.action != 'synchronize' && github.event.pull_request.number || '' }}
           PRODUCTION_BRANCH: ${{ inputs.production-branch || github.event_name == 'push' && github.ref_name || '' }}
         run: node .cd-kit/scripts/keep-prs-current.mjs run

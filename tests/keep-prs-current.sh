@@ -24,7 +24,9 @@ steps = flow["jobs"]["update"]["steps"]
 assert steps[0]["if"] == "inputs.app-client-id != ''"
 assert steps[-1]["env"]["GH_TOKEN"] == "${{ steps.app.outputs.token || secrets.token }}", "never GITHUB_TOKEN: its pushes start no CI"
 assert steps[1]["with"]["persist-credentials"] is False
-assert flow["concurrency"]["group"].endswith("-${{ github.event_name == 'pull_request' && 'ready' || 'push' }}"), "an event of a pull request must not stop the updates after a push"
+assert flow["concurrency"]["group"].endswith("-${{ github.event.pull_request.number || github.ref }}"), "no pull request may cancel the run of another one, or the updates after a push"
+assert steps[-1]["env"]["READY"] == "${{ github.event.action != 'synchronize' && github.event.pull_request.number || '' }}", "a new commit is no reason to push on top of it"
+assert steps[-1]["env"]["APP_SLUG"] == "${{ steps.app.outputs.app-slug }}"
 assert flow["concurrency"]["cancel-in-progress"] == "${{ github.event_name != 'pull_request' }}"
 print("ok   - workflow contract")
 

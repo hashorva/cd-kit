@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { COLLISION, CONFLICT, collisionComment, conflictComment, gitOf, keepCurrent, LABEL, order, select, wanted } from "./keep-prs-current.mjs";
@@ -11,6 +11,9 @@ import { COLLISION, CONFLICT, collisionComment, conflictComment, gitOf, keepCurr
 const SCRIPT = fileURLToPath(new URL("./keep-prs-current.mjs", import.meta.url));
 /** Without the git settings of the machine that runs the tests. */
 const ENV = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_COUNT: "0", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" };
+/** Who writes the comments of a run, and somebody else. */
+const BOT = { login: "kit[bot]" };
+const PERSON = { login: "someone" };
 const temporary = [];
 after(() => temporary.forEach((dir) => rmSync(dir, { recursive: true, force: true })));
 
@@ -28,7 +31,10 @@ async function world() {
 	git(work, "remote", "add", "origin", bare);
 	const commit = (branch, files) => {
 		git(work, "checkout", "-q", "-B", branch);
-		for (const [name, text] of Object.entries(files)) writeFileSync(join(work, name), text);
+		for (const [name, text] of Object.entries(files)) {
+			mkdirSync(dirname(join(work, name)), { recursive: true });
+			writeFileSync(join(work, name), text);
+		}
 		git(work, "add", "-A");
 		git(work, "commit", "-qm", `change ${Object.keys(files)}`);
 		git(work, "push", "-q", "-f", "origin", branch);
@@ -43,7 +49,7 @@ async function world() {
 	const clean = (n) => spawnSync("git", ["-C", bare, "merge-tree", "--write-tree", at(n).base.ref, sha(n)]).status === 0;
 	const open = (number, head, { draft = false, base = "main", labels = [], repo = "o/r", user = "someone" } = {}) => {
 		git(bare, "update-ref", `refs/pull/${number}/head`, `refs/heads/${head}`);
-		pulls.push({ number, state: "open", draft, user: { login: user }, labels: labels.map((name) => ({ name })), head: { ref: head, sha: sha(number), repo: repo && { full_name: repo, default_branch: "main" } }, base: { ref: base, repo: { full_name: "o/r" } } });
+		pulls.push({ number, state: "open", draft, user: { login: user }, labels: labels.map((name) => ({ name })), head: { ref: head, sha: sha(number), repo: repo && { full_name: repo, default_branch: "main" } }, base: { ref: base, repo: { full_name: "o/r", default_branch: "main" } } });
 		comments.set(number, []);
 	};
 	const server = createServer(async (request, response) => {
@@ -57,11 +63,12 @@ async function world() {
 		const forced = answers[key]?.shift();
 		if (forced) return say(forced, { message: "forced" });
 		const n = Number(path.match(/^\/(?:pulls|issues)\/(\d+)/)?.[1]);
+		if (key === "GET /user") return answers.user ? say(200, answers.user) : say(403, { message: "Resource not accessible by integration" });
 		if (key === "GET /pulls") return say(200, pulls.filter((p) => p.state === "open"));
-		if (key === `GET /pulls/${n}`) return say(200, { ...at(n), mergeable: answers.mergeable?.length ? answers.mergeable.shift() : clean(n) });
+		if (key === `GET /pulls/${n}`) return say(200, { ...at(n), ...answers.now?.[n], mergeable: answers.mergeable?.length ? answers.mergeable.shift() : clean(n) });
 		if (key === `GET /issues/${n}/comments`) return say(200, comments.get(n));
 		if (key === `POST /issues/${n}/comments`) {
-			comments.get(n).push({ id: ++ids, body: body.body });
+			comments.get(n).push({ id: ++ids, body: body.body, user: answers.user ?? BOT });
 			return say(201, {});
 		}
 		if (key === `POST /issues/${n}/labels`) {
@@ -103,7 +110,7 @@ async function world() {
 			calls.length = 0;
 			let out = "";
 			const child = spawn(process.execPath, [SCRIPT, "run"], {
-				env: { ...ENV, GH_TOKEN: "x", GITHUB_REPOSITORY: "o/r", GITHUB_API_URL: `http://127.0.0.1:${server.address().port}`, GITHUB_SERVER_URL: `file://${top}`, RUNNER_TEMP: top, PREFIXES: "*", GITHUB_EVENT_NAME: "push", PRODUCTION_BRANCH: "main", ...env },
+				env: { ...ENV, GH_TOKEN: "x", GITHUB_REPOSITORY: "o/r", GITHUB_API_URL: `http://127.0.0.1:${server.address().port}`, GITHUB_SERVER_URL: `file://${top}`, RUNNER_TEMP: top, PREFIXES: "*", GITHUB_EVENT_NAME: "push", PRODUCTION_BRANCH: "main", APP_SLUG: "kit", ...env },
 			});
 			child.stdout.on("data", (d) => (out += d));
 			child.stderr.on("data", (d) => (out += d));
@@ -117,7 +124,7 @@ async function world() {
 		git(work, "checkout", "-q", start);
 		commit(branch, files);
 	};
-	return { at, answers, bare, commit, comments, from, git, labels, lines, open, pulls, run, said, sha };
+	return { at, answers, bare, commit, comments, from, git, labels, lines, open, pulls, run, said, sha, work };
 }
 
 test("a branch name is wanted by its start, and * is every branch", () => {
@@ -128,16 +135,17 @@ test("a branch name is wanted by its start, and * is every branch", () => {
 	assert.ok(!wanted("feat/x", " , "));
 });
 
-test("forks, Dependabot, cd-kit's own update branch, the default and the production branch are left alone", () => {
-	const pull = (number, ref, more = {}) => ({ number, draft: false, labels: [], user: { login: "someone" }, head: { ref, sha: "s", repo: { full_name: "o/r", default_branch: "main" } }, base: { ref: "main", repo: { full_name: "o/r" } }, ...more });
+test("forks, Dependabot, cd-kit's own update branch, the production branch and stacked ones are left alone", () => {
+	const pull = (number, ref, more = {}) => ({ number, draft: false, labels: [], user: { login: "someone" }, head: { ref, sha: "s", repo: { full_name: "o/r", default_branch: "main" } }, base: { ref: "main", repo: { full_name: "o/r", default_branch: "main" } }, ...more });
 	const pulls = [
 		pull(1, "feat/a"),
 		pull(2, "feat/b", { head: { ref: "feat/b", sha: "s", repo: { full_name: "other/r" } } }),
 		pull(3, "feat/c", { head: { ref: "feat/c", sha: "s", repo: null } }),
 		pull(4, "dependabot/npm/x", { user: { login: "dependabot[bot]" } }),
 		pull(5, "cd-kit/update"),
-		pull(6, "main", { base: { ref: "production", repo: { full_name: "o/r" } } }),
+		pull(6, "main", { base: { ref: "production", repo: { full_name: "o/r", default_branch: "main" } } }),
 		pull(7, "production"),
+		pull(8, "feat/on-top-of-a", { base: { ref: "feat/a", repo: { full_name: "o/r", default_branch: "main" } } }),
 	];
 	assert.deepEqual(select(pulls, "*", "production").map((p) => p.number), [1]);
 	assert.deepEqual(select(pulls, "*").map((p) => p.number), [1, 7]);
@@ -186,6 +194,40 @@ test("behind and clean: one merge commit on top, never a rewrite", async () => {
 	assert.match(again.out, /current=1/);
 });
 
+test("a conflict for which git names no file is one too, against the base and between two", async () => {
+	const w = await world();
+	const numbered = (from) => `${Array.from({ length: 20 }, (_, i) => from + i).join("\n")}\n`;
+	w.from("main", Object.fromEntries([1, 2, 3, 4].map((n) => [`old/f${n}`, numbered(n * 100)])));
+	const start = w.git(w.bare, "rev-parse", "main");
+	const split = (branch) => {
+		w.git(w.work, "checkout", "-q", "-B", branch, start);
+		mkdirSync(join(w.work, "one"));
+		mkdirSync(join(w.work, "two"));
+		w.git(w.work, "mv", "old/f1", "old/f2", "one/");
+		w.git(w.work, "mv", "old/f3", "old/f4", "two/");
+		w.commit(branch, {});
+	};
+	w.from("feat/adds", { "old/new": "new\n" }, start);
+	split("feat/splits");
+	w.open(1, "feat/adds");
+	w.open(2, "feat/splits");
+	// Between two: each is fine with main.
+	const between = await w.run();
+	assert.equal(between.code, 0, between.out);
+	assert.match(between.out, /#2 and #1 conflict with each other, and no file is named: #1 goes first/);
+	assert.deepEqual(w.said(2), [collisionComment("main", { number: 2, files: 8 }, [{ first: { number: 1, files: 1 }, files: [] }])]);
+	assert.match(w.said(2)[0], /the two conflict with each other\. No file is listed for it: `git merge` says/);
+	// Against the base, which has the split now.
+	w.git(w.bare, "update-ref", "refs/heads/main", "refs/heads/feat/splits");
+	w.at(2).state = "closed";
+	const { code, out, calls } = await w.run();
+	assert.equal(code, 0, out);
+	assert.match(out, /#1 \(feat\/adds\): conflicts with main, and no file is named/);
+	assert.ok(!calls.some((c) => c.includes("update-branch")), "never taken for a clean merge");
+	assert.deepEqual([w.said(1), w.labels(1)], [[conflictComment("main", [])], [LABEL]]);
+	assert.match(w.said(1)[0], /^This pull request conflicts with `main`\. No file is listed for it: `git merge` says what it is about\.\n\nMerge origin\/main/);
+});
+
 test("a real conflict: the label, one comment with the files, and nothing the second time", async () => {
 	const w = await world();
 	w.from("feat/one", { "a.txt": w.lines([2, "mine"]), "b.txt": w.lines([4, "mine"]), "c.txt": w.lines([1, "mine"]) });
@@ -219,18 +261,29 @@ test("a label that exists already is not a failure", async () => {
 	assert.deepEqual(w.labels(1), [LABEL]);
 });
 
-test("a draft that merges cleanly is not touched, and an event of a pull request pushes nothing", async () => {
+test("an event of a pull request updates only the one that became ready, and a draft is never touched", async () => {
 	const w = await world();
 	w.from("feat/one", { "a.txt": w.lines([2, "mine"]) });
 	w.from("feat/two", { "b.txt": w.lines([2, "mine"]) });
+	w.from("feat/three", { "b.txt": w.lines([25, "mine"]) });
 	w.open(1, "feat/one", { draft: true });
 	w.open(2, "feat/two");
+	w.open(3, "feat/three");
 	w.from("main", { "c.txt": w.lines([2, "theirs"]) });
-	const { out, calls } = await w.run({ GITHUB_EVENT_NAME: "pull_request" });
-	assert.deepEqual(calls, []);
-	assert.match(out, /#1 \(feat\/one\): behind main, and merges cleanly\. A draft is not updated/);
-	assert.match(out, /#2 \(feat\/two\): behind main, and merges cleanly\. Updated after the next push to main/);
-	assert.deepEqual((await w.run()).calls.map((c) => c.split(" ")[1]), ["/pulls/2/update-branch"]);
+	const event = { GITHUB_EVENT_NAME: "pull_request" };
+	// A commit on one that has the label: the workflow names nobody as ready.
+	const commit = await w.run({ ...event, READY: "" });
+	assert.deepEqual(commit.calls, []);
+	assert.match(commit.out, /#1 \(feat\/one\): behind main, and merges cleanly\. A draft is not updated/);
+	assert.match(commit.out, /#2 \(feat\/two\): behind main, and merges cleanly\. Updated after the next push to main/);
+	// It went back to draft before the run started.
+	assert.deepEqual((await w.run({ ...event, READY: "1" })).calls, []);
+	const before = w.sha(2);
+	const { code, out, calls } = await w.run({ ...event, READY: "2" });
+	assert.equal(code, 0, out);
+	assert.deepEqual(calls, [`PUT /pulls/2/update-branch {"expected_head_sha":"${before}"}`]);
+	assert.match(out, /updated=1 conflict=0 current=0 waiting=2 /);
+	assert.deepEqual((await w.run()).calls.map((c) => c.split(" ")[1]), ["/pulls/3/update-branch"], "a push updates the others");
 });
 
 test("two ready pull requests that conflict with each other: the bigger one is told, before any merge", async () => {
@@ -261,13 +314,45 @@ test("a warning is rewritten when it changes, and one is enough", async () => {
 	w.from("feat/big", { "a.txt": w.lines([2, "big"]), "b.txt": w.lines([3, "big"]) });
 	w.open(1, "feat/small");
 	w.open(2, "feat/big");
-	w.comments.get(2).push({ id: 1, body: "Something else" }, { id: 2, body: `old\n${COLLISION}` }, { id: 3, body: `older\n${COLLISION}\n` });
+	w.comments.get(2).push({ id: 1, body: "Something else", user: BOT }, { id: 2, body: `old\n${COLLISION}`, user: BOT }, { id: 3, body: `older\n${COLLISION}\n`, user: BOT });
 	const { calls } = await w.run();
 	assert.deepEqual(calls.map((c) => c.split(" ").slice(0, 2).join(" ")), ["PATCH /issues/comments/2", "DELETE /issues/comments/3"]);
 	assert.equal(w.said(2).length, 2);
 });
 
-test("a draft is no collision, and neither are two different base branches", async () => {
+test("a comment of somebody else that ends with the marker is never touched", async () => {
+	const conflict = async () => {
+		const w = await world();
+		w.from("feat/one", { "a.txt": w.lines([2, "mine"]) });
+		w.open(1, "feat/one");
+		w.from("main", { "a.txt": w.lines([2, "theirs"]) });
+		w.comments.get(1).push({ id: 1, body: `> This pull request conflicts\n${CONFLICT}`, user: PERSON });
+		return w;
+	};
+	const solve = (w) => {
+		w.git(w.bare, "update-ref", "refs/heads/feat/one", "refs/heads/main");
+		w.git(w.bare, "update-ref", "refs/pull/1/head", "refs/heads/main");
+	};
+	const writes = (calls) => calls.filter((c) => c.includes("comments")).map((c) => c.split(" ").slice(0, 2).join(" "));
+	const app = await conflict();
+	assert.deepEqual(writes((await app.run()).calls), ["POST /issues/1/comments"]);
+	assert.deepEqual(writes((await app.run()).calls), []);
+	solve(app);
+	assert.deepEqual(writes((await app.run()).calls), ["DELETE /issues/comments/101"]);
+	assert.deepEqual(app.comments.get(1).map((c) => c.id), [1]);
+	// A person's token, whose login GitHub tells.
+	const pat = await conflict();
+	pat.answers.user = { login: "Owner" };
+	await pat.run({ APP_SLUG: "" });
+	assert.deepEqual(writes((await pat.run({ APP_SLUG: "" })).calls), []);
+	assert.deepEqual(pat.comments.get(1).map((c) => c.user.login), ["someone", "Owner"]);
+	// Another token, which may not ask whose it is: the marker alone, and never the same comment twice.
+	const unknown = await conflict();
+	assert.deepEqual(writes((await unknown.run({ APP_SLUG: "" })).calls), ["PATCH /issues/comments/1"]);
+	assert.deepEqual(writes((await unknown.run({ APP_SLUG: "" })).calls), []);
+});
+
+test("a draft is no collision, and one into another branch is left alone", async () => {
 	const w = await world();
 	w.from("next", { "z.txt": "z" });
 	w.from("feat/one", { "a.txt": w.lines([2, "one"]) });
@@ -276,9 +361,11 @@ test("a draft is no collision, and neither are two different base branches", asy
 	w.open(1, "feat/one");
 	w.open(2, "feat/two", { draft: true });
 	w.open(3, "feat/three", { base: "next" });
-	const { out } = await w.run();
+	w.from("next", { "a.txt": w.lines([2, "next"]) }, "next");
+	const { out, calls } = await w.run();
 	assert.match(out, /collision=0 failed=0/);
-	assert.deepEqual([1, 2, 3].flatMap(w.said), []);
+	assert.doesNotMatch(out, /#3/);
+	assert.deepEqual(calls, []);
 });
 
 test("somebody pushes in between: no label, and the next run looks again", async () => {
@@ -292,6 +379,24 @@ test("somebody pushes in between: no label, and the next run looks again", async
 	assert.equal(code, 0);
 	assert.match(out, /changed in the meantime/);
 	assert.deepEqual([w.said(1), w.labels(1)], [[], []]);
+});
+
+test("somebody solves the conflict or closes it while the run looks: no label and no comment", async () => {
+	const w = await world();
+	w.from("feat/one", { "a.txt": w.lines([2, "mine"]) });
+	w.from("feat/two", { "a.txt": w.lines([2, "other"]) });
+	w.open(1, "feat/one");
+	w.from("feat/three", { "a.txt": w.lines([2, "third"]) });
+	w.open(2, "feat/two");
+	w.open(3, "feat/three");
+	w.from("main", { "a.txt": w.lines([2, "theirs"]) });
+	w.answers.now = { 1: { head: { sha: "f".repeat(40) } }, 3: { state: "closed" } };
+	const { code, out, calls } = await w.run();
+	assert.equal(code, 0, out);
+	assert.match(out, /#1 \(feat\/one\): changed in the meantime/);
+	assert.match(out, /conflict=1 .*waiting=2 /);
+	assert.deepEqual([1, 2, 3].map(w.labels), [[], [LABEL], []]);
+	assert.ok(!calls.some((c) => /\/issues\/[13]\//.test(c)));
 });
 
 test("GitHub refuses what git can merge: a warning, and never the label or a comment", async () => {
@@ -381,7 +486,7 @@ test("two runs at once can say it twice, and the next one leaves one comment", a
 	w.open(1, "feat/one");
 	w.from("main", { "a.txt": w.lines([2, "theirs"]) });
 	await w.run();
-	w.comments.get(1).push({ id: 7, body: w.said(1)[0] });
+	w.comments.get(1).push({ id: 7, body: w.said(1)[0], user: BOT });
 	assert.deepEqual((await w.run()).calls, ["DELETE /issues/comments/7"]);
 	assert.equal(w.said(1).length, 1);
 });
@@ -416,7 +521,7 @@ test("when git cannot try the merge, that is an error and never a clean merge", 
 	const w = await world();
 	const git = gitOf({ url: `file://${w.bare}`, token: "", dir: w.bare });
 	assert.throws(() => git.conflicts("main", "no-such-commit"), /git merge-tree: .*not something we can merge/);
-	assert.deepEqual(git.conflicts("main", "main"), []);
+	assert.equal(git.conflicts("main", "main").conflict, false);
 });
 
 test("an older git: GitHub alone updates the ready ones, as in earlier releases", async () => {
@@ -443,7 +548,8 @@ test("an older git: GitHub alone updates the ready ones, as in earlier releases"
 	const again = await w.run(old);
 	assert.equal(again.code, 0);
 	assert.deepEqual(again.calls.filter((c) => !c.startsWith("PUT ")), []);
-	assert.deepEqual((await w.run({ ...old, GITHUB_EVENT_NAME: "pull_request" })).calls, []);
+	assert.deepEqual((await w.run({ ...old, GITHUB_EVENT_NAME: "pull_request", READY: "" })).calls, []);
+	assert.deepEqual((await w.run({ ...old, GITHUB_EVENT_NAME: "pull_request", READY: "1" })).calls.map((c) => c.split(" ")[1]), ["/pulls/1/update-branch"]);
 	// GitHub works out in the background whether the two conflict. It is asked again, and until it knows nothing changes.
 	w.answers.mergeable = [null, null, null]; // the first answer only says that nobody pushed
 	const patient = await w.run(old);
@@ -457,7 +563,7 @@ test("an older git: GitHub alone updates the ready ones, as in earlier releases"
 });
 
 test("when one could not be looked at, what an earlier run said about any of them stays", async () => {
-	const pull = (number) => ({ number, draft: false, labels: [], user: { login: "someone" }, head: { ref: `feat/${number}`, sha: "s", repo: { full_name: "o/r", default_branch: "main" } }, base: { ref: "main", repo: { full_name: "o/r" } } });
+	const pull = (number) => ({ number, draft: false, labels: [], user: { login: "someone" }, head: { ref: `feat/${number}`, sha: "s", repo: { full_name: "o/r", default_branch: "main" } }, base: { ref: "main", repo: { full_name: "o/r", default_branch: "main" } } });
 	const writes = [];
 	const gh = {
 		list: async (path) => (path.includes("/comments") ? [{ id: 5, body: `Merge #1 before this pull request\n${COLLISION}` }] : [pull(1), pull(2)]),
@@ -465,16 +571,11 @@ test("when one could not be looked at, what an earlier run said about any of the
 	};
 	const look = ({ number }) => {
 		if (number === 2) throw new Error("could not fetch a file");
-		return { head: "s", behind: false, files: [], merged: "s" };
+		return { head: "s", behind: false, conflict: false, files: [], merged: "s" };
 	};
 	const done = await keepCurrent({ gh, git: { able: () => true, fetch() {}, look }, repo: "o/r", prefixes: "*", log() {} });
 	assert.equal(done.failed, 1);
 	assert.deepEqual(writes, []);
-	// Another base branch has nothing to do with it.
-	const other = { ...pull(3), base: { ref: "next", repo: { full_name: "o/r" } } };
-	const list = gh.list;
-	await keepCurrent({ gh: { ...gh, list: async (path) => (path.includes("/comments") ? list(path) : [pull(2), other]) }, git: { able: () => true, fetch() {}, look }, repo: "o/r", prefixes: "*", log() {} });
-	assert.equal(writes.length, 1);
 });
 
 test("a server error is tried again", async () => {

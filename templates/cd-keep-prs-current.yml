@@ -1,9 +1,10 @@
 # Installed by cd-kit (https://github.com/hashorva/cd-kit) at __CD_KIT_REF__.
 # Identical in every repository: do not edit. After each push to __BRANCH__,
-# merges __BRANCH__ into the open pull requests that are ready, with a merge
-# commit and without AI. One that conflicts gets the label needs-merge and a
-# comment with the files. When a pull request becomes ready, it also says which
-# other one conflicts with it, so that the smaller one can be merged first.
+# merges the default branch into the open pull requests that are ready, with a
+# merge commit and without AI. One that conflicts gets the label needs-merge and
+# a comment with the files. When a pull request becomes ready, it is updated too,
+# and told which other one conflicts with it, so that the smaller one can be
+# merged first.
 #
 # Uses the repository's GitHub App (variable CD_APP_CLIENT_ID, secret
 # CD_APP_PRIVATE_KEY) with Contents, Pull requests, Issues and Workflows write:
@@ -24,7 +25,7 @@ permissions: {}
 
 jobs:
   update:
-    # On a pull request: when it is ready to merge. A new commit starts this only
+    # On a pull request: when it becomes ready to merge. A new commit starts this only
     # while the label needs-merge is there, to take it away; otherwise the job is
     # skipped and uses no runner.
     if: >-
