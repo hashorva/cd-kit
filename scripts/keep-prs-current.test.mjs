@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { COLLISION, CONFLICT, collisionComment, conflictComment, gitOf, LABEL, order, select, wanted } from "./keep-prs-current.mjs";
+import { COLLISION, CONFLICT, collisionComment, conflictComment, gitOf, keepCurrent, LABEL, order, select, wanted } from "./keep-prs-current.mjs";
 
 const SCRIPT = fileURLToPath(new URL("./keep-prs-current.mjs", import.meta.url));
 /** Without the git settings of the machine that runs the tests. */
@@ -446,12 +446,30 @@ test("an older git: GitHub alone updates the ready ones, as in earlier releases"
 	assert.deepEqual((await w.run({ ...old, GITHUB_EVENT_NAME: "pull_request" })).calls, []);
 	// GitHub works out in the background whether the two conflict. It is asked again, and until it knows nothing changes.
 	w.answers.mergeable = [null, null, null]; // the first answer only says that nobody pushed
-	assert.deepEqual((await w.run(old)).calls.filter((c) => !c.startsWith("PUT ")), []);
+	const patient = await w.run(old);
+	assert.deepEqual(patient.calls.filter((c) => !c.startsWith("PUT ")), []);
+	assert.match(patient.out, /#1 .*up to date/);
 	w.at(1).state = "closed";
 	w.answers.mergeable = [null, null, null, null];
 	const unknown = await w.run(old);
 	assert.match(unknown.out, /#2 .*has not worked out yet/);
 	assert.deepEqual([w.said(2).length, w.labels(2)], [1, [LABEL]]);
+});
+
+test("one that could not be looked at keeps what an earlier run said about it", async () => {
+	const pull = (number) => ({ number, draft: false, labels: [], user: { login: "someone" }, head: { ref: `feat/${number}`, sha: "s", repo: { full_name: "o/r", default_branch: "main" } }, base: { ref: "main", repo: { full_name: "o/r" } } });
+	const writes = [];
+	const gh = {
+		list: async (path) => (path.includes("/comments") ? [{ id: 5, body: `Merge #1 before this pull request\n${COLLISION}` }] : [pull(1), pull(2)]),
+		request: async (method, path) => void writes.push(`${method} ${path}`),
+	};
+	const look = ({ number }) => {
+		if (number === 2) throw new Error("could not fetch a file");
+		return { head: "s", behind: false, files: [], merged: "s" };
+	};
+	const done = await keepCurrent({ gh, git: { able: () => true, fetch() {}, look }, repo: "o/r", prefixes: "*", log() {} });
+	assert.equal(done.failed, 1);
+	assert.deepEqual(writes, ["DELETE /repos/o/r/issues/comments/5"], "only the one on 1, which is over");
 });
 
 test("a server error is tried again", async () => {
