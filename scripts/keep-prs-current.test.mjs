@@ -456,7 +456,7 @@ test("an older git: GitHub alone updates the ready ones, as in earlier releases"
 	assert.deepEqual([w.said(2).length, w.labels(2)], [1, [LABEL]]);
 });
 
-test("one that could not be looked at keeps what an earlier run said about it", async () => {
+test("when one could not be looked at, what an earlier run said about any of them stays", async () => {
 	const pull = (number) => ({ number, draft: false, labels: [], user: { login: "someone" }, head: { ref: `feat/${number}`, sha: "s", repo: { full_name: "o/r", default_branch: "main" } }, base: { ref: "main", repo: { full_name: "o/r" } } });
 	const writes = [];
 	const gh = {
@@ -469,7 +469,12 @@ test("one that could not be looked at keeps what an earlier run said about it", 
 	};
 	const done = await keepCurrent({ gh, git: { able: () => true, fetch() {}, look }, repo: "o/r", prefixes: "*", log() {} });
 	assert.equal(done.failed, 1);
-	assert.deepEqual(writes, ["DELETE /repos/o/r/issues/comments/5"], "only the one on 1, which is over");
+	assert.deepEqual(writes, []);
+	// Another base branch has nothing to do with it.
+	const other = { ...pull(3), base: { ref: "next", repo: { full_name: "o/r" } } };
+	const list = gh.list;
+	await keepCurrent({ gh: { ...gh, list: async (path) => (path.includes("/comments") ? list(path) : [pull(2), other]) }, git: { able: () => true, fetch() {}, look }, repo: "o/r", prefixes: "*", log() {} });
+	assert.equal(writes.length, 1);
 });
 
 test("a server error is tried again", async () => {

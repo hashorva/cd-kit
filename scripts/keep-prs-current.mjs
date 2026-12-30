@@ -278,8 +278,8 @@ export async function keepCurrent({ gh, git, repo, prefixes, pushes = true, prod
 		}
 	}
 	for (const [pr, found] of warnings) {
-		// Not compared this time: what an earlier run said may still be true.
-		if (!pr.looked) continue;
+		// Not all could be compared this time: what an earlier run said may still be true.
+		if (found.length === 0 && prs.some((p) => !p.looked && p.base === pr.base)) continue;
 		await settle(pr, COLLISION, found.length > 0 ? collisionComment(pr.base, pr, found) : "").catch((error) => failed(pr, error));
 	}
 	return done;
