@@ -92,9 +92,10 @@ Options:
   --notify                 Also write cd-notify.yml: opens one ci-red issue per failure
                            streak of the listed workflows and closes it on recovery.
                            Off by default.
-  --keep-prs-current       Also write cd-keep-prs-current.yml: after each push to the
-                           production branch, merges it into open agent pull requests
-                           (cursor/, claude/, codex/). Needs --app-client-id. Off by default.
+  --keep-prs-current       Experimental. Also write cd-keep-prs-current.yml: after each push to
+                           the production branch, merges it into the open pull requests that
+                           git can merge alone, and labels the others needs-merge. No AI.
+                           Needs the repository's GitHub App (--app-client-id). Off by default.
   --ai-review              Experimental. Set the repository variable CD_REVIEW=true: an AI
                            reviews each pull request after CI, inside cd.yml, and gate
                            requires a pass. A blocking review sends the pull request back

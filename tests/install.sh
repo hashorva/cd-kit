@@ -187,6 +187,9 @@ check "keep-prs-current signs in with the repository App only" grep -qF "APP_PRI
 check "keep-prs-current has no placeholders left" not grep -q '__[A-Z_]*__' "$kp"
 check "--update keeps keep-prs-current" bash "$installer" --update --target "$repo"
 check "keep-prs-current still there after --update" test -f "$kp"
+rm "$kp"
+check "--update --keep-prs-current adds it to a repository that has cd-kit" bash "$installer" --update --target "$repo" --keep-prs-current
+check "keep-prs-current looks at every branch" grep -qF 'branch-prefixes: "*"' "$kp"
 
 # In a repository of its own, so that the checks below see the default files only.
 fixer_repo="$repo-fixer"

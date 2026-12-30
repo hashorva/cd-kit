@@ -206,6 +206,16 @@ jobs:
       production-branch: e2e-no-such-branch
       dry-run: true
 
+  # Keeping pull requests current, as a caller that grants no permission: it has to get
+  # cd-kit's script and list the pull requests. The prefix matches none, so it changes nothing.
+  e2e-keep-prs-current:
+    permissions: {}
+    uses: ./.github/workflows/keep-prs-current.yml
+    with:
+      branch-prefixes: e2e-no-such-branch/
+    secrets:
+      token: ${{ secrets.GITHUB_TOKEN }}
+
   # `false` on a pull request. On main, after a merge, it reads the record e2e-record
   # left in the pull request's last run: `true` if main had not moved on.
   e2e-checked:
@@ -262,7 +272,7 @@ jobs:
   # request skips the end-to-end jobs, so a maintainer pushes the branch to this
   # repository to test it.
   gate:
-    needs: [lint, e2e-ci, e2e-deploy, e2e-build-only, e2e-fixer, e2e-flags, e2e-scorecard, e2e-checked, e2e-record]
+    needs: [lint, e2e-ci, e2e-deploy, e2e-build-only, e2e-fixer, e2e-flags, e2e-scorecard, e2e-keep-prs-current, e2e-checked, e2e-record]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

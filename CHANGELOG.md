@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Added (experimental): `keep-prs-current.yml` says when two pull requests that are ready to merge conflict with each other, before either is merged, and which one to merge first. The installed `cd-keep-prs-current.yml` therefore also runs when a pull request becomes ready, about ten seconds each time. A commit starts it only while the pull request has the label `needs-merge`, to take the label away.
+- Changed: the installed `cd-keep-prs-current.yml` looks at every branch (`branch-prefixes: "*"`), not only at `cursor/`, `claude/` and `codex/`. It leaves Dependabot's pull requests and `cd-kit/update` alone. The input keeps its default for callers of their own.
+- Changed: the comment on a conflict lists the files and gives one fixed instruction. A draft that conflicts is told too; before, drafts were skipped. Drafts are still never updated.
+- Fixed: the comment on a conflict no longer mentions an AI agent. The mention started a paid run on every conflict.
+- Fixed: a pull request that changes while `keep-prs-current.yml` looks at it is no longer labelled `needs-merge` by mistake.
+
 ## v0.23.0 (2026-12-29)
 
 - Added (experimental): CI tests the feature that a pull request names in its `Flag:` line with its flag on. The same tests must fail with the flag off, so a test that is always green does not count, and a feature that is not behind its flag is found before the merge. It runs where `package.json` has a `test:flag` script, for that one flag only (README, `ci.yml`). `doctor.mjs` mentions a repository with feature flags and without the script, and the agents' guide says how to write one.

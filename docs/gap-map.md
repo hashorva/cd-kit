@@ -12,9 +12,9 @@ Status: ✅ covered · 🟡 partly, or built and not proven yet · 🔴 missing 
 | 2 | Coding | 🟡 | The rules are prose in each repository; agents drift from prose |
 | 3 | Pull request and CI | 🟡 | The live-code check on a new schema is only as strong as each repository's database test; a feature's tests with its flag on and off are experimental; no flake check |
 | 4 | Review | 🟡 | Experimental review loop (`ai-review.yml` inside `cd.yml`, required by `gate`); it has run on real pull requests since 2026-12-18 |
-| 5 | Merge | 🟡 | Auto-merge after a passing review is experimental; no merge window, nobody on watch at night |
+| 5 | Merge | 🟡 | Auto-merge after a passing review is experimental, and so is keeping open pull requests current; no merge window, nobody on watch at night |
 | 6 | Deploy | 🟡 | Code is covered. Migrations deploy alone only where the experimental migration-alone check is on, and run only with `CD_MIGRATE=true` |
-| 7 | Test in production | 🟡 | A person tests behind a flag, and cd-kit checks that hidden features stay hidden, both experimentally; smoke tests never turn a flag on |
+| 7 | Test in production | 🟡 | A person tests behind a flag, and cd-kit checks that hidden features stay hidden, both experimentally; nothing asks the site on a schedule whether it works |
 | 8 | Release | 🟡 | A person releases with a button on the features page, experimentally; nothing widens or stops it by itself |
 | 9 | Cleanup | 🟡 | A reminder is experimental; a person or an agent still writes the removal |
 | 10 | Learn | 🟡 | The weekly scorecard is experimental, and incidents do not become checks |
@@ -70,7 +70,7 @@ cd-kit is a library that several repositories call through the moving `@v0` tag.
 - Run static analysis early, but never as a step that stays red and gets ignored (ch. 4, "Automated Code Analysis"; case studies: OTTO, ClimatePartner).
 - Every new version of a component must work with the current production version of every other component, the database included (ch. 3, "Refactoring: When Timing Matters"; ch. 9, "How Do We Get There?"; ch. 10, "Failure Mode: Simultaneous Change").
 
-**cd-kit today:** `ci.yml` runs lint, build and the repository's test scripts, with `gate` as the required check. `already-checked.yml` skips checks the pull request already passed. `keep-prs-current.yml` keeps open pull requests up to date.
+**cd-kit today:** `ci.yml` runs lint, build and the repository's test scripts, with `gate` as the required check. `already-checked.yml` skips checks the pull request already passed. `keep-prs-current.yml` keeps open pull requests up to date (experimental, stage 5).
 
 **Gaps**
 - A pull request's migrations are checked against the code that is serving, version N, only through the repository's own database test (see below), and only where migration alone is on.
@@ -118,6 +118,7 @@ The book's point that only a person can judge requirement fit stays true, which 
 - A human review fast enough for hourly deploys would be better done as automation (ch. 2, "Lead time for changes").
 - Someone watches production after each change, and nobody changes production code alone outside core hours (ch. 5, "Cognitive Load").
 - One case study turns toggles on only during business hours (case study: OTTO).
+- Changes that overlap show at merge time, when the context is stale; branches that live less than a day keep that small (ch. 4, "Frequent Integration"). One team uses a merge queue, which tests a pull request together with what was merged since its last CI run (case study: Maze).
 
 **cd-kit today:** `dependabot-auto-merge.yml`. Callers use GitHub auto-merge.
 
@@ -125,6 +126,7 @@ The book's point that only a person can judge requirement fit stays true, which 
 
 **Next pieces**
 - **Auto-merge (built, experimental).** With `CD_REVIEW_AUTO_MERGE=true`, a passing review turns auto-merge on for a non-critical pull request, with the repository's App, so the merge deploys. This is part of the review loop.
+- **Open pull requests stay current (built, experimental). Our addition:** after each merge, [`keep-prs-current.yml`](../README.md#keep-prs-currentyml-experimental) merges the main branch into every ready pull request that git can merge alone, and flags only real conflicts. Before a merge it names two ready pull requests that conflict with each other, and which to merge first. It is git and no AI, because an agent should be paid only for a conflict that needs one. A merge queue does more, but GitHub offers it for private repositories only on Enterprise Cloud.
 - **Our addition:** an on-call agent (stage 6) does the watching at night. An optional merge window (experimental) holds auto-merge outside core hours for repositories that want it.
 
 ## 6. Deploy 🟡
@@ -167,7 +169,7 @@ The book's point that only a person can judge requirement fit stays true, which 
 **cd-kit today:** smoke paths during the dark deploy (`CD_SMOKE_PATHS`), and a 5xx-rate watch after promotion. Experimental: `flags.yml` deploys a new feature hidden. After each deploy and once a day it asks the site as a stranger, under many spellings of the address, whether a hidden feature shows; if it does, the run fails and an issue opens. The features page, behind Cloudflare Access, shows who has each feature, asked from Flagship at that moment, with its pull requests, milestone, timeline and what it waits for. A person turns it on there for their own browser, tries it on the production site, and says there whether it works, without a terminal or an account of the site.
 
 **Gaps**
-- The smoke tests only reach code with flags off.
+- The smoke tests only reach code with flags off. That stays so on purpose: a person decides which hidden features to turn on and test. Features that must be tested together are linked as "blocked by" on GitHub, and the map of the features page shows it.
 - Between deploys, only the pages of hidden features are checked, once a day, and only whether they stay hidden.
 - A feature that a script draws in the browser, or that only an API returns, is not seen by that check.
 - The watch sees only the share of 5xx responses.
@@ -175,7 +177,6 @@ The book's point that only a person can judge requirement fit stays true, which 
 - The features page forgets a feature once its flag is removed, so nothing shows how releases went over a year.
 
 **Next pieces (experimental)**
-- A smoke test with a feature turned on. It reports and does not block, because an unfinished feature may fail.
 - Keep the history of removed flags, for the weekly numbers of stage 10.
 - A scheduled smoke workflow.
 
@@ -235,6 +236,6 @@ The book's point that only a person can judge requirement fit stays true, which 
 2. **Migration alone, which brings the schema compatibility check with it (built, experimental).** This resolves v0.9.0's conflict with chapter 10. Each repository then makes its database test exercise the application's database paths.
 3. **Scorecard (built, experimental).** Every later step then shows up as a number that moves.
 4. **Feature flags (built, experimental): test in production, release and removal from one page.** Built ahead of the scorecard: without it, deployed features do not reach users.
-5. **Tests with a flag on and off (built, experimental), smoke with a flag on, scheduled smoke.**
+5. **Tests with a flag on and off (built, experimental), open pull requests kept current without AI (built, experimental), scheduled smoke.**
 6. **Story template and deployment plan.**
 7. **Release steps by the clock, with a stop on errors.** Only where there are enough visitors to judge a step.
