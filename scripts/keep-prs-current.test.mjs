@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -40,9 +40,10 @@ async function world() {
 	let ids = 100;
 	const at = (n) => pulls.find((p) => p.number === n);
 	const sha = (n) => git(bare, "rev-parse", `refs/pull/${n}/head`);
+	const clean = (n) => spawnSync("git", ["-C", bare, "merge-tree", "--write-tree", at(n).base.ref, sha(n)]).status === 0;
 	const open = (number, head, { draft = false, base = "main", labels = [], repo = "o/r", user = "someone" } = {}) => {
 		git(bare, "update-ref", `refs/pull/${number}/head`, `refs/heads/${head}`);
-		pulls.push({ number, state: "open", draft, user: { login: user }, labels: labels.map((name) => ({ name })), head: { ref: head, sha: sha(number), repo: repo && { full_name: repo } }, base: { ref: base, repo: { full_name: "o/r" } } });
+		pulls.push({ number, state: "open", draft, user: { login: user }, labels: labels.map((name) => ({ name })), head: { ref: head, sha: sha(number), repo: repo && { full_name: repo, default_branch: "main" } }, base: { ref: base, repo: { full_name: "o/r" } } });
 		comments.set(number, []);
 	};
 	const server = createServer(async (request, response) => {
@@ -57,7 +58,7 @@ async function world() {
 		if (forced) return say(forced, { message: "forced" });
 		const n = Number(path.match(/^\/(?:pulls|issues)\/(\d+)/)?.[1]);
 		if (key === "GET /pulls") return say(200, pulls.filter((p) => p.state === "open"));
-		if (key === `GET /pulls/${n}`) return say(200, at(n));
+		if (key === `GET /pulls/${n}`) return say(200, { ...at(n), mergeable: answers.mergeable ?? clean(n) });
 		if (key === `GET /issues/${n}/comments`) return say(200, comments.get(n));
 		if (key === `POST /issues/${n}/comments`) {
 			comments.get(n).push({ id: ++ids, body: body.body });
@@ -73,8 +74,8 @@ async function world() {
 		}
 		if (key === "POST /labels") return say(201, {});
 		if (key === `PUT /pulls/${n}/update-branch`) {
-			if (body.expected_head_sha !== sha(n)) return say(422, {});
 			const [base, head] = [git(bare, "rev-parse", at(n).base.ref), sha(n)];
+			if (body.expected_head_sha !== head || !clean(n) || git(bare, "merge-base", base, head) === base) return say(422, {});
 			const tree = git(bare, "merge-tree", "--write-tree", base, head);
 			const merge = git(bare, "commit-tree", tree, "-p", head, "-p", base, "-m", "Merge");
 			git(bare, "update-ref", `refs/heads/${at(n).head.ref}`, merge);
@@ -102,7 +103,7 @@ async function world() {
 			calls.length = 0;
 			let out = "";
 			const child = spawn(process.execPath, [SCRIPT, "run"], {
-				env: { ...ENV, GH_TOKEN: "x", GITHUB_REPOSITORY: "o/r", GITHUB_API_URL: `http://127.0.0.1:${server.address().port}`, GITHUB_SERVER_URL: `file://${top}`, RUNNER_TEMP: top, PREFIXES: "*", PULL_REQUEST: "", ...env },
+				env: { ...ENV, GH_TOKEN: "x", GITHUB_REPOSITORY: "o/r", GITHUB_API_URL: `http://127.0.0.1:${server.address().port}`, GITHUB_SERVER_URL: `file://${top}`, RUNNER_TEMP: top, PREFIXES: "*", GITHUB_EVENT_NAME: "push", GITHUB_REF_NAME: "main", ...env },
 			});
 			child.stdout.on("data", (d) => (out += d));
 			child.stderr.on("data", (d) => (out += d));
@@ -127,16 +128,19 @@ test("a branch name is wanted by its start, and * is every branch", () => {
 	assert.ok(!wanted("feat/x", " , "));
 });
 
-test("forks, Dependabot and cd-kit's own update branch are left alone", () => {
-	const pull = (number, ref, more = {}) => ({ number, draft: false, labels: [], user: { login: "someone" }, head: { ref, sha: "s", repo: { full_name: "o/r" } }, base: { ref: "main", repo: { full_name: "o/r" } }, ...more });
+test("forks, Dependabot, cd-kit's own update branch, the default branch and the pushed one are left alone", () => {
+	const pull = (number, ref, more = {}) => ({ number, draft: false, labels: [], user: { login: "someone" }, head: { ref, sha: "s", repo: { full_name: "o/r", default_branch: "main" } }, base: { ref: "main", repo: { full_name: "o/r" } }, ...more });
 	const pulls = [
 		pull(1, "feat/a"),
 		pull(2, "feat/b", { head: { ref: "feat/b", sha: "s", repo: { full_name: "other/r" } } }),
 		pull(3, "feat/c", { head: { ref: "feat/c", sha: "s", repo: null } }),
 		pull(4, "dependabot/npm/x", { user: { login: "dependabot[bot]" } }),
 		pull(5, "cd-kit/update"),
+		pull(6, "main", { base: { ref: "production", repo: { full_name: "o/r" } } }),
+		pull(7, "production"),
 	];
-	assert.deepEqual(select(pulls, "*").map((p) => p.number), [1]);
+	assert.deepEqual(select(pulls, "*", "production").map((p) => p.number), [1]);
+	assert.deepEqual(select(pulls, "*").map((p) => p.number), [1, 7]);
 });
 
 test("the smaller one goes first, and between equals the older one", () => {
@@ -154,6 +158,9 @@ test("the comments call nobody and give the fixed instruction", () => {
 		assert.ok(text.includes("Merge origin/main into this branch (no rebase, no force-push), keep both sides' changes, run the tests, change nothing else."));
 	}
 	assert.ok(texts[0].endsWith(CONFLICT) && texts[1].endsWith(COLLISION));
+	const many = collisionComment("main", { number: 99, files: 9 }, Array.from({ length: 30 }, (_, i) => ({ first: { number: i, files: 1 }, files: Array.from({ length: 40 }, (_, n) => `${"d/".repeat(120)}${n}`) })));
+	assert.equal(many.match(/^Merge #/gm).length, 5);
+	assert.ok(many.includes("It conflicts with 25 more.") && many.length < 60_000);
 });
 
 test("a file name cannot break out of the comment, and a long list is cut", () => {
@@ -191,10 +198,15 @@ test("a real conflict: the label, one comment with the files, and nothing the se
 	assert.ok(!calls.some((c) => c.includes("update-branch")));
 	assert.ok(calls.findIndex((c) => c.includes("/comments")) < calls.findIndex((c) => c.startsWith("POST /issues/1/labels")), "the comment comes first");
 	assert.deepEqual((await w.run()).calls, []);
-	// The owner merges, and the next look takes the label away.
+	// Somebody takes the label away and the conflict is still there: the label comes back, and nothing is said again.
+	w.at(1).labels = [];
+	assert.deepEqual((await w.run()).calls.map((c) => c.split(" ").slice(0, 2).join(" ")), ["POST /labels", "POST /issues/1/labels"]);
+	assert.equal(w.said(1).length, 1);
+	// The owner merges, and the next look takes the label and the comment away.
 	w.from("feat/one", { "a.txt": w.lines([2, "both"]) }, "main");
 	w.git(w.bare, "update-ref", "refs/pull/1/head", "feat/one");
-	assert.deepEqual((await w.run({ PULL_REQUEST: "1" })).calls, [`DELETE /issues/1/labels/${LABEL}`]);
+	assert.equal((await w.run({ GITHUB_EVENT_NAME: "pull_request" })).calls.length, 2);
+	assert.deepEqual([w.said(1), w.labels(1)], [[], []]);
 });
 
 test("a label that exists already is not a failure", async () => {
@@ -214,10 +226,10 @@ test("a draft that merges cleanly is not touched, and an event of a pull request
 	w.open(1, "feat/one", { draft: true });
 	w.open(2, "feat/two");
 	w.from("main", { "c.txt": w.lines([2, "theirs"]) });
-	const { out, calls } = await w.run({ PULL_REQUEST: "2" });
+	const { out, calls } = await w.run({ GITHUB_EVENT_NAME: "pull_request" });
 	assert.deepEqual(calls, []);
-	assert.match(out, /#2 \(feat\/two\): merges cleanly\. Updated after the next push to main/);
-	assert.doesNotMatch(out, /#1 /);
+	assert.match(out, /#1 \(feat\/one\): behind main, and merges cleanly\. A draft is not updated/);
+	assert.match(out, /#2 \(feat\/two\): behind main, and merges cleanly\. Updated after the next push to main/);
 	assert.deepEqual((await w.run()).calls.map((c) => c.split(" ")[1]), ["/pulls/2/update-branch"]);
 });
 
@@ -229,7 +241,7 @@ test("two ready pull requests that conflict with each other: the bigger one is t
 	w.open(5, "feat/small");
 	w.open(4, "feat/big");
 	w.open(6, "feat/near");
-	const { calls } = await w.run({ PULL_REQUEST: "5" });
+	const { calls } = await w.run({ GITHUB_EVENT_NAME: "pull_request" });
 	assert.equal(calls.length, 1);
 	assert.deepEqual(w.said(5), []);
 	assert.deepEqual(w.said(6), []);
@@ -282,15 +294,101 @@ test("somebody pushes in between: no label, and the next run looks again", async
 	assert.deepEqual([w.said(1), w.labels(1)], [[], []]);
 });
 
-test("GitHub refuses what git can merge: it counts as a conflict, without files", async () => {
+test("GitHub refuses what git can merge: a warning, and never the label or a comment", async () => {
 	const w = await world();
 	w.from("feat/one", { "a.txt": w.lines([2, "mine"]) });
 	w.open(1, "feat/one");
 	w.from("main", { "a.txt": w.lines([25, "theirs"]) });
-	w.answers["PUT /pulls/1/update-branch"] = [422];
-	await w.run();
-	assert.deepEqual(w.said(1), [conflictComment("main", [])]);
+	w.answers["PUT /pulls/1/update-branch"] = [422, 422];
+	for (let run = 0; run < 2; run++) {
+		const { code, out } = await w.run();
+		assert.equal(code, 0);
+		assert.match(out, /::warning .*#1 \(feat\/one\): git can merge main into it, but GitHub refused/);
+	}
+	assert.deepEqual([w.said(1), w.labels(1)], [[], []]);
+	// GitHub itself says that the two conflict: then it is one, and it is said once.
+	w.answers.mergeable = false;
+	w.answers["PUT /pulls/1/update-branch"] = [422, 422, 422];
+	for (let run = 0; run < 3; run++) await w.run();
+	assert.deepEqual([w.said(1), w.labels(1)], [[conflictComment("main", [])], [LABEL]]);
+});
+
+test("one that conflicts with the base collides with nobody else because of it", async () => {
+	const w = await world();
+	w.from("feat/one", { "a.txt": w.lines([2, "one"]) });
+	w.from("feat/two", { "b.txt": w.lines([2, "two"]), "c.txt": w.lines([2, "two"]) });
+	w.open(1, "feat/one");
+	w.open(2, "feat/two");
+	w.from("main", { "a.txt": w.lines([2, "theirs"]) });
+	await w.run(); // flags 1, and updates 2, which has main's line from now on
+	const { out } = await w.run();
+	assert.match(out, /collision=0/);
+	assert.deepEqual(w.said(2), []);
 	assert.deepEqual(w.labels(1), [LABEL]);
+});
+
+test("what the base has already is no collision", async () => {
+	const w = await world();
+	// 1 holds a commit that main got as another one (a squash merge), and 2 builds on that line.
+	w.from("feat/one", { "a.txt": w.lines([2, "first"]) });
+	w.commit("feat/one", { "b.txt": w.lines([9, "one"]) });
+	w.from("main", { "a.txt": w.lines([2, "first"]), "c.txt": w.lines([1, "more"]) });
+	w.from("feat/two", { "a.txt": w.lines([2, "second"]) });
+	w.open(1, "feat/one");
+	w.open(2, "feat/two");
+	const { out } = await w.run({ GITHUB_EVENT_NAME: "pull_request" });
+	assert.match(out, /#1 \(feat\/one\): behind main, and merges cleanly/);
+	assert.match(out, /conflict=0 .* collision=0/);
+});
+
+test("a branch that others are based on is never pushed to because of a pull request from it", async () => {
+	const w = await world();
+	w.from("production", { "a.txt": w.lines([2, "hotfix"]) });
+	w.from("main", { "b.txt": w.lines([2, "next"]) });
+	w.open(1, "main", { base: "production" });
+	w.open(2, "production"); // the other way round, to bring the hotfix back
+	const before = w.git(w.bare, "rev-parse", "main");
+	assert.deepEqual((await w.run({ GITHUB_REF_NAME: "production" })).calls, []);
+	assert.equal(w.git(w.bare, "rev-parse", "main"), before);
+});
+
+test("more ready ones than are compared: what was said about the others stays", async () => {
+	const w = await world();
+	w.from("feat/one", { "a.txt": w.lines([2, "one"]) });
+	w.from("feat/two", { "a.txt": w.lines([2, "two"]) });
+	w.from("feat/other", { "b.txt": w.lines([2, "other"]) });
+	w.open(1, "feat/one");
+	w.open(2, "feat/two");
+	await w.run();
+	assert.equal(w.said(2).length, 1);
+	for (let n = 10; n < 40; n++) w.open(n, "feat/other");
+	const { code, out, calls } = await w.run();
+	assert.equal(code, 0);
+	assert.match(out, /Only the newest 30/);
+	assert.deepEqual(calls, []);
+	assert.equal(w.said(2).length, 1);
+});
+
+test("two runs at once can say it twice, and the next one leaves one comment", async () => {
+	const w = await world();
+	w.from("feat/one", { "a.txt": w.lines([2, "one"]) });
+	w.open(1, "feat/one");
+	w.from("main", { "a.txt": w.lines([2, "theirs"]) });
+	await w.run();
+	w.comments.get(1).push({ id: 7, body: w.said(1)[0] });
+	assert.deepEqual((await w.run()).calls, ["DELETE /issues/comments/7"]);
+	assert.equal(w.said(1).length, 1);
+});
+
+test("a branch without common history is a conflict or a clean merge like any other", async () => {
+	const w = await world();
+	w.from("feat/one", { "a.txt": "entirely different\n" });
+	const tree = w.git(w.bare, "rev-parse", "feat/one^{tree}");
+	w.git(w.bare, "update-ref", "refs/heads/orphan", w.git(w.bare, "commit-tree", tree, "-m", "orphan"));
+	w.open(1, "orphan");
+	const { code } = await w.run();
+	assert.equal(code, 0);
+	assert.deepEqual(w.said(1), [conflictComment("main", ["a.txt"])]);
 });
 
 test("one that fails does not stop the others, and the run is red", async () => {
@@ -311,20 +409,35 @@ test("one that fails does not stop the others, and the run is red", async () => 
 test("when git cannot try the merge, that is an error and never a clean merge", async () => {
 	const w = await world();
 	const git = gitOf({ url: `file://${w.bare}`, token: "", dir: w.bare });
-	assert.throws(() => git.conflicts("main", "no-such-commit"), /needs git 2\.38/);
-	// A git that is too old knows no --write-tree, and says so with another exit code.
-	w.from("feat/one", { "a.txt": w.lines([2, "mine"]) });
-	w.open(1, "feat/one");
-	w.from("main", { "a.txt": w.lines([2, "theirs"]) });
+	assert.throws(() => git.conflicts("main", "no-such-commit"), /git merge-tree: .*not something we can merge/);
+	assert.deepEqual(git.conflicts("main", "main"), []);
+});
+
+test("an older git: GitHub alone updates the ready ones, as in earlier releases", async () => {
+	const w = await world();
 	const bin = mkdtempSync(join(tmpdir(), "keep-old-git-"));
 	temporary.push(bin);
-	const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
-	writeFileSync(join(bin, "git"), `#!/bin/sh\ncase "$*" in *merge-tree*) echo "usage: git merge-tree <base> <branch1> <branch2>" >&2; exit 129;; esac\nexec ${real} "$@"\n`);
+	writeFileSync(join(bin, "git"), '#!/bin/sh\n[ "$3" = version ] && echo "git version 2.34.1" && exit 0\necho "nothing else may run: $*" >&2\nexit 129\n');
 	chmodSync(join(bin, "git"), 0o755);
-	const { code, out, calls } = await w.run({ PATH: `${bin}:${process.env.PATH}` });
-	assert.equal(code, 1);
-	assert.match(out, /#1 \(feat\/one\): git merge-tree \(needs git 2\.38 or newer\): usage/);
-	assert.deepEqual(calls, []);
+	w.from("feat/clean", { "b.txt": w.lines([2, "mine"]) });
+	w.from("feat/conflict", { "a.txt": w.lines([2, "mine"]) });
+	w.from("feat/draft", { "b.txt": w.lines([9, "mine"]) });
+	w.open(1, "feat/clean");
+	w.open(2, "feat/conflict");
+	w.open(3, "feat/draft", { draft: true });
+	w.from("main", { "a.txt": w.lines([2, "theirs"]) });
+	const old = { PATH: `${bin}:${process.env.PATH}` };
+	const { code, out } = await w.run(old);
+	assert.equal(code, 0, out);
+	assert.match(out, /::notice .*older than 2\.38/);
+	assert.match(out, /updated=1 conflict=1 /);
+	assert.deepEqual([w.said(1), w.said(2), w.said(3)], [[], [conflictComment("main", [])], []]);
+	assert.deepEqual([w.labels(2), w.labels(3)], [[LABEL], []]);
+	// The second time the first one is up to date, and the other one was told already.
+	const again = await w.run(old);
+	assert.equal(again.code, 0);
+	assert.deepEqual(again.calls.filter((c) => !c.startsWith("PUT ")), []);
+	assert.deepEqual((await w.run({ ...old, GITHUB_EVENT_NAME: "pull_request" })).calls, []);
 });
 
 test("a server error is tried again", async () => {

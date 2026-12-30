@@ -3,15 +3,16 @@
 #
 #   behind base, merges cleanly -> a merge commit on the branch (no rebase, no force-push)
 #   behind base, conflicts      -> label `needs-merge`, and one comment with the files
-#   up to date                  -> remove a stale `needs-merge` label
+#   not in conflict any more    -> the label and the comment go
 #   two ready ones that conflict with each other -> a comment on the bigger one
-#   forks, Dependabot, cd-kit/update and branches outside branch-prefixes -> left alone
+#   forks, Dependabot, cd-kit/update, the default branch, the branch that was
+#   pushed, and branches outside branch-prefixes -> left alone
 #   drafts                      -> never updated, only told about a conflict
 #
 # Call it from a caller that runs `on: push` to the base branch (plus
 # `workflow_dispatch`): `install.sh --keep-prs-current` writes the standard one,
 # which also starts it when a pull request becomes ready to merge. On an event of
-# a pull request it looks at that one and pushes nothing.
+# a pull request it does all of this except the updates.
 #
 # It signs in as a GitHub App (input `app-client-id`, secret `APP_PRIVATE_KEY`)
 # with Contents, Pull requests, Workflows and Issues write. With GITHUB_TOKEN an
@@ -31,7 +32,7 @@ on:
         type: string
         default: cursor/,claude/,codex/
       runs-on:
-        description: JSON runner spec, e.g. '"ubuntu-latest"' or '["self-hosted","linux"]'. Needs git 2.38 or newer.
+        description: JSON runner spec, e.g. '"ubuntu-latest"' or '["self-hosted","linux"]'. With a git before 2.38 it neither names the files of a conflict nor warns about two that collide.
         type: string
         default: '"ubuntu-latest"'
       app-client-id:
@@ -56,11 +57,13 @@ on:
 # public script, which needs no permission.
 permissions: {}
 
-# A newer push makes the run of an older one pointless. Each pull request has its
-# own queue: its events stop neither the updates after a push nor another one's.
+# A newer push makes the run of an older one pointless. Events of pull requests have
+# a queue of their own, so they never stop the updates after a push. Each of their
+# runs looks at every pull request, so nothing is lost when one waiting there is
+# replaced by a newer one.
 concurrency:
-  group: keep-prs-current-${{ github.repository }}-${{ github.event.pull_request.number || 'push' }}
-  cancel-in-progress: true
+  group: keep-prs-current-${{ github.repository }}-${{ github.event_name == 'pull_request' && 'ready' || 'push' }}
+  cancel-in-progress: ${{ github.event_name != 'pull_request' }}
 
 jobs:
   update:
@@ -97,5 +100,4 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app.outputs.token || secrets.token }}
           PREFIXES: ${{ inputs.branch-prefixes }}
-          PULL_REQUEST: ${{ github.event.pull_request.number }}
         run: node .cd-kit/scripts/keep-prs-current.mjs run

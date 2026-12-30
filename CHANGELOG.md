@@ -3,10 +3,10 @@
 ## Unreleased
 
 - Added (experimental): `keep-prs-current.yml` says when two pull requests that are ready to merge conflict with each other, before either is merged, and which one to merge first. The installed `cd-keep-prs-current.yml` therefore also runs when a pull request becomes ready, about ten seconds each time. A commit starts it only while the pull request has the label `needs-merge`, to take the label away.
-- Changed: the installed `cd-keep-prs-current.yml` looks at every branch (`branch-prefixes: "*"`), not only at `cursor/`, `claude/` and `codex/`. It leaves Dependabot's pull requests and `cd-kit/update` alone. The input keeps its default for callers of their own.
-- Changed: the comment on a conflict lists the files and gives one fixed instruction. A draft that conflicts is told too; before, drafts were skipped. Drafts are still never updated.
+- Changed: the installed `cd-keep-prs-current.yml` looks at every branch (`branch-prefixes: "*"`), not only at `cursor/`, `claude/` and `codex/`. It leaves alone what an update could harm: pull requests by Dependabot, from `cd-kit/update`, and from the default branch. The input keeps its default for callers of their own.
+- Changed: the comment on a conflict lists the files and gives one fixed instruction, and goes away with the label. A draft that conflicts is told too; before, drafts were skipped. Drafts are still never updated. This needs git 2.38 or newer on the runner; with an older one `keep-prs-current.yml` works as before.
 - Fixed: the comment on a conflict no longer mentions an AI agent. The mention started a paid run on every conflict.
-- Fixed: a pull request that changes while `keep-prs-current.yml` looks at it is no longer labelled `needs-merge` by mistake.
+- Fixed: `keep-prs-current.yml` no longer labels a pull request `needs-merge` only because GitHub refused the update, for example when the pull request changed in the meantime.
 
 ## v0.23.0 (2026-12-29)
 

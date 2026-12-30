@@ -2,22 +2,26 @@
 // Keeps open pull requests current with their base branch, with git alone: no AI runs here, and no comment
 // calls one.
 //
-//   run   after a push to the base branch: every open pull request
-//         - merges cleanly and is behind: GitHub makes a merge commit on its branch (no rebase, no force-push)
-//         - conflicts: the label needs-merge, and one comment with the files and what to do
-//         - current again: the label goes
-//   run   on an event of one pull request (PULL_REQUEST): the same for that one, but nothing is pushed
+//   run   looks at every open pull request:
+//         - behind, and git can merge it: GitHub makes a merge commit on its branch (no rebase, no force-push).
+//           Not on an event of a pull request (GITHUB_EVENT_NAME), which pushes nothing.
+//         - behind, and git cannot: the label needs-merge, and one comment with the files and what to do
+//         - not in conflict any more: the label and the comment go
 //
-// Both also warn before a collision: two pull requests that are ready to merge and that git cannot merge with
-// each other. The one to merge second gets a comment, which goes once the collision is over. Files in common say
-// little (most pairs that share a file merge well), so the two are really merged, in memory (git merge-tree).
+// It also warns before a collision: two pull requests that are ready, each fine with the base branch, and not
+// with each other. The one to merge second gets a comment, which goes once the collision is over. Files in common
+// say little (most pairs that share a file merge well), so both are really merged, in memory (git merge-tree).
 //
-// Left alone: pull requests from forks, by Dependabot (it updates its own) and from cd-kit/update (rewritten by
-// its workflow). A draft is never updated, because somebody still works on it: a push in between would make their
-// next one fail. It is told about a conflict, though.
+// Left alone: pull requests from forks, by Dependabot (it updates its own), from cd-kit/update (rewritten by its
+// workflow), and from the default branch or the branch that was just pushed: an update would be a push to it.
+// A draft is never updated, because somebody still works on it: a push in between would make their next one fail.
+// It is told about a conflict, though.
+//
+// With a git before 2.38 (no merge-tree --write-tree) GitHub alone updates the ready ones, as in earlier releases:
+// a conflict is flagged without its files, and there is no warning before a collision.
 //
 // Env: GH_TOKEN (a GitHub App's or a personal token: what GITHUB_TOKEN pushes starts no CI), GITHUB_REPOSITORY,
-//      PREFIXES (comma-separated starts of branch names; * is every branch), PULL_REQUEST (a number, or empty),
+//      PREFIXES (comma-separated starts of branch names; * is every branch), GITHUB_EVENT_NAME, GITHUB_REF_NAME,
 //      GITHUB_API_URL, GITHUB_SERVER_URL.
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
@@ -32,6 +36,8 @@ export const CONFLICT = "<!-- keep-prs-current-needs-merge -->";
 export const COLLISION = "<!-- keep-prs-current-collision -->";
 const REWRITTEN = "cd-kit/update";
 const MAX_FILES = 15;
+/** How many pull requests one comment names. Together with MAX_FILES it stays far below GitHub's limit. */
+const MAX_NAMED = 5;
 /** Ready pull requests that are merged with each other, the newest first: 30 make 435 pairs. */
 const MAX_READY = 30;
 
@@ -45,10 +51,11 @@ export const wanted = (ref, prefixes) =>
 		.filter(Boolean)
 		.some((p) => p === "*" || ref.startsWith(p));
 
-export function select(pulls, prefixes) {
+export function select(pulls, prefixes, pushed = "") {
 	return pulls
 		.filter((p) => p.head.repo && p.head.repo.full_name === p.base.repo.full_name)
-		.filter((p) => p.user?.login !== "dependabot[bot]" && p.head.ref !== REWRITTEN && wanted(p.head.ref, prefixes))
+		.filter((p) => ![p.head.repo.default_branch, pushed, REWRITTEN].includes(p.head.ref))
+		.filter((p) => p.user?.login !== "dependabot[bot]" && wanted(p.head.ref, prefixes))
 		.map((p) => ({ number: p.number, base: p.base.ref, head: p.head.ref, sha: p.head.sha, draft: p.draft === true, labelled: p.labels.some((l) => l.name === LABEL) }));
 }
 
@@ -68,10 +75,11 @@ export const conflictComment = (base, files) =>
 
 export const collisionComment = (base, second, collisions) =>
 	[
-		...collisions.map(({ first, files }) => {
+		...collisions.slice(0, MAX_NAMED).map(({ first, files }) => {
 			const why = first.files < second.files ? `it is smaller (${first.files} against ${second.files} files)` : "it was opened first";
 			return `Merge #${first.number} before this pull request: ${why}, and the two conflict with each other in:\n\n${listed(files)}\n`;
 		}),
+		...(collisions.length > MAX_NAMED ? [`It conflicts with ${collisions.length - MAX_NAMED} more.\n`] : []),
 		`After that: ${instruction(base)}`,
 		COLLISION,
 	].join("\n");
@@ -86,7 +94,9 @@ export const order = (a, b) => (a.files - b.files || a.number - b.number) <= 0 ?
  * when a merge needs them, which takes seconds. The token goes through the environment, never on a command line.
  */
 export function gitOf({ url, token, dir }) {
+	const me = { NAME: "cd-kit", EMAIL: "cd-kit@localhost" };
 	const env = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
+	for (const who of ["AUTHOR", "COMMITTER"]) for (const [what, text] of Object.entries(me)) env[`GIT_${who}_${what}`] = text;
 	if (token) {
 		const n = Number(env.GIT_CONFIG_COUNT) || 0;
 		env.GIT_CONFIG_COUNT = String(n + 1);
@@ -99,7 +109,21 @@ export function gitOf({ url, token, dir }) {
 		if (error || status !== 0) throw new Error(`git ${args[0]}: ${error ? message(error) : stderr.trim().split("\n").at(-1) || `exit code ${status}`}`);
 		return stdout;
 	};
+	/** Merges two commits in memory: the files in which they conflict, or none and the tree of the result. */
+	const merge = (a, b) => {
+		const { status, stdout, stderr, error } = run(["merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", "--allow-unrelated-histories", a, b]);
+		const [tree, ...files] = stdout?.split("\0") ?? [];
+		// 1 with a tree is a conflict. Anything else says that git could not try: a file it could not fetch, or a
+		// commit it does not have (1 too, without a tree). That is never "merges cleanly".
+		if (error || status > 1 || status === null || !tree) throw new Error(`git merge-tree: ${error ? message(error) : stderr.trim().split("\n").at(-1) || `exit code ${status}`}`);
+		return { tree: tree.trim(), files: status === 0 ? [] : [...new Set(files.filter(Boolean))] };
+	};
 	return {
+		/** Whether this git can merge without a working copy (2.38 or newer). */
+		able() {
+			const [, major, minor] = (run(["version"]).stdout ?? "").match(/(\d+)\.(\d+)/) ?? [];
+			return Number(major) > 2 || (Number(major) === 2 && Number(minor) >= 38);
+		},
 		fetch(prs) {
 			must(["init", "-q", "--bare"]);
 			must(["remote", "add", "origin", url]);
@@ -108,26 +132,30 @@ export function gitOf({ url, token, dir }) {
 			const bases = [...new Set(prs.map((p) => p.base))].map((b) => `+refs/heads/${b}:refs/base/${b}`);
 			must(["fetch", "-q", "--no-tags", "--filter=blob:none", "origin", ...bases, ...prs.map((p) => `+refs/pull/${p.number}/head:refs/pr/${p.number}`)]);
 		},
-		sha: (ref) => must(["rev-parse", "--verify", `${ref}^{commit}`]).trim(),
-		behind: (base, pr) => Number(must(["rev-list", "--count", `${pr}..${base}`]).trim()),
-		changed: (base, pr) => must(["diff", "--name-only", "-z", "--no-renames", `${base}...${pr}`]).split("\0").filter(Boolean).length,
-		/** The files in which two commits conflict; none when they merge cleanly. */
-		conflicts(a, b) {
-			const { status, stdout, stderr, error } = run(["merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", a, b]);
-			if (status === 0) return [];
-			// 1 with a tree is a conflict. Anything else says that git could not try: too old (before 2.38), a file it
-			// could not fetch, or a commit it does not have (1 too, without a tree). That is never "merges cleanly".
-			if (error || status !== 1 || !stdout) throw new Error(`git merge-tree (needs git 2.38 or newer): ${error ? message(error) : stderr.trim().split("\n").at(-1) || `exit code ${status}`}`);
-			return [...new Set(stdout.split("\0").slice(1).filter(Boolean))];
+		/**
+		 * One pull request on top of its base branch as it is now: whether it is behind, the files in which it
+		 * conflicts, and otherwise the commit that merging it would make.
+		 */
+		look({ base, number }) {
+			const [main, pr] = [`refs/base/${base}`, `refs/pr/${number}`];
+			const head = must(["rev-parse", "--verify", `${pr}^{commit}`]).trim();
+			if (must(["rev-list", "--count", `${pr}..${main}`]).trim() === "0") return { head, behind: false, files: [], merged: head };
+			const { tree, files } = merge(main, pr);
+			return { head, behind: true, files, merged: files.length > 0 ? "" : must(["commit-tree", tree, "-p", main, "-p", pr, "-m", `Merge #${number}`]).trim() };
 		},
+		/** How many files a pull request changes, on top of its base branch as it is now. */
+		changed: ({ base, merged }) => must(["diff", "--name-only", "-z", "--no-renames", `refs/base/${base}`, merged]).split("\0").filter(Boolean).length,
+		/** The files in which two commits conflict; none when they merge cleanly. */
+		conflicts: (a, b) => merge(a, b).files,
 	};
 }
 
 // --- the run -------------------------------------------------------------------------------
 
-export async function keepCurrent({ gh, git, repo, prefixes, only = 0, log = console.log, retrying = retry }) {
+export async function keepCurrent({ gh, git, repo, prefixes, pushes = true, pushed = "", log = console.log, retrying = retry }) {
 	const done = { updated: 0, conflict: 0, current: 0, waiting: 0, collision: 0, failed: 0 };
 	const call = (method, path, body) => retrying(() => gh.request(method, `/repos/${repo}${path}`, { body }));
+	const say = (pr, text) => log(`#${pr.number} (${pr.head}): ${text}`);
 	const failed = (pr, error) => {
 		done.failed++;
 		log(`::error title=Keep PRs current::#${pr.number} (${pr.head}): ${message(error)}`);
@@ -136,97 +164,109 @@ export async function keepCurrent({ gh, git, repo, prefixes, only = 0, log = con
 		if (error?.status !== status) throw error;
 	};
 
-	const prs = select(await retrying(() => gh.list(`/repos/${repo}/pulls?state=open`)), prefixes);
-	if (prs.length === 0 || (only && !prs.some((p) => p.number === only))) {
+	const prs = select(await retrying(() => gh.list(`/repos/${repo}/pulls?state=open`)), prefixes, pushed);
+	if (prs.length === 0) {
 		log("No open pull request to look at.");
 		return done;
 	}
-	git.fetch(prs);
+	const able = git.able();
+	if (able) git.fetch(prs);
+	else log("::notice title=Keep PRs current::This runner's git is older than 2.38. GitHub alone updates the pull requests: no files in the comment on a conflict, and no warning before two of them collide.");
 
-	const unlabel = async (pr) => {
-		if (pr.labelled) await call("DELETE", `/issues/${pr.number}/labels/${LABEL}`).catch(unless(404));
+	/** Makes the one comment with this marker say `body`, or go. Reads first, so that nothing is said twice. */
+	const settle = async (pr, marker, body) => {
+		pr.comments ??= await retrying(() => gh.list(`/repos/${repo}/issues/${pr.number}/comments`));
+		const [first, ...more] = pr.comments.filter((c) => c.body?.trimEnd().endsWith(marker));
+		if (body && !first) await call("POST", `/issues/${pr.number}/comments`, { body });
+		else if (body && first.body.trimEnd() !== body) await call("PATCH", `/issues/comments/${first.id}`, { body });
+		for (const old of body ? more : [first, ...more].filter(Boolean)) {
+			// Anything but the default `accept`, because the answer has no body to parse.
+			await retrying(() => gh.request("DELETE", `/repos/${repo}/issues/comments/${old.id}`, { accept: "application/vnd.github.raw+json" })).catch(unless(404));
+		}
 	};
 	const flag = async (pr, files) => {
 		done.conflict++;
-		log(`#${pr.number} (${pr.head}): conflicts with ${pr.base}${files.length > 0 ? ` in ${files.length} file(s)` : ""}.`);
+		say(pr, `conflicts with ${pr.base}${files.length > 0 ? ` in ${files.length} file(s)` : ""}.`);
+		// The comment first: whoever sees the label finds it.
+		await settle(pr, CONFLICT, conflictComment(pr.base, files));
 		if (pr.labelled) return;
-		// The comment first: a run that a newer push stops in between then says it twice, not never.
-		await call("POST", `/issues/${pr.number}/comments`, { body: conflictComment(pr.base, files) });
 		await call("POST", "/labels", { name: LABEL, color: "B60205", description: "Conflicts with its base branch: needs a merge commit" }).catch(unless(422));
 		await call("POST", `/issues/${pr.number}/labels`, { labels: [LABEL] });
+	};
+	const unflag = async (pr) => {
+		await settle(pr, CONFLICT, "");
+		if (pr.labelled) await call("DELETE", `/issues/${pr.number}/labels/${LABEL}`).catch(unless(404));
 	};
 	const update = async (pr) => {
 		try {
 			// GitHub makes the merge commit. `expected_head_sha`: only on top of what was looked at here.
-			await call("PUT", `/pulls/${pr.number}/update-branch`, { expected_head_sha: git.sha(`refs/pr/${pr.number}`) });
+			await call("PUT", `/pulls/${pr.number}/update-branch`, { expected_head_sha: pr.sha });
 		} catch (error) {
 			if (error?.status !== 422) throw error;
+			// It says 422 for a conflict, for a branch that moved or is current, and for one it may not push to.
 			const now = await call("GET", `/pulls/${pr.number}`);
-			if (now.state === "open" && now.head.sha === git.sha(`refs/pr/${pr.number}`)) return flag({ ...pr, labelled: false }, []);
+			const moved = now.state !== "open" || now.head.sha !== pr.sha;
+			if (!moved && now.mergeable === false) return flag(pr, []);
 			done.waiting++;
-			return log(`#${pr.number} (${pr.head}): changed in the meantime, so the next run looks at it.`);
+			if (moved) return say(pr, "changed in the meantime. The next run looks at it.");
+			await unflag(pr);
+			if (!able) return say(pr, "up to date, or GitHub cannot update it.");
+			return log(`::warning title=Keep PRs current::#${pr.number} (${pr.head}): git can merge ${pr.base} into it, but GitHub refused to (HTTP 422). A rule on that branch can be the reason. The next run tries again.`);
 		}
+		await unflag(pr);
 		done.updated++;
-		log(`#${pr.number} (${pr.head}): updated with a merge commit.`);
+		say(pr, "updated with a merge commit.");
 	};
 
-	for (const pr of prs.filter((p) => !only || p.number === only)) {
-		const [base, head] = [`refs/base/${pr.base}`, `refs/pr/${pr.number}`];
+	for (const pr of prs) {
 		try {
-			const behind = git.behind(base, head);
-			const files = behind === 0 ? [] : git.conflicts(base, head);
-			if (files.length > 0) {
-				await flag(pr, files);
+			if (!able) {
+				if (pushes && !pr.draft) await update(pr);
 				continue;
 			}
-			await unlabel(pr);
-			if (behind === 0) {
-				done.current++;
-				log(`#${pr.number} (${pr.head}): up to date.`);
-			} else if (pr.draft || only) {
-				done.waiting++;
-				log(`#${pr.number} (${pr.head}): merges cleanly. ${pr.draft ? "A draft is not updated." : `Updated after the next push to ${pr.base}.`}`);
-			} else await update(pr);
+			const { head, behind, files, merged } = git.look(pr);
+			pr.sha = head;
+			if (files.length > 0) await flag(pr, files);
+			else if (behind && pushes && !pr.draft) await update(pr);
+			else {
+				await unflag(pr);
+				done[behind ? "waiting" : "current"]++;
+				say(pr, behind ? `behind ${pr.base}, and merges cleanly. ${pr.draft ? "A draft is not updated." : `Updated after the next push to ${pr.base}.`}` : "up to date.");
+			}
+			pr.merged = merged;
 		} catch (error) {
+			pr.unsure = true;
 			failed(pr, error);
 		}
 	}
+	if (!able) return done;
 
-	// Two that are ready and conflict with each other. All pairs each time, so that a warning that is over goes.
-	const ready = prs.filter((p) => !p.draft).sort((a, b) => b.number - a.number);
-	if (ready.length > MAX_READY) log(`::notice title=Keep PRs current::${ready.length} pull requests are ready. Only the newest ${MAX_READY} are compared with each other.`);
-	const warnings = new Map(prs.map((p) => [p.number, []]));
-	const unsure = new Set();
-	for (const [i, a] of ready.slice(0, MAX_READY).entries()) {
-		for (const b of ready.slice(i + 1, MAX_READY).filter((p) => p.base === a.base)) {
+	// Two that are ready, each fine with the base branch, and not with each other: what is compared is the change
+	// of each on top of the base branch as it is now. One that conflicts with it has the label, and says more.
+	const ready = prs.filter((p) => !p.draft && p.merged).sort((a, b) => b.number - a.number);
+	for (const p of ready.splice(MAX_READY)) p.unsure = true;
+	if (ready.length === MAX_READY) log(`::notice title=Keep PRs current::Only the newest ${MAX_READY} pull requests that are ready are compared with each other.`);
+	const warnings = new Map(prs.map((p) => [p, []]));
+	for (const [i, a] of ready.entries()) {
+		for (const b of ready.slice(i + 1).filter((p) => p.base === a.base)) {
 			try {
-				const files = git.conflicts(`refs/pr/${a.number}`, `refs/pr/${b.number}`);
+				const files = git.conflicts(a.merged, b.merged);
 				if (files.length === 0) continue;
-				for (const p of [a, b]) p.files ??= git.changed(`refs/base/${p.base}`, `refs/pr/${p.number}`);
+				for (const p of [a, b]) p.files ??= git.changed(p);
 				const [first, second] = order(a, b);
-				warnings.get(second.number).push({ first, files });
+				warnings.get(second).push({ first, files });
 				done.collision++;
 				log(`#${second.number} and #${first.number} conflict with each other in ${files.length} file(s): #${first.number} goes first.`);
 			} catch (error) {
-				unsure.add(a.number).add(b.number);
+				a.unsure = b.unsure = true;
 				failed(b, error);
 			}
 		}
 	}
-	for (const pr of prs) {
-		if (unsure.has(pr.number)) continue;
-		try {
-			const [first, ...more] = (await retrying(() => gh.list(`/repos/${repo}/issues/${pr.number}/comments`))).filter((c) => c.body?.trimEnd().endsWith(COLLISION));
-			const found = warnings.get(pr.number);
-			const body = found.length > 0 ? collisionComment(pr.base, pr, found) : "";
-			if (body && !first) await call("POST", `/issues/${pr.number}/comments`, { body });
-			else if (body && first.body.trimEnd() !== body) await call("PATCH", `/issues/comments/${first.id}`, { body });
-			for (const old of body ? more : [first, ...more].filter(Boolean)) {
-				await retrying(() => gh.request("DELETE", `/repos/${repo}/issues/comments/${old.id}`, { accept: "application/vnd.github.raw+json" })).catch(unless(404));
-			}
-		} catch (error) {
-			failed(pr, error);
-		}
+	for (const [pr, found] of warnings) {
+		// Not compared this time: what an earlier run said may still be true.
+		if (pr.unsure) continue;
+		await settle(pr, COLLISION, found.length > 0 ? collisionComment(pr.base, pr, found) : "").catch((error) => failed(pr, error));
 	}
 	return done;
 }
@@ -240,7 +280,7 @@ async function run(env) {
 	const dir = mkdtempSync(join(env.RUNNER_TEMP || tmpdir(), "keep-prs-current-"));
 	try {
 		const git = gitOf({ url: `${env.GITHUB_SERVER_URL || "https://github.com"}/${repo}.git`, token: env.GH_TOKEN, dir });
-		const done = await keepCurrent({ gh: github(env), git, repo, prefixes: env.PREFIXES ?? "", only: Number(env.PULL_REQUEST) || 0 });
+		const done = await keepCurrent({ gh: github(env), git, repo, prefixes: env.PREFIXES ?? "", pushes: env.GITHUB_EVENT_NAME !== "pull_request", pushed: env.GITHUB_EVENT_NAME === "push" ? env.GITHUB_REF_NAME : "" });
 		console.log(`keep-prs-current summary: ${Object.entries(done).map(([name, n]) => `${name}=${n}`).join(" ")}`);
 		if (done.failed > 0) process.exitCode = 1;
 	} finally {

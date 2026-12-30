@@ -94,7 +94,7 @@ Every later pull request of the feature has the same `Flag:` and `Part of` lines
 
 Other pull requests are merged in the meantime. Where the repository has `cd-keep-prs-current.yml`, cd-kit merges the main branch into yours by itself, as long as git can do that alone. So the branch on GitHub may have a merge commit that you don't have: fetch and merge it before your next push, and never force-push over it.
 
-- **The label `needs-merge`** says that git could not do it alone. The comment has the files. Merge `origin/main` into the branch (no rebase, no force-push), keep both sides' changes, run the tests, and change nothing else. The label goes away by itself once your merge commit is there.
+- **The label `needs-merge`** says that git could not do it alone. The comment has the files. Merge `origin/main` into the branch (no rebase, no force-push), keep both sides' changes, run the tests, and change nothing else. The label and the comment go away by themselves once your merge commit is there.
 - **A comment that names another pull request to merge first** says that the two conflict with each other. Tell the person who merges. Once the other one is merged, yours gets `needs-merge`, and you do the same.
 
 ## After the merge

@@ -23,9 +23,9 @@ assert flow["permissions"] == {} and "permissions" not in flow["jobs"]["update"]
 steps = flow["jobs"]["update"]["steps"]
 assert steps[0]["if"] == "inputs.app-client-id != ''"
 assert steps[-1]["env"]["GH_TOKEN"] == "${{ steps.app.outputs.token || secrets.token }}", "never GITHUB_TOKEN: its pushes start no CI"
-assert steps[-1]["env"]["PULL_REQUEST"] == "${{ github.event.pull_request.number }}"
 assert steps[1]["with"]["persist-credentials"] is False
-assert flow["concurrency"]["group"].endswith("-${{ github.event.pull_request.number || 'push' }}"), "a pull request must stop neither the updates after a push nor another one's run"
+assert flow["concurrency"]["group"].endswith("-${{ github.event_name == 'pull_request' && 'ready' || 'push' }}"), "an event of a pull request must not stop the updates after a push"
+assert flow["concurrency"]["cancel-in-progress"] == "${{ github.event_name != 'pull_request' }}"
 print("ok   - workflow contract")
 
 text = open("templates/cd-keep-prs-current.yml").read()
